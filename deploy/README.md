@@ -1,0 +1,107 @@
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+
+# Deploying Smutje
+
+Smutje ships as a single OCI image that runs under Docker or rootless Podman.
+This directory contains the container image definition, compose files, a
+Traefik overlay, and a Quadlet unit for systemd hosts.
+
+## Quick start (Docker Compose)
+
+```sh
+cp .env.example .env        # edit the token/database values
+docker compose --env-file .env -f deploy/docker-compose.yml up -d --build
+```
+
+The server listens on <http://127.0.0.1:8080>:
+
+- `GET /healthz` – liveness (no auth)
+- `GET /readyz` – readiness, checks the database (no auth)
+- `/api/v1/*` – REST API, requires `Authorization: Bearer $SMUTJE_DEV_TOKEN`
+- `WS /api/v1/sessions/{id}/events/ws` – session event stream (bearer auth)
+
+Postgres data and server data live in the named volumes `smutje-postgres-data`
+and `smutje-data`; both survive `docker compose down` (but not `down -v`).
+
+The `.env` values are interpolated by compose. `DATABASE_URL` must point at the
+`postgres` service in the compose network. `SMUTJE_DEV_TOKEN` is the temporary
+Phase 1 dev credential; it will be replaced by real auth in Phase 4.
+
+## Podman (rootless)
+
+The equivalent rootless file needs no privileged mode:
+
+```sh
+podman-compose --env-file .env -f deploy/podman-compose.yml up -d
+```
+
+For a systemd-managed single container, install the Quadlet unit:
+
+```sh
+mkdir -p ~/.config/containers/systemd ~/.config/smutje
+cp deploy/quadlet/smutje.container ~/.config/containers/systemd/
+cp .env.example ~/.config/smutje/smutje.env   # edit as needed
+systemctl --user daemon-reload
+systemctl --user enable --now smutje.service
+```
+
+Run Postgres separately or use the compose file; the unit reads `DATABASE_URL`
+from `~/.config/smutje/smutje.env`.
+
+## Traefik (TLS, HTTPS redirect, WebSockets)
+
+```sh
+cp .env.example .env        # set SMUTJE_DOMAIN and ACME_EMAIL
+docker compose --env-file .env \
+  -f deploy/docker-compose.yml \
+  -f deploy/docker-compose.traefik.yml up -d --build
+```
+
+The overlay:
+
+- exposes ports 80/443 and redirects HTTP to HTTPS,
+- obtains certificates from Let's Encrypt via the TLS-ALPN-01 challenge
+  (`SMUTJE_DOMAIN` must resolve to the host and port 443 must be reachable),
+- adds HSTS and other security headers,
+- routes the API, including the WebSocket event stream, to the server. Traefik
+  proxies the `Upgrade` handshake for ordinary HTTP routers; no extra
+  middleware is required.
+
+The stack still publishes `8080` directly (from the base compose file). On a
+public host, remove that port mapping (or firewall it) so all traffic goes
+through Traefik.
+
+For a static Traefik deployment without the overlay, use
+`deploy/traefik/traefik.yml` plus the dynamic example in
+`deploy/traefik/dynamic/smutje.yml`; adjust the host name and ACME email there.
+Traefik does not expand environment variables in its static YAML, so the email
+must be edited in the file or overridden with the corresponding CLI flag.
+
+### Sandbox runtime socket (later phases)
+
+The server reaches the host container runtime through a mounted socket for
+sandboxed agent containers. Prefer the rootless Podman socket
+(`$XDG_RUNTIME_DIR/podman/podman.sock`) over the Docker socket. Mounting the
+Docker socket gives the container root-equivalent control of the host and is a
+real security trade-off; only enable it on hosts you trust and keep the mount
+read-only where possible. Phase 1 does not require the socket.
+
+## End-to-end test
+
+```sh
+bash scripts/e2e.sh
+```
+
+The script creates a temporary `.env` from `.env.example` if needed, builds and
+starts the compose stack, waits for `/healthz` and `/readyz`, runs
+`cargo run -p smutje-devcli -- e2e`, then tears the stack down with `down -v`.
+On failure it prints the compose logs and exits non-zero.
+
+## Licensing and source availability
+
+Smutje is licensed under **AGPL-3.0-or-later**. If you run a modified version
+of the server and let other people use the web UI over a network, the AGPL
+(section 13) requires you to offer those users the corresponding source code.
+Keep the source link working in your deployment (or provide the source in
+another way that satisfies the license), and publish your modifications under
+the same license.

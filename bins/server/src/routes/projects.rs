@@ -1,0 +1,67 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Project endpoints.
+
+use axum::{
+    Json,
+    extract::{Path, State},
+    http::StatusCode,
+};
+use smutje_protocol::{CreateProjectRequest, Project, ProjectId, ProjectList};
+use smutje_storage::{NewProject, ProjectRepository};
+
+use crate::{error::ApiError, state::AppState};
+
+const MAX_NAME_LENGTH: usize = 200;
+
+/// `POST /api/v1/projects`
+pub async fn create(
+    State(state): State<AppState>,
+    Json(request): Json<CreateProjectRequest>,
+) -> Result<(StatusCode, Json<Project>), ApiError> {
+    let name = request.name.trim();
+    if name.is_empty() {
+        return Err(ApiError::BadRequest(
+            "project name must not be empty".into(),
+        ));
+    }
+    if name.chars().count() > MAX_NAME_LENGTH {
+        return Err(ApiError::BadRequest(format!(
+            "project name must be at most {MAX_NAME_LENGTH} characters"
+        )));
+    }
+
+    let project = state
+        .store
+        .create_project(
+            state.dev_user.id,
+            NewProject {
+                name: name.to_string(),
+                description: request.description,
+                sandbox_image: request.sandbox_image,
+            },
+        )
+        .await?;
+    Ok((StatusCode::CREATED, Json(project)))
+}
+
+/// `GET /api/v1/projects`
+pub async fn list(State(state): State<AppState>) -> Result<Json<ProjectList>, ApiError> {
+    let items = state.store.list_projects(state.dev_user.id).await?;
+    Ok(Json(ProjectList { items }))
+}
+
+/// `GET /api/v1/projects/{project_id}`
+pub async fn get(
+    State(state): State<AppState>,
+    Path(project_id): Path<ProjectId>,
+) -> Result<Json<Project>, ApiError> {
+    let project = state
+        .store
+        .get_project(project_id)
+        .await?
+        .ok_or(ApiError::NotFound("project"))?;
+    if project.owner_id != state.dev_user.id {
+        return Err(ApiError::NotFound("project"));
+    }
+    Ok(Json(project))
+}

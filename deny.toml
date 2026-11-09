@@ -1,0 +1,53 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# cargo-deny configuration. Only licenses compatible with AGPL-3.0-or-later
+# are allowed; see docs/decisions.md for the reasoning.
+
+[graph]
+all-features = true
+
+[advisories]
+yanked = "warn"
+# Dev-only: `testcontainers` (used to start Postgres for integration tests)
+# pulls `astral-tokio-tar`, which is flagged as unmaintained. It never ships in
+# the server image and only extracts images that the test harness itself
+# starts. Revisit when testcontainers changes tar implementation again.
+ignore = [
+  { id = "RUSTSEC-2026-0440", reason = "dev-only testcontainers dependency; not shipped" },
+]
+
+[licenses]
+allow = [
+  "AGPL-3.0-or-later",
+  "AGPL-3.0-only",
+  "GPL-3.0-or-later",
+  "GPL-3.0-only",
+  "LGPL-3.0-or-later",
+  "MPL-2.0",
+  "Apache-2.0",
+  "Apache-2.0 WITH LLVM-exception",
+  "MIT",
+  "BSD-2-Clause",
+  "BSD-3-Clause",
+  "ISC",
+  "Unicode-3.0",
+  "Zlib",
+  "CC0-1.0",
+  "Unlicense",
+  "OpenSSL",
+  "CDLA-Permissive-2.0",
+]
+confidence-threshold = 0.9
+exceptions = []
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+# Path dependencies inside this workspace carry no version requirement.
+allow-wildcard-paths = true
+deny = []
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]

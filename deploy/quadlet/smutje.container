@@ -1,0 +1,53 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# Quadlet unit for a rootless Podman host (systemd user service).
+#
+# Install (rootless):
+#   mkdir -p ~/.config/containers/systemd ~/.config/smutje
+#   cp deploy/quadlet/smutje.container ~/.config/containers/systemd/
+#   cp .env.example ~/.config/smutje/smutje.env   # then edit it
+#   systemctl --user daemon-reload
+#   systemctl --user start smutje.service
+#   systemctl --user enable smutje.service        # start on login
+#
+# Postgres is expected to be reachable at $DATABASE_URL. Either run a second
+# Quadlet unit for it or use deploy/podman-compose.yml, which starts both.
+#
+# The server user inside the image is uid/gid 10001. Rootless Podman maps it
+# into the user's own uid range; no privileges are required.
+
+[Unit]
+Description=Smutje server
+Documentation=https://github.com/smutje-dev/smutje/blob/main/deploy/README.md
+After=network-online.target
+Wants=network-online.target
+
+[Container]
+ContainerName=smutje
+Image=ghcr.io/smutje-dev/smutje-server:latest
+AutoUpdate=registry
+PublishPort=8080:8080
+EnvironmentFile=%h/.config/smutje/smutje.env
+Volume=smutje-data:/data:Z
+# Read-only container engine socket for the sandbox runtime. This is optional
+# for Phase 1; enable it only when the sandbox runtime needs it, and prefer the
+# rootless Podman socket over the Docker socket:
+# Volume=%t/podman/podman.sock:/run/podman/podman.sock:ro
+# Environment=CONTAINER_HOST=unix:///run/podman/podman.sock
+NoNewPrivileges=true
+DropCapability=all
+AddCapability=NET_BIND_SERVICE
+ReadOnly=true
+Tmpfs=/tmp:rw,size=64m
+HealthCmd=curl -fsS http://127.0.0.1:8080/healthz
+HealthInterval=30s
+HealthTimeout=5s
+HealthRetries=3
+HealthStartPeriod=20s
+
+[Service]
+Restart=always
+TimeoutStartSec=120
+
+[Install]
+WantedBy=default.target

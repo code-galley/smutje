@@ -1,0 +1,269 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! HTTP integration tests.
+//!
+//! Like the storage tests these use `TEST_DATABASE_URL` when present and
+//! otherwise start a throwaway Postgres container, skipping when Docker is not
+//! available.
+
+use axum::{
+    Router,
+    body::Body,
+    http::{Method, Request, StatusCode, header},
+};
+use http_body_util::BodyExt;
+use serde_json::{Value, json};
+use smutje_server::{Settings, build_app, state::AppState};
+use smutje_storage::PgStore;
+use testcontainers::ContainerAsync;
+use testcontainers::runners::AsyncRunner;
+use testcontainers_modules::postgres::Postgres;
+use tower::ServiceExt;
+
+const TOKEN: &str = "test-token";
+
+struct Harness {
+    app: Router,
+    _container: Option<ContainerAsync<Postgres>>,
+}
+
+async fn harness() -> Option<Harness> {
+    let (url, container) = match std::env::var("TEST_DATABASE_URL") {
+        Ok(url) => (url, None),
+        Err(_) => match Postgres::default().start().await {
+            Ok(container) => {
+                let Ok(port) = container.get_host_port_ipv4(5432).await else {
+                    eprintln!("skipping server tests: cannot read container port");
+                    return None;
+                };
+                (
+                    format!("postgres://postgres:postgres@127.0.0.1:{port}/postgres"),
+                    Some(container),
+                )
+            }
+            Err(error) => {
+                eprintln!("skipping server tests: cannot start container: {error}");
+                return None;
+            }
+        },
+    };
+
+    let store = match PgStore::connect(&url).await {
+        Ok(store) => store,
+        Err(error) => {
+            eprintln!("skipping server tests: cannot connect: {error}");
+            return None;
+        }
+    };
+    let settings = Settings {
+        listen: "127.0.0.1:0".parse().unwrap(),
+        database_url: url,
+        dev_token: TOKEN.to_string(),
+        dev_user: "dev".to_string(),
+        event_buffer: 64,
+    };
+    let state = match AppState::from_store(store, settings).await {
+        Ok(state) => state,
+        Err(error) => {
+            eprintln!("skipping server tests: cannot initialize state: {error}");
+            return None;
+        }
+    };
+    Some(Harness {
+        app: build_app(state),
+        _container: container,
+    })
+}
+
+async fn call(
+    app: &Router,
+    method: Method,
+    uri: &str,
+    token: Option<&str>,
+    body: Option<Value>,
+) -> (StatusCode, Value) {
+    let mut builder = Request::builder().method(method).uri(uri);
+    if let Some(token) = token {
+        builder = builder.header(header::AUTHORIZATION, format!("Bearer {token}"));
+    }
+    let body = match body {
+        Some(value) => {
+            builder = builder.header(header::CONTENT_TYPE, "application/json");
+            Body::from(serde_json::to_vec(&value).unwrap())
+        }
+        None => Body::empty(),
+    };
+    let response = app
+        .clone()
+        .oneshot(builder.body(body).unwrap())
+        .await
+        .unwrap();
+    let status = response.status();
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    let value = if bytes.is_empty() {
+        Value::Null
+    } else {
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null)
+    };
+    (status, value)
+}
+
+#[tokio::test]
+async fn health_and_metadata_are_public() {
+    let Some(harness) = harness().await else {
+        return;
+    };
+    let (status, body) = call(&harness.app, Method::GET, "/healthz", None, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["status"], "ok");
+
+    let (status, body) = call(&harness.app, Method::GET, "/readyz", None, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["database"], true);
+
+    let (status, body) = call(&harness.app, Method::GET, "/api/v1/meta", None, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["protocol_version"], 1);
+    assert_eq!(body["min_supported_protocol_version"], 1);
+}
+
+#[tokio::test]
+async fn api_requires_the_dev_token() {
+    let Some(harness) = harness().await else {
+        return;
+    };
+    let (status, body) = call(&harness.app, Method::GET, "/api/v1/projects", None, None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(body["code"], "unauthorized");
+
+    let (status, _) = call(
+        &harness.app,
+        Method::GET,
+        "/api/v1/projects",
+        Some("wrong-token"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    let (status, body) = call(
+        &harness.app,
+        Method::GET,
+        "/api/v1/projects",
+        Some(TOKEN),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body["items"].is_array());
+}
+
+#[tokio::test]
+async fn project_session_message_flow() {
+    let Some(harness) = harness().await else {
+        return;
+    };
+    let app = &harness.app;
+
+    let (status, project) = call(
+        app,
+        Method::POST,
+        "/api/v1/projects",
+        Some(TOKEN),
+        Some(json!({ "name": "demo", "description": "integration" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{project}");
+    let project_id = project["id"].as_str().unwrap().to_string();
+    assert_eq!(project["name"], "demo");
+
+    let (status, list) = call(app, Method::GET, "/api/v1/projects", Some(TOKEN), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        list["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|candidate| candidate["id"] == project_id.as_str())
+    );
+
+    let (status, session) = call(
+        app,
+        Method::POST,
+        "/api/v1/sessions",
+        Some(TOKEN),
+        Some(json!({ "project_id": project_id, "title": "first" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{session}");
+    let session_id = session["id"].as_str().unwrap().to_string();
+    assert_eq!(session["status"], "active");
+
+    let uri = format!("/api/v1/sessions/{session_id}/messages");
+    let (status, posted) = call(
+        app,
+        Method::POST,
+        &uri,
+        Some(TOKEN),
+        Some(json!({ "text": "hello agent" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{posted}");
+    assert_eq!(posted["message"]["parts"][0]["type"], "text");
+    assert_eq!(posted["message"]["parts"][0]["text"], "hello agent");
+    assert_eq!(posted["event"]["payload"]["type"], "message_created");
+    let event_id = posted["event"]["id"].as_i64().unwrap();
+
+    let (status, messages) = call(app, Method::GET, &uri, Some(TOKEN), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(messages["items"].as_array().unwrap().len(), 1);
+
+    let events_uri = format!("/api/v1/sessions/{session_id}/events");
+    let (status, events) = call(app, Method::GET, &events_uri, Some(TOKEN), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(events["items"].as_array().unwrap().len(), 1);
+    assert_eq!(events["items"][0]["id"].as_i64().unwrap(), event_id);
+
+    let after_uri = format!("/api/v1/sessions/{session_id}/events?after={event_id}");
+    let (status, replay) = call(app, Method::GET, &after_uri, Some(TOKEN), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(replay["items"].as_array().unwrap().is_empty());
+
+    let query_token = format!("/api/v1/sessions?project_id={project_id}&token={TOKEN}");
+    let (status, sessions) = call(app, Method::GET, &query_token, None, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(sessions["items"].as_array().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn invalid_input_is_rejected() {
+    let Some(harness) = harness().await else {
+        return;
+    };
+    let app = &harness.app;
+
+    let (status, body) = call(
+        app,
+        Method::POST,
+        "/api/v1/projects",
+        Some(TOKEN),
+        Some(json!({ "name": "   " })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["code"], "bad_request");
+
+    let (status, _) = call(app, Method::GET, "/api/v1/sessions", Some(TOKEN), None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    let missing = uuid::Uuid::new_v4();
+    let (status, body) = call(
+        app,
+        Method::GET,
+        &format!("/api/v1/projects/{missing}"),
+        Some(TOKEN),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(body["code"], "not_found");
+}

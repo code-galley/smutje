@@ -1,0 +1,66 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# Traefik static configuration for a standalone (non-compose) deployment.
+#
+# This file is the alternative to the CLI flags in
+# deploy/docker-compose.traefik.yml. Mount it at /etc/traefik/traefik.yml:
+#
+#   docker run -d --name traefik \
+#     -p 80:80 -p 443:443 \
+#     -v /var/run/docker.sock:/var/run/docker.sock:ro \
+#     -v "$PWD/deploy/traefik/traefik.yml:/etc/traefik/traefik.yml:ro" \
+#     -v "$PWD/deploy/traefik/dynamic:/etc/traefik/dynamic:ro" \
+#     -v traefik-letsencrypt:/letsencrypt \
+#     traefik:v3.3
+#
+# Traefik does not expand environment variables inside this YAML file. Replace
+# the ACME email below, or override it on the command line:
+#   --certificatesresolvers.letsencrypt.acme.email="$ACME_EMAIL"
+# which takes precedence over the value here.
+
+global:
+  checkNewVersion: true
+  sendAnonymousUsage: false
+
+log:
+  level: INFO
+
+accessLog: {}
+
+api:
+  dashboard: false
+
+entryPoints:
+  web:
+    address: ":80"
+    http:
+      redirections:
+        entryPoint:
+          to: websecure
+          scheme: https
+          permanent: true
+  websecure:
+    address: ":443"
+    http:
+      tls:
+        certResolver: letsencrypt
+
+providers:
+  docker:
+    endpoint: "unix:///var/run/docker.sock"
+    exposedByDefault: false
+    network: smutje
+    watch: true
+  file:
+    directory: /etc/traefik/dynamic
+    watch: true
+
+certificatesResolvers:
+  letsencrypt:
+    acme:
+      # Replace with a real address (or override with the CLI flag above).
+      email: "admin@example.com"
+      storage: /letsencrypt/acme.json
+      # TLS-ALPN-01 on :443. Switch to httpChallenge if :443 is not reachable
+      # from the internet.
+      tlsChallenge: {}

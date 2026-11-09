@@ -1,0 +1,75 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# Rootless Podman equivalent of deploy/docker-compose.yml.
+#
+#   podman-compose --env-file .env -f deploy/podman-compose.yml up -d
+#
+# Everything here stays rootless: no privileged mode, no host network, and
+# volumes are picked up from the user's rootless storage. Postgres and the
+# server share a user-defined network, exactly like the Docker file.
+
+name: smutje
+
+services:
+  server:
+    build:
+      context: ..
+      dockerfile: deploy/Containerfile
+    image: localhost/smutje-server:local
+    container_name: smutje-server
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: ${DATABASE_URL:-postgres://smutje:smutje@postgres:5432/smutje}
+      SMUTJE_LISTEN: ${SMUTJE_LISTEN:-0.0.0.0:8080}
+      SMUTJE_DEV_TOKEN: ${SMUTJE_DEV_TOKEN:-dev-token}
+      SMUTJE_DEV_USER: ${SMUTJE_DEV_USER:-dev}
+      SMUTJE_DATA_DIR: ${SMUTJE_DATA_DIR:-/data}
+      RUST_LOG: ${RUST_LOG:-info}
+    ports:
+      - "8080:8080"
+    volumes:
+      - smutje-data:/data:Z
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8080/healthz"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+    networks:
+      - smutje
+
+  postgres:
+    image: docker.io/library/postgres:16-alpine
+    container_name: smutje-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-smutje}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-smutje}
+      POSTGRES_DB: ${POSTGRES_DB:-smutje}
+    volumes:
+      - smutje-postgres-data:/var/lib/postgresql/data:Z
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}",
+        ]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
+    networks:
+      - smutje
+
+volumes:
+  smutje-data:
+    name: smutje-data
+  smutje-postgres-data:
+    name: smutje-postgres-data
+
+networks:
+  smutje:
+    name: smutje

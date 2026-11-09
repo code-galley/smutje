@@ -1,0 +1,245 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! REST request/response DTOs.
+
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    PROTOCOL_VERSION,
+    event::Event,
+    ids::{EventId, ProjectId, SessionId},
+    model::{Author, Message, MessageRole, Project, Session},
+};
+
+/// Request body for `POST /api/v1/projects`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CreateProjectRequest {
+    /// Project name.
+    pub name: String,
+    /// Optional description.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// Container image used for the project sandbox.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sandbox_image: Option<String>,
+}
+
+/// Request body for `POST /api/v1/sessions`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CreateSessionRequest {
+    /// Project the session belongs to.
+    pub project_id: ProjectId,
+    /// Optional title; the server picks a default when omitted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// Agent/mode name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
+    /// Model identifier.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+}
+
+/// Request body for `POST /api/v1/sessions/{id}/messages`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PostMessageRequest {
+    /// Message text.
+    pub text: String,
+    /// Role to store; defaults to `user`.
+    #[serde(default)]
+    pub role: MessageRole,
+    /// Optional author override (normally filled in by the server).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author: Option<Author>,
+}
+
+/// Response body for a posted message: the stored message plus its event.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PostMessageResponse {
+    /// The stored message.
+    pub message: Message,
+    /// The event appended to the session log.
+    pub event: Event,
+}
+
+/// Query parameters for `GET /api/v1/sessions`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ListSessionsQuery {
+    /// Restrict the result to one project.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<ProjectId>,
+}
+
+/// Query parameters for `GET /api/v1/sessions/{id}/messages`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ListMessagesQuery {
+    /// Maximum number of messages to return, newest last.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+}
+
+/// Query parameters for `GET /api/v1/sessions/{id}/events`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ListEventsQuery {
+    /// Return only events with an id greater than this one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after: Option<EventId>,
+    /// Maximum number of events to return.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+}
+
+/// Response of `GET /api/v1/meta`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MetaResponse {
+    /// Service name.
+    pub name: String,
+    /// Server package version.
+    pub version: String,
+    /// Protocol version spoken by this server.
+    pub protocol_version: u32,
+    /// Oldest protocol version the server still accepts.
+    pub min_supported_protocol_version: u32,
+}
+
+impl MetaResponse {
+    /// Builds the metadata response for this build.
+    #[must_use]
+    pub fn current() -> Self {
+        Self {
+            name: "smutje".to_string(),
+            version: env!("CARGO_PKG_VERSION").to_string(),
+            protocol_version: PROTOCOL_VERSION,
+            min_supported_protocol_version: crate::MIN_SUPPORTED_PROTOCOL_VERSION,
+        }
+    }
+}
+
+/// Response of `GET /healthz` and `GET /readyz`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HealthResponse {
+    /// `ok` when healthy.
+    pub status: String,
+    /// Whether the database answered a probe. Omitted by the liveness probe.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub database: Option<bool>,
+}
+
+impl HealthResponse {
+    /// Healthy liveness response.
+    #[must_use]
+    pub fn ok() -> Self {
+        Self {
+            status: "ok".to_string(),
+            database: None,
+        }
+    }
+
+    /// Readiness response including the database probe result.
+    #[must_use]
+    pub fn ready(database: bool) -> Self {
+        Self {
+            status: if database { "ok" } else { "degraded" }.to_string(),
+            database: Some(database),
+        }
+    }
+}
+
+/// Machine-readable error body.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ErrorResponse {
+    /// Stable error code, for example `not_found`.
+    pub code: String,
+    /// Human readable explanation.
+    pub message: String,
+}
+
+impl ErrorResponse {
+    /// Builds an error body.
+    #[must_use]
+    pub fn new(code: impl Into<String>, message: impl Into<String>) -> Self {
+        Self {
+            code: code.into(),
+            message: message.into(),
+        }
+    }
+}
+
+/// Wrapper for endpoints that return project or session lists.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectList {
+    /// Projects visible to the caller.
+    pub items: Vec<Project>,
+}
+
+/// Wrapper for session lists.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionList {
+    /// Sessions visible to the caller.
+    pub items: Vec<Session>,
+}
+
+/// Wrapper for message lists.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MessageList {
+    /// Messages ordered oldest first.
+    pub items: Vec<Message>,
+}
+
+/// Wrapper for event lists.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EventList {
+    /// Events ordered by ascending id.
+    pub items: Vec<Event>,
+}
+
+/// Path helper kept here so client and server agree on the session route.
+#[must_use]
+pub fn session_events_path(session_id: SessionId) -> String {
+    format!("/api/v1/sessions/{session_id}/events")
+}
+
+#[cfg(test)]
+mod tests {
+    use chrono::TimeZone;
+    use uuid::Uuid;
+
+    use super::*;
+    use crate::{
+        ids::{MessageId, PartId},
+        model::{MessageRole, Part},
+    };
+
+    #[test]
+    fn create_project_request_ignores_unknown_fields_and_fills_defaults() {
+        let req: CreateProjectRequest = serde_json::from_str(r#"{"name":"demo"}"#).unwrap();
+        assert_eq!(req.name, "demo");
+        assert_eq!(req.description, None);
+    }
+
+    #[test]
+    fn message_list_round_trips() {
+        let list = MessageList {
+            items: vec![Message {
+                id: MessageId::from_uuid(Uuid::from_u128(9)),
+                session_id: SessionId::from_uuid(Uuid::from_u128(10)),
+                role: MessageRole::User,
+                parts: vec![Part::Text {
+                    id: PartId::from_uuid(Uuid::from_u128(11)),
+                    text: "hello".into(),
+                }],
+                author: None,
+                created_at: chrono::Utc.with_ymd_and_hms(2026, 1, 1, 0, 0, 0).unwrap(),
+            }],
+        };
+        let json = serde_json::to_string(&list).unwrap();
+        let back: MessageList = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, list);
+    }
+
+    #[test]
+    fn meta_reports_protocol_version() {
+        let meta = MetaResponse::current();
+        assert_eq!(meta.protocol_version, PROTOCOL_VERSION);
+        assert!(meta.min_supported_protocol_version <= meta.protocol_version);
+    }
+}

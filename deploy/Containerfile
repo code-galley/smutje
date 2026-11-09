@@ -1,0 +1,80 @@
+# syntax=docker/dockerfile:1
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# Multi-stage build for the Smutje server.
+#
+# Build from the repository root:
+#   docker build -f deploy/Containerfile -t smutje-server .
+# or simply:
+#   docker compose -f deploy/docker-compose.yml build
+#
+# The server is built with `--locked` and only the `smutje-server` package;
+# there is no compile-time SQL, so no database is needed at build time.
+
+# ---------------------------------------------------------------------------
+# Builder
+# ---------------------------------------------------------------------------
+FROM rust:1.95-slim-bookworm AS builder
+
+WORKDIR /src
+
+# ring (via rustls) and some build scripts need a C toolchain and perl; the
+# slim Rust image does not ship them.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends build-essential perl \
+    && rm -rf /var/lib/apt/lists/*
+
+# Copy the whole workspace: path dependencies between crates need to be present.
+COPY . .
+
+# Only the server binary is built. The workspace uses sqlx with rustls, so
+# OpenSSL headers/pkg-config are not required in the builder image.
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,target=/usr/local/cargo/git \
+    cargo build --release --locked -p smutje-server
+
+# ---------------------------------------------------------------------------
+# Runtime
+# ---------------------------------------------------------------------------
+FROM debian:bookworm-slim AS runtime
+
+ARG VERSION=0.1.0
+ARG REVISION=unknown
+
+LABEL org.opencontainers.image.title="Smutje Server" \
+      org.opencontainers.image.description="Smutje server: REST API, WebSocket event hub, and executor host." \
+      org.opencontainers.image.source="https://github.com/smutje-dev/smutje" \
+      org.opencontainers.image.url="https://github.com/smutje-dev/smutje" \
+      org.opencontainers.image.documentation="https://github.com/smutje-dev/smutje/blob/main/deploy/README.md" \
+      org.opencontainers.image.licenses="AGPL-3.0-or-later" \
+      org.opencontainers.image.version="${VERSION}" \
+      org.opencontainers.image.revision="${REVISION}"
+
+# ca-certificates: outbound TLS (providers, forges).
+# curl: container healthcheck against /healthz.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates curl \
+    && rm -rf /var/lib/apt/lists/*
+
+# Fixed, non-root uid/gid so bind mounts can be prepared on the host.
+RUN groupadd --gid 10001 smutje \
+    && useradd --uid 10001 --gid 10001 --create-home --shell /usr/sbin/nologin smutje
+
+COPY --from=builder /src/target/release/smutje-server /usr/local/bin/smutje-server
+
+RUN install -d -o 10001 -g 10001 -m 0750 /data
+
+ENV SMUTJE_LISTEN=0.0.0.0:8080 \
+    SMUTJE_DATA_DIR=/data \
+    RUST_LOG=info
+
+USER 10001:10001
+
+EXPOSE 8080
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
+    CMD ["curl", "-fsS", "http://127.0.0.1:8080/healthz"]
+
+STOPSIGNAL SIGTERM
+
+ENTRYPOINT ["/usr/local/bin/smutje-server"]

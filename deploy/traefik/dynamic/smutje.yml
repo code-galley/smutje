@@ -1,0 +1,58 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# Example Traefik *dynamic* configuration (file provider).
+#
+# This mirrors the labels used by deploy/docker-compose.traefik.yml so the
+# same routing and hardening can be used with a static traefik.yml instead of
+# container labels. Adjust the host name and backend.
+
+http:
+  middlewares:
+    smutje-secure:
+      headers:
+        stsSeconds: 31536000
+        stsIncludeSubdomains: true
+        stsPreload: true
+        forceSTSHeader: true
+        contentTypeNosniff: true
+        browserXssFilter: true
+        referrerPolicy: "no-referrer"
+        customFrameOptionsValue: "SAMEORIGIN"
+        permissionsPolicy: "camera=(), microphone=(), geolocation=()"
+        customResponseHeaders:
+          X-Powered-By: ""
+          Server: ""
+
+  routers:
+    smutje:
+      rule: "Host(`smutje.example.com`)"
+      entryPoints:
+        - websecure
+      middlewares:
+        - smutje-secure
+      service: smutje
+      tls:
+        certResolver: letsencrypt
+    # WebSocket upgrades are proxied by the same HTTP router; Traefik handles
+    # the Upgrade handshake automatically, so no extra middleware is needed.
+
+  services:
+    smutje:
+      loadBalancer:
+        # Same network as the compose project; the service is reachable as
+        # "server" on the internal network.
+        servers:
+          - url: "http://server:8080"
+        passHostHeader: true
+
+tls:
+  options:
+    default:
+      minVersion: "VersionTLS12"
+      cipherSuites:
+        - "TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256"
+        - "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256"
+        - "TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384"
+        - "TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384"
+        - "TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305"
+        - "TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305"

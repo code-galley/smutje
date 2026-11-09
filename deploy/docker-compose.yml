@@ -1,0 +1,76 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# Docker Compose deployment for Smutje: server + Postgres.
+#
+# Run from the repository root so the .env file is easy to point at:
+#   cp .env.example .env
+#   docker compose --env-file .env -f deploy/docker-compose.yml up -d --build
+#
+# The build context is the repository root (".."), and the image is built from
+# deploy/Containerfile.
+
+name: smutje
+
+services:
+  server:
+    build:
+      context: ..
+      dockerfile: deploy/Containerfile
+    image: smutje-server:local
+    container_name: smutje-server
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: ${DATABASE_URL:-postgres://smutje:smutje@postgres:5432/smutje}
+      SMUTJE_LISTEN: ${SMUTJE_LISTEN:-0.0.0.0:8080}
+      SMUTJE_DEV_TOKEN: ${SMUTJE_DEV_TOKEN:-dev-token}
+      SMUTJE_DEV_USER: ${SMUTJE_DEV_USER:-dev}
+      SMUTJE_DATA_DIR: ${SMUTJE_DATA_DIR:-/data}
+      RUST_LOG: ${RUST_LOG:-info}
+    ports:
+      - "8080:8080"
+    volumes:
+      - smutje-data:/data
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8080/healthz"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+    networks:
+      - smutje
+
+  postgres:
+    image: postgres:16-alpine
+    container_name: smutje-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-smutje}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-smutje}
+      POSTGRES_DB: ${POSTGRES_DB:-smutje}
+    volumes:
+      - smutje-postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}",
+        ]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
+    networks:
+      - smutje
+
+volumes:
+  smutje-data:
+    name: smutje-data
+  smutje-postgres-data:
+    name: smutje-postgres-data
+
+networks:
+  smutje:
+    name: smutje

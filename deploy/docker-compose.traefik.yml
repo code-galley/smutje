@@ -1,0 +1,96 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# Traefik overlay for deploy/docker-compose.yml.
+#
+#   cp .env.example .env        # set SMUTJE_DOMAIN and ACME_EMAIL
+#   docker compose --env-file .env \
+#     -f deploy/docker-compose.yml \
+#     -f deploy/docker-compose.traefik.yml up -d --build
+#
+# Traefik terminates TLS (Let's Encrypt, TLS-ALPN-01), redirects HTTP to HTTPS,
+# adds security headers, and proxies WebSocket upgrades. Traefik v3 handles the
+# Upgrade handshake on ordinary HTTP routers, so the WebSocket endpoint needs
+# no special middleware; the dedicated router below just pins the path to the
+# same service and keeps it explicit.
+
+services:
+  traefik:
+    image: traefik:v3.3
+    container_name: smutje-traefik
+    restart: unless-stopped
+    command:
+      - --global.checkNewVersion=false
+      - --global.sendAnonymousUsage=false
+      - --log.level=INFO
+      - --accesslog=true
+      - --entrypoints.web.address=:80
+      - --entrypoints.web.http.redirections.entrypoint.to=websecure
+      - --entrypoints.web.http.redirections.entrypoint.scheme=https
+      - --entrypoints.web.http.redirections.entrypoint.permanent=true
+      - --entrypoints.websecure.address=:443
+      - --providers.docker=true
+      - --providers.docker.exposedbydefault=false
+      - --providers.docker.network=smutje
+      - --certificatesresolvers.letsencrypt.acme.email=${ACME_EMAIL:-admin@example.com}
+      - --certificatesresolvers.letsencrypt.acme.storage=/letsencrypt/acme.json
+      - --certificatesresolvers.letsencrypt.acme.tlschallenge=true
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      # Read-only Docker socket access is required for container discovery.
+      # Prefer the rootless Podman socket in production; see deploy/README.md.
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - traefik-letsencrypt:/letsencrypt
+    networks:
+      - smutje
+
+  server:
+    labels:
+      traefik.enable: "true"
+      traefik.docker.network: "smutje"
+
+      # --- HTTPS router -----------------------------------------------------
+      traefik.http.routers.smutje.rule: "Host(`${SMUTJE_DOMAIN:-localhost}`)"
+      traefik.http.routers.smutje.entrypoints: "websecure"
+      traefik.http.routers.smutje.tls: "true"
+      traefik.http.routers.smutje.tls.certresolver: "letsencrypt"
+      traefik.http.routers.smutje.middlewares: "smutje-secure@docker"
+      traefik.http.routers.smutje.service: "smutje"
+
+      # --- WebSocket router (explicit; same backend) ------------------------
+      # Traefik proxies the Upgrade handshake automatically for HTTP routers.
+      # This router only raises priority for the events stream so long-lived
+      # connections are consistently routed to the same backend service.
+      traefik.http.routers.smutje-ws.rule: "Host(`${SMUTJE_DOMAIN:-localhost}`) && PathPrefix(`/api/v1/sessions/`)"
+      traefik.http.routers.smutje-ws.entrypoints: "websecure"
+      traefik.http.routers.smutje-ws.tls: "true"
+      traefik.http.routers.smutje-ws.tls.certresolver: "letsencrypt"
+      traefik.http.routers.smutje-ws.middlewares: "smutje-secure@docker"
+      traefik.http.routers.smutje-ws.service: "smutje"
+      traefik.http.routers.smutje-ws.priority: "100"
+
+      # --- Service ----------------------------------------------------------
+      traefik.http.services.smutje.loadbalancer.server.port: "8080"
+      traefik.http.services.smutje.loadbalancer.passhostheader: "true"
+
+      # --- Security headers -------------------------------------------------
+      traefik.http.middlewares.smutje-secure.headers.stsSeconds: "31536000"
+      traefik.http.middlewares.smutje-secure.headers.stsIncludeSubdomains: "true"
+      traefik.http.middlewares.smutje-secure.headers.stsPreload: "true"
+      traefik.http.middlewares.smutje-secure.headers.forceSTSHeader: "true"
+      traefik.http.middlewares.smutje-secure.headers.contentTypeNosniff: "true"
+      traefik.http.middlewares.smutje-secure.headers.browserXssFilter: "true"
+      traefik.http.middlewares.smutje-secure.headers.referrerPolicy: "no-referrer"
+      traefik.http.middlewares.smutje-secure.headers.customFrameOptionsValue: "SAMEORIGIN"
+      traefik.http.middlewares.smutje-secure.headers.permissionsPolicy: "camera=(), microphone=(), geolocation=()"
+      traefik.http.middlewares.smutje-secure.headers.customResponseHeaders.X-Powered-By: ""
+      traefik.http.middlewares.smutje-secure.headers.customResponseHeaders.Server: ""
+
+volumes:
+  traefik-letsencrypt:
+    name: smutje-traefik-letsencrypt
+
+networks:
+  smutje:
+    name: smutje

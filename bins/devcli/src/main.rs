@@ -1,0 +1,172 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! `smutje-devcli`: a small development client for the Smutje server.
+//!
+//! It can create projects and sessions, post messages, stream live session
+//! events over WebSocket, and run an end-to-end check that events arrive and
+//! survive a reconnect.
+
+mod api;
+mod e2e;
+mod events;
+mod url;
+mod ws;
+
+use std::io::Write as _;
+
+use anyhow::{Context, Result, bail};
+use clap::{Parser, Subcommand};
+use smutje_protocol::{Event, EventId, ProjectId, ServerMessage, SessionId};
+use tokio::signal;
+
+use crate::{api::ApiClient, ws::SessionSocket};
+
+/// Development CLI test client for the Smutje server.
+#[derive(Debug, Parser)]
+#[command(name = "smutje-devcli", version, about)]
+struct Cli {
+    /// REST base URL of the server.
+    #[arg(
+        long,
+        global = true,
+        env = "SMUTJE_URL",
+        default_value = "http://127.0.0.1:8080"
+    )]
+    url: String,
+
+    /// Bearer token used for REST and WebSocket authentication.
+    #[arg(
+        long,
+        global = true,
+        env = "SMUTJE_DEV_TOKEN",
+        default_value = "dev-token"
+    )]
+    token: String,
+
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Debug, Subcommand)]
+enum Command {
+    /// Create a project.
+    CreateProject {
+        /// Project name.
+        #[arg(long)]
+        name: String,
+        /// Optional project description.
+        #[arg(long)]
+        description: Option<String>,
+    },
+    /// Create a session inside a project.
+    CreateSession {
+        /// Project identifier.
+        #[arg(long)]
+        project: ProjectId,
+        /// Optional session title.
+        #[arg(long)]
+        title: Option<String>,
+    },
+    /// Post a text message to a session.
+    Post {
+        /// Session identifier.
+        #[arg(long)]
+        session: SessionId,
+        /// Message text.
+        text: String,
+    },
+    /// Stream a session's events over WebSocket until Ctrl-C.
+    Watch {
+        /// Session identifier.
+        #[arg(long)]
+        session: SessionId,
+        /// Resume after this event id (exclusive).
+        #[arg(long, default_value_t = 0)]
+        after: i64,
+    },
+    /// Run the end-to-end delivery and replay check.
+    E2e {
+        /// Project name; defaults to `e2e-<unix millis>`.
+        #[arg(long)]
+        name: Option<String>,
+    },
+}
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    let Cli {
+        url,
+        token,
+        command,
+    } = Cli::parse();
+    let base = url::rest_base(&url);
+
+    match command {
+        Command::CreateProject { name, description } => {
+            let api = ApiClient::new(base, token)?;
+            let project = api.create_project(&name, description.as_deref()).await?;
+            println!("{}", serde_json::to_string(&project)?);
+        }
+        Command::CreateSession { project, title } => {
+            let api = ApiClient::new(base, token)?;
+            let session = api.create_session(project, title.as_deref()).await?;
+            println!("{}", serde_json::to_string(&session)?);
+        }
+        Command::Post { session, text } => {
+            let api = ApiClient::new(base, token)?;
+            let posted = api.post_message(session, &text).await?;
+            println!("{}", serde_json::to_string(&posted)?);
+        }
+        Command::Watch { session, after } => {
+            watch(&base, &token, session, EventId::new(after)).await?;
+        }
+        Command::E2e { name } => {
+            let api = ApiClient::new(base.clone(), token.clone())?;
+            e2e::run(&api, &base, &token, name.as_deref()).await?;
+        }
+    }
+
+    Ok(())
+}
+
+async fn watch(base: &str, token: &str, session: SessionId, after: EventId) -> Result<()> {
+    let ws_url = url::session_ws_url(base, session, token, after)?;
+    let mut socket: SessionSocket = ws::connect(&ws_url).await?;
+    eprintln!("watch: streaming session {session} after event {after} (Ctrl-C to stop)");
+
+    let ctrl_c = signal::ctrl_c();
+    tokio::pin!(ctrl_c);
+
+    loop {
+        tokio::select! {
+            _ = &mut ctrl_c => {
+                eprintln!("watch: interrupted");
+                break;
+            }
+            frame = ws::next_message(&mut socket) => {
+                match frame? {
+                    Some(ServerMessage::Event { event }) => print_event(&event)?,
+                    Some(ServerMessage::Hello { .. }) => {
+                        bail!("server sent an unexpected second hello frame");
+                    }
+                    Some(ServerMessage::Error { code, message }) => {
+                        bail!("server error {code}: {message}");
+                    }
+                    None => {
+                        eprintln!("watch: connection closed by the server");
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    Ok(())
+}
+
+fn print_event(event: &Event) -> Result<()> {
+    let line = serde_json::to_string(event).context("encoding event")?;
+    let mut stdout = std::io::stdout().lock();
+    writeln!(stdout, "{line}").context("writing event to stdout")?;
+    stdout.flush().context("flushing stdout")?;
+    Ok(())
+}

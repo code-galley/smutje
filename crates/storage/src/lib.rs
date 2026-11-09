@@ -1,0 +1,628 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Persistence layer for Smutje.
+//!
+//! The [`PgStore`] type implements the repository traits below on top of
+//! Postgres and sqlx. The traits exist so the agent, sync, and server layers
+//! depend on behaviour rather than on Postgres directly, and so tests can
+//! substitute fakes.
+//!
+//! All SQL uses runtime-checked `sqlx::query` calls (no compile-time database
+//! access is required to build the workspace).
+
+#![forbid(unsafe_code)]
+
+use async_trait::async_trait;
+
+use smutje_protocol::{
+    Author, DeviceId, Event, EventId, EventPayload, Message, MessageId, MessageRole, Part, PartId,
+    Project, ProjectId, Session, SessionId, SessionStatus, User, UserId,
+};
+use sqlx::{
+    PgPool, Row,
+    postgres::{PgPoolOptions, PgRow},
+};
+use uuid::Uuid;
+
+mod error;
+
+pub use error::{Result, StorageError};
+
+/// Default maximum number of messages returned by a history query.
+pub const DEFAULT_MESSAGE_LIMIT: u32 = 200;
+/// Default maximum number of events returned by a replay query.
+pub const DEFAULT_EVENT_LIMIT: u32 = 500;
+/// Hard upper bound for any list query, to keep responses bounded.
+pub const MAX_LIST_LIMIT: u32 = 2_000;
+
+/// Fields needed to create a project.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewProject {
+    /// Project name.
+    pub name: String,
+    /// Optional description.
+    pub description: Option<String>,
+    /// Container image for the project sandbox.
+    pub sandbox_image: Option<String>,
+}
+
+impl NewProject {
+    /// Creates a new project description with only a name.
+    #[must_use]
+    pub fn named(name: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            description: None,
+            sandbox_image: None,
+        }
+    }
+}
+
+/// Fields needed to create a session.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewSession {
+    /// Project the session belongs to.
+    pub project_id: ProjectId,
+    /// Optional title.
+    pub title: Option<String>,
+    /// Agent/mode name.
+    pub agent: Option<String>,
+    /// Model identifier.
+    pub model: Option<String>,
+}
+
+/// Fields needed to append a message.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NewMessage {
+    /// Message role.
+    pub role: MessageRole,
+    /// Ordered message parts.
+    pub parts: Vec<Part>,
+    /// Message author.
+    pub author: Option<Author>,
+}
+
+/// User persistence.
+#[async_trait]
+pub trait UserRepository: Send + Sync {
+    /// Inserts the user or updates the display name of an existing one.
+    async fn upsert_user(&self, id: UserId, display_name: &str) -> Result<User>;
+
+    /// Loads a user by id.
+    async fn get_user(&self, id: UserId) -> Result<Option<User>>;
+}
+
+/// Project persistence.
+#[async_trait]
+pub trait ProjectRepository: Send + Sync {
+    /// Creates a project owned by `owner`.
+    async fn create_project(&self, owner: UserId, new: NewProject) -> Result<Project>;
+
+    /// Loads a project by id.
+    async fn get_project(&self, id: ProjectId) -> Result<Option<Project>>;
+
+    /// Lists all projects owned by `owner`, newest first.
+    async fn list_projects(&self, owner: UserId) -> Result<Vec<Project>>;
+}
+
+/// Session persistence.
+#[async_trait]
+pub trait SessionRepository: Send + Sync {
+    /// Creates a session. Fails with [`StorageError::NotFound`] when the
+    /// project does not exist.
+    async fn create_session(&self, new: NewSession) -> Result<Session>;
+
+    /// Loads a session by id.
+    async fn get_session(&self, id: SessionId) -> Result<Option<Session>>;
+
+    /// Lists the sessions of a project, newest first.
+    async fn list_sessions(&self, project_id: ProjectId) -> Result<Vec<Session>>;
+
+    /// Updates a session's lifecycle status and returns the new state.
+    async fn set_session_status(&self, id: SessionId, status: SessionStatus) -> Result<Session>;
+}
+
+/// Message persistence.
+#[async_trait]
+pub trait MessageRepository: Send + Sync {
+    /// Appends a message and its `message_created` event atomically, returning
+    /// both. The session's `updated_at` timestamp is bumped in the same
+    /// transaction.
+    async fn append_message_with_event(
+        &self,
+        session_id: SessionId,
+        new: NewMessage,
+    ) -> Result<(Message, Event)>;
+
+    /// Lists the newest `limit` messages of a session, oldest first.
+    async fn list_messages(
+        &self,
+        session_id: SessionId,
+        limit: Option<u32>,
+    ) -> Result<Vec<Message>>;
+}
+
+/// Event-log persistence.
+#[async_trait]
+pub trait EventRepository: Send + Sync {
+    /// Appends an event and returns it with its server-assigned id.
+    async fn append_event(&self, session_id: SessionId, payload: EventPayload) -> Result<Event>;
+
+    /// Lists events with an id greater than `after`, oldest first.
+    async fn list_events(
+        &self,
+        session_id: SessionId,
+        after: Option<EventId>,
+        limit: Option<u32>,
+    ) -> Result<Vec<Event>>;
+}
+
+/// Postgres-backed store implementing every repository trait.
+#[derive(Debug, Clone)]
+pub struct PgStore {
+    pool: PgPool,
+}
+
+impl PgStore {
+    /// Connects to `database_url` with a small connection pool.
+    pub async fn connect(database_url: &str) -> Result<Self> {
+        let pool = PgPoolOptions::new()
+            .max_connections(10)
+            .connect(database_url)
+            .await?;
+        Ok(Self { pool })
+    }
+
+    /// Wraps an existing pool, for tests and embedding.
+    #[must_use]
+    pub fn from_pool(pool: PgPool) -> Self {
+        Self { pool }
+    }
+
+    /// Returns the underlying pool.
+    #[must_use]
+    pub fn pool(&self) -> &PgPool {
+        &self.pool
+    }
+
+    /// Runs all embedded migrations.
+    pub async fn migrate(&self) -> Result<()> {
+        sqlx::migrate!("./migrations").run(&self.pool).await?;
+        Ok(())
+    }
+
+    /// Returns `true` when the database answers a trivial query.
+    pub async fn ping(&self) -> bool {
+        sqlx::query_scalar::<_, i32>("SELECT 1")
+            .fetch_one(&self.pool)
+            .await
+            .is_ok()
+    }
+}
+
+#[async_trait]
+impl UserRepository for PgStore {
+    async fn upsert_user(&self, id: UserId, display_name: &str) -> Result<User> {
+        let row = sqlx::query(
+            "INSERT INTO users (id, display_name) VALUES ($1, $2) \
+             ON CONFLICT (id) DO UPDATE SET display_name = EXCLUDED.display_name, updated_at = now() \
+             RETURNING id, display_name, created_at, updated_at",
+        )
+        .bind(id.as_uuid())
+        .bind(display_name)
+        .fetch_one(&self.pool)
+        .await?;
+        map_user(&row)
+    }
+
+    async fn get_user(&self, id: UserId) -> Result<Option<User>> {
+        let row =
+            sqlx::query("SELECT id, display_name, created_at, updated_at FROM users WHERE id = $1")
+                .bind(id.as_uuid())
+                .fetch_optional(&self.pool)
+                .await?;
+        row.as_ref().map(map_user).transpose()
+    }
+}
+
+#[async_trait]
+impl ProjectRepository for PgStore {
+    async fn create_project(&self, owner: UserId, new: NewProject) -> Result<Project> {
+        let row = sqlx::query(
+            "INSERT INTO projects (id, owner_id, name, description, sandbox_image) \
+             VALUES ($1, $2, $3, $4, $5) \
+             RETURNING id, owner_id, name, description, sandbox_image, created_at, updated_at",
+        )
+        .bind(Uuid::new_v4())
+        .bind(owner.as_uuid())
+        .bind(new.name)
+        .bind(new.description)
+        .bind(new.sandbox_image)
+        .fetch_one(&self.pool)
+        .await?;
+        map_project(&row)
+    }
+
+    async fn get_project(&self, id: ProjectId) -> Result<Option<Project>> {
+        let row = sqlx::query(
+            "SELECT id, owner_id, name, description, sandbox_image, created_at, updated_at \
+             FROM projects WHERE id = $1",
+        )
+        .bind(id.as_uuid())
+        .fetch_optional(&self.pool)
+        .await?;
+        row.as_ref().map(map_project).transpose()
+    }
+
+    async fn list_projects(&self, owner: UserId) -> Result<Vec<Project>> {
+        let rows = sqlx::query(
+            "SELECT id, owner_id, name, description, sandbox_image, created_at, updated_at \
+             FROM projects WHERE owner_id = $1 ORDER BY created_at DESC, id DESC",
+        )
+        .bind(owner.as_uuid())
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter().map(map_project).collect()
+    }
+}
+
+#[async_trait]
+impl SessionRepository for PgStore {
+    async fn create_session(&self, new: NewSession) -> Result<Session> {
+        let project_exists: bool =
+            sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM projects WHERE id = $1)")
+                .bind(new.project_id.as_uuid())
+                .fetch_one(&self.pool)
+                .await?;
+        if !project_exists {
+            return Err(StorageError::NotFound("project"));
+        }
+
+        let title = new.title.unwrap_or_else(|| "New session".to_string());
+        let row = sqlx::query(
+            "INSERT INTO sessions (id, project_id, title, agent, model) \
+             VALUES ($1, $2, $3, $4, $5) \
+             RETURNING id, project_id, title, status, executor_device_id, agent, model, \
+                       created_at, updated_at",
+        )
+        .bind(Uuid::new_v4())
+        .bind(new.project_id.as_uuid())
+        .bind(title)
+        .bind(new.agent)
+        .bind(new.model)
+        .fetch_one(&self.pool)
+        .await?;
+        map_session(&row)
+    }
+
+    async fn get_session(&self, id: SessionId) -> Result<Option<Session>> {
+        let row = sqlx::query(
+            "SELECT id, project_id, title, status, executor_device_id, agent, model, \
+                    created_at, updated_at \
+             FROM sessions WHERE id = $1",
+        )
+        .bind(id.as_uuid())
+        .fetch_optional(&self.pool)
+        .await?;
+        row.as_ref().map(map_session).transpose()
+    }
+
+    async fn list_sessions(&self, project_id: ProjectId) -> Result<Vec<Session>> {
+        let rows = sqlx::query(
+            "SELECT id, project_id, title, status, executor_device_id, agent, model, \
+                    created_at, updated_at \
+             FROM sessions WHERE project_id = $1 ORDER BY created_at DESC, id DESC",
+        )
+        .bind(project_id.as_uuid())
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter().map(map_session).collect()
+    }
+
+    async fn set_session_status(&self, id: SessionId, status: SessionStatus) -> Result<Session> {
+        let row = sqlx::query(
+            "UPDATE sessions SET status = $2, updated_at = now() WHERE id = $1 \
+             RETURNING id, project_id, title, status, executor_device_id, agent, model, \
+                       created_at, updated_at",
+        )
+        .bind(id.as_uuid())
+        .bind(status_to_str(status))
+        .fetch_optional(&self.pool)
+        .await?;
+        row.as_ref()
+            .map(map_session)
+            .transpose()?
+            .ok_or(StorageError::NotFound("session"))
+    }
+}
+
+#[async_trait]
+impl MessageRepository for PgStore {
+    async fn append_message_with_event(
+        &self,
+        session_id: SessionId,
+        new: NewMessage,
+    ) -> Result<(Message, Event)> {
+        let mut tx = self.pool.begin().await?;
+        if !session_exists_tx(&mut tx, session_id).await? {
+            return Err(StorageError::NotFound("session"));
+        }
+
+        let row = sqlx::query(
+            "INSERT INTO messages (id, session_id, role, parts, author) \
+             VALUES ($1, $2, $3, $4, $5) \
+             RETURNING id, session_id, role, parts, author, created_at",
+        )
+        .bind(Uuid::new_v4())
+        .bind(session_id.as_uuid())
+        .bind(role_to_str(new.role))
+        .bind(serde_json::to_value(&new.parts)?)
+        .bind(new.author.as_ref().map(serde_json::to_value).transpose()?)
+        .fetch_one(&mut *tx)
+        .await?;
+        let message = map_message(&row)?;
+
+        let payload = EventPayload::MessageCreated {
+            message: message.clone(),
+        };
+        let event_row = sqlx::query(
+            "INSERT INTO event_log (session_id, payload) VALUES ($1, $2) \
+             RETURNING id, created_at",
+        )
+        .bind(session_id.as_uuid())
+        .bind(serde_json::to_value(&payload)?)
+        .fetch_one(&mut *tx)
+        .await?;
+
+        sqlx::query("UPDATE sessions SET updated_at = now() WHERE id = $1")
+            .bind(session_id.as_uuid())
+            .execute(&mut *tx)
+            .await?;
+
+        tx.commit().await?;
+
+        let event = Event {
+            id: EventId::new(event_row.try_get("id")?),
+            session_id,
+            created_at: event_row.try_get("created_at")?,
+            payload,
+        };
+        Ok((message, event))
+    }
+
+    async fn list_messages(
+        &self,
+        session_id: SessionId,
+        limit: Option<u32>,
+    ) -> Result<Vec<Message>> {
+        let limit = clamp_limit(limit, DEFAULT_MESSAGE_LIMIT);
+        let rows = sqlx::query(
+            "SELECT id, session_id, role, parts, author, created_at FROM ( \
+                 SELECT id, session_id, role, parts, author, created_at \
+                 FROM messages WHERE session_id = $1 \
+                 ORDER BY created_at DESC, id DESC LIMIT $2 \
+             ) recent ORDER BY created_at ASC, id ASC",
+        )
+        .bind(session_id.as_uuid())
+        .bind(i64::from(limit))
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter().map(map_message).collect()
+    }
+}
+
+#[async_trait]
+impl EventRepository for PgStore {
+    async fn append_event(&self, session_id: SessionId, payload: EventPayload) -> Result<Event> {
+        if !session_exists(&self.pool, session_id).await? {
+            return Err(StorageError::NotFound("session"));
+        }
+        let row = sqlx::query(
+            "INSERT INTO event_log (session_id, payload) VALUES ($1, $2) \
+             RETURNING id, created_at",
+        )
+        .bind(session_id.as_uuid())
+        .bind(serde_json::to_value(&payload)?)
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(Event {
+            id: EventId::new(row.try_get("id")?),
+            session_id,
+            created_at: row.try_get("created_at")?,
+            payload,
+        })
+    }
+
+    async fn list_events(
+        &self,
+        session_id: SessionId,
+        after: Option<EventId>,
+        limit: Option<u32>,
+    ) -> Result<Vec<Event>> {
+        let limit = clamp_limit(limit, DEFAULT_EVENT_LIMIT);
+        let rows = sqlx::query(
+            "SELECT id, payload, created_at FROM event_log \
+             WHERE session_id = $1 AND id > $2 ORDER BY id ASC LIMIT $3",
+        )
+        .bind(session_id.as_uuid())
+        .bind(after.map_or(0, EventId::get))
+        .bind(i64::from(limit))
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter()
+            .map(|row| {
+                Ok(Event {
+                    id: EventId::new(row.try_get("id")?),
+                    session_id,
+                    created_at: row.try_get("created_at")?,
+                    payload: serde_json::from_value(row.try_get("payload")?)?,
+                })
+            })
+            .collect()
+    }
+}
+
+fn clamp_limit(limit: Option<u32>, default: u32) -> u32 {
+    limit.unwrap_or(default).clamp(1, MAX_LIST_LIMIT)
+}
+
+async fn session_exists(pool: &PgPool, session_id: SessionId) -> Result<bool> {
+    let exists = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM sessions WHERE id = $1)")
+        .bind(session_id.as_uuid())
+        .fetch_one(pool)
+        .await?;
+    Ok(exists)
+}
+
+async fn session_exists_tx(tx: &mut sqlx::PgConnection, session_id: SessionId) -> Result<bool> {
+    let exists = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM sessions WHERE id = $1)")
+        .bind(session_id.as_uuid())
+        .fetch_one(&mut *tx)
+        .await?;
+    Ok(exists)
+}
+
+fn map_user(row: &PgRow) -> Result<User> {
+    Ok(User {
+        id: UserId::from_uuid(row.try_get("id")?),
+        display_name: row.try_get("display_name")?,
+        created_at: row.try_get("created_at")?,
+        updated_at: row.try_get("updated_at")?,
+    })
+}
+
+fn map_project(row: &PgRow) -> Result<Project> {
+    Ok(Project {
+        id: ProjectId::from_uuid(row.try_get("id")?),
+        owner_id: UserId::from_uuid(row.try_get("owner_id")?),
+        name: row.try_get("name")?,
+        description: row.try_get("description")?,
+        sandbox_image: row.try_get("sandbox_image")?,
+        created_at: row.try_get("created_at")?,
+        updated_at: row.try_get("updated_at")?,
+    })
+}
+
+fn map_session(row: &PgRow) -> Result<Session> {
+    let status: String = row.try_get("status")?;
+    let executor_device_id: Option<Uuid> = row.try_get("executor_device_id")?;
+    Ok(Session {
+        id: SessionId::from_uuid(row.try_get("id")?),
+        project_id: ProjectId::from_uuid(row.try_get("project_id")?),
+        title: row.try_get("title")?,
+        status: status_from_str(&status)?,
+        executor_device_id: executor_device_id.map(DeviceId::from_uuid),
+        agent: row.try_get("agent")?,
+        model: row.try_get("model")?,
+        created_at: row.try_get("created_at")?,
+        updated_at: row.try_get("updated_at")?,
+    })
+}
+
+fn map_message(row: &PgRow) -> Result<Message> {
+    let role: String = row.try_get("role")?;
+    let parts: serde_json::Value = row.try_get("parts")?;
+    let author: Option<serde_json::Value> = row.try_get("author")?;
+    let parts: Vec<Part> = serde_json::from_value(parts)?;
+    let author = author.map(serde_json::from_value).transpose()?;
+    Ok(Message {
+        id: MessageId::from_uuid(row.try_get("id")?),
+        session_id: SessionId::from_uuid(row.try_get("session_id")?),
+        role: role_from_str(&role)?,
+        parts,
+        author,
+        created_at: row.try_get("created_at")?,
+    })
+}
+
+const fn role_to_str(role: MessageRole) -> &'static str {
+    match role {
+        MessageRole::User => "user",
+        MessageRole::Assistant => "assistant",
+        MessageRole::System => "system",
+        MessageRole::Tool => "tool",
+    }
+}
+
+fn role_from_str(value: &str) -> Result<MessageRole> {
+    match value {
+        "user" => Ok(MessageRole::User),
+        "assistant" => Ok(MessageRole::Assistant),
+        "system" => Ok(MessageRole::System),
+        "tool" => Ok(MessageRole::Tool),
+        other => Err(StorageError::InvalidData(format!(
+            "unknown message role `{other}`"
+        ))),
+    }
+}
+
+const fn status_to_str(status: SessionStatus) -> &'static str {
+    match status {
+        SessionStatus::Active => "active",
+        SessionStatus::Idle => "idle",
+        SessionStatus::WaitingForPermission => "waiting_for_permission",
+        SessionStatus::Migrating => "migrating",
+        SessionStatus::Archived => "archived",
+    }
+}
+
+fn status_from_str(value: &str) -> Result<SessionStatus> {
+    match value {
+        "active" => Ok(SessionStatus::Active),
+        "idle" => Ok(SessionStatus::Idle),
+        "waiting_for_permission" => Ok(SessionStatus::WaitingForPermission),
+        "migrating" => Ok(SessionStatus::Migrating),
+        "archived" => Ok(SessionStatus::Archived),
+        other => Err(StorageError::InvalidData(format!(
+            "unknown session status `{other}`"
+        ))),
+    }
+}
+
+/// Builds a text-only message payload, the shape used by Phase 1 clients.
+#[must_use]
+pub fn text_part(text: impl Into<String>) -> Part {
+    Part::Text {
+        id: PartId::from_uuid(Uuid::new_v4()),
+        text: text.into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn limits_are_clamped() {
+        assert_eq!(clamp_limit(None, 10), 10);
+        assert_eq!(clamp_limit(Some(0), 10), 1);
+        assert_eq!(clamp_limit(Some(50), 10), 50);
+        assert_eq!(clamp_limit(Some(u32::MAX), 10), MAX_LIST_LIMIT);
+    }
+
+    #[test]
+    fn role_and_status_strings_round_trip() {
+        for role in [
+            MessageRole::User,
+            MessageRole::Assistant,
+            MessageRole::System,
+            MessageRole::Tool,
+        ] {
+            assert_eq!(role_from_str(role_to_str(role)).unwrap(), role);
+        }
+        for status in [
+            SessionStatus::Active,
+            SessionStatus::Idle,
+            SessionStatus::WaitingForPermission,
+            SessionStatus::Migrating,
+            SessionStatus::Archived,
+        ] {
+            assert_eq!(status_from_str(status_to_str(status)).unwrap(), status);
+        }
+    }
+
+    #[test]
+    fn unknown_values_are_rejected() {
+        assert!(role_from_str("wizard").is_err());
+        assert!(status_from_str("sleeping").is_err());
+    }
+}

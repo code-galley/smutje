@@ -1,0 +1,49 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Router assembly.
+
+use axum::{Router, middleware, routing::get};
+use tower_http::trace::TraceLayer;
+
+use crate::{auth, routes, state::AppState};
+
+/// Builds the complete HTTP application.
+///
+/// Health and metadata endpoints are public; everything under `/api/v1` except
+/// `/api/v1/meta` requires the development bearer token.
+pub fn build_app(state: AppState) -> Router {
+    let protected = Router::new()
+        .route(
+            "/api/v1/projects",
+            get(routes::projects::list).post(routes::projects::create),
+        )
+        .route("/api/v1/projects/{project_id}", get(routes::projects::get))
+        .route(
+            "/api/v1/sessions",
+            get(routes::sessions::list).post(routes::sessions::create),
+        )
+        .route("/api/v1/sessions/{session_id}", get(routes::sessions::get))
+        .route(
+            "/api/v1/sessions/{session_id}/messages",
+            get(routes::messages::list).post(routes::messages::create),
+        )
+        .route(
+            "/api/v1/sessions/{session_id}/events",
+            get(routes::events::list),
+        )
+        .route(
+            "/api/v1/sessions/{session_id}/events/ws",
+            get(routes::ws::session_events),
+        )
+        .route_layer(middleware::from_fn_with_state(
+            state.clone(),
+            auth::require_token,
+        ));
+
+    Router::new()
+        .route("/healthz", get(routes::health::live))
+        .route("/readyz", get(routes::health::ready))
+        .route("/api/v1/meta", get(routes::meta::get))
+        .merge(protected)
+        .layer(TraceLayer::new_for_http())
+        .with_state(state)
+}
