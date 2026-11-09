@@ -17,6 +17,7 @@ workspace = true
 [dependencies]
 async-trait = { workspace = true }
 chrono = { workspace = true, features = ["clock"] }
+diffy = { workspace = true }
 futures-util = { workspace = true }
 globset = { workspace = true }
 serde_json = { workspace = true }

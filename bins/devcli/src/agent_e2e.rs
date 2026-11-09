@@ -36,6 +36,8 @@ pub struct AgentE2eOptions {
     pub seed_cargo: bool,
     /// Substring expected in some tool result during the turn.
     pub expect_tool_output: Option<String>,
+    /// Require at least one live `file_diff` event (set for edit scenarios).
+    pub require_file_diff: bool,
 }
 
 impl Default for AgentE2eOptions {
@@ -51,6 +53,7 @@ impl Default for AgentE2eOptions {
             seed_config: None,
             seed_cargo: false,
             expect_tool_output: None,
+            require_file_diff: false,
         }
     }
 }
@@ -110,6 +113,7 @@ pub async fn run(
     let mut last_text: Option<String> = None;
     let mut idle = false;
     let mut tool_output = String::new();
+    let mut file_diffs = 0_u32;
 
     let wait = async {
         loop {
@@ -157,6 +161,9 @@ pub async fn run(
                         {
                             idle = true;
                         }
+                        EventPayload::FileDiff { .. } => {
+                            file_diffs += 1;
+                        }
                         _ => {}
                     }
                 }
@@ -193,6 +200,13 @@ pub async fn run(
         prompts > 0 || options.deny_permissions,
         "expected at least one permission prompt"
     );
+
+    if options.require_file_diff {
+        ensure!(
+            file_diffs > 0,
+            "expected at least one live file_diff event during the turn"
+        );
+    }
 
     if let Some(expected) = &options.expect_tool_output {
         ensure!(

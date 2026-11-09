@@ -45,6 +45,30 @@ pub fn build_app(state: AppState) -> Router {
             "/api/v1/projects/{project_id}/files",
             get(routes::files::read).put(routes::files::write),
         )
+        .route(
+            "/api/v1/projects/{project_id}/sync",
+            get(routes::sync::status),
+        )
+        .route(
+            "/api/v1/projects/{project_id}/sync/snapshot",
+            post(routes::sync::snapshot),
+        )
+        .route(
+            "/api/v1/projects/{project_id}/sync/checkpoint",
+            post(routes::sync::checkpoint),
+        )
+        .route(
+            "/api/v1/projects/{project_id}/sync/fetch",
+            post(routes::sync::fetch),
+        )
+        .route(
+            "/api/v1/projects/{project_id}/sync/undo",
+            post(routes::sync::undo),
+        )
+        .route(
+            "/api/v1/projects/{project_id}/sync/diff",
+            get(routes::sync::diff),
+        )
         .route("/api/v1/providers", get(routes::providers::list))
         .route(
             "/api/v1/providers/{provider_id}/credentials",

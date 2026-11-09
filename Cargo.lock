@@ -2711,6 +2711,7 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "chrono",
+ "diffy",
  "futures-util",
  "globset",
  "serde_json",
@@ -2881,6 +2882,7 @@ dependencies = [
  "smutje-providers",
  "smutje-sandbox",
  "smutje-storage",
+ "smutje-sync",
  "smutje-tools",
  "sqlx",
  "tempfile",
@@ -2917,6 +2919,16 @@ dependencies = [
 [[package]]
 name = "smutje-sync"
 version = "0.1.0"
+dependencies = [
+ "chrono",
+ "ignore",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tracing",
+]
 
 [[package]]
 name = "smutje-terminal"

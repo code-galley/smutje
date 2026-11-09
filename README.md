@@ -16,7 +16,7 @@ status in [`docs/progress.md`](docs/progress.md).
 
 ## Status
 
-Phases 1–3 are implemented.
+Phases 1–4 are implemented.
 
 Phase 1 (workspace, protocol, core server):
 
@@ -55,9 +55,21 @@ Phase 3 (MCP and LSP):
   edits plus `lsp_hover`, `lsp_definition`, and `lsp_references` tools.
 - A minimal Rust MCP server and scripted acceptance tests for both integrations.
 
-jj sync, real auth, clients, editor/terminal, and mobile arrive in Phases 4–10.
-Known gaps (native Bedrock/Vertex, models.dev metadata, MCP OAuth, mandatory
-sandbox default) are listed in [`docs/progress.md`](docs/progress.md).
+Phase 4 (Jujutsu sync):
+
+- `crates/sync` wraps the tested jj CLI: init/clone, snapshot, diffs, change
+  log, checkpoints, fetch/rebase, push, undo/operation restore, conflicts, and
+  large-file checks.
+- Each project has an authoritative bare Git remote on the server and a jj
+  working copy per executor; turns fetch/rebase before and checkpoint/push
+  after, producing one change per turn.
+- Live `file_diff` events stream edits during a turn; conflicts surface over
+  REST and are resolved by editing the file and checkpointing.
+
+Real auth, clients, editor/terminal, and mobile arrive in Phases 5–10. Known
+gaps (native Bedrock/Vertex, models.dev metadata, MCP OAuth, mandatory sandbox
+default, jj CLI instead of jj-lib) are listed in
+[`docs/progress.md`](docs/progress.md).
 
 ## Using the agent
 
@@ -143,6 +155,21 @@ bash scripts/mcp-e2e.sh   # local stdio MCP server through a permission prompt
 bash scripts/lsp-e2e.sh   # real rust-analyzer diagnostics after an edit
 ```
 
+Jujutsu sync is enabled with `SMUTJE_SYNC=1` and needs `jj` (0.34.x) and `git`
+on the executor. Inspect a project's changes, diff, conflicts, and checkpoint:
+
+```sh
+cargo run -p smutje-devcli -- sync-status --project <project-id>
+cargo run -p smutje-devcli -- sync-diff --project <project-id>   # REST /sync/diff
+cargo run -p smutje-devcli -- sync-checkpoint --project <project-id> --message "manual"
+```
+
+The two-executor acceptance flow (clone, push, conflict, resolve) is:
+
+```sh
+bash scripts/sync-e2e.sh
+```
+
 `scripts/e2e.sh` runs the compose deployment end to end.
 
 ## Local development
@@ -186,7 +213,7 @@ crates/   protocol, config, providers, agent, tools, mcp, lsp, sync, auth,
 bins/     server, client, devcli, mock-mcp (test helper)
 deploy/   Containerfile, compose files, Traefik and Quadlet examples
 docs/     spec.md, decisions.md, progress.md, releasing.md
-scripts/  e2e.sh, agent-e2e.sh, mcp-e2e.sh, lsp-e2e.sh
+scripts/  e2e.sh, agent-e2e.sh, mcp-e2e.sh, lsp-e2e.sh, sync-e2e.sh
 tests/    fixtures (scripted mock provider)
 ```
 

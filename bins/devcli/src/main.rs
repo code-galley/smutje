@@ -90,6 +90,66 @@ enum Command {
         #[arg(long)]
         name: Option<String>,
     },
+    /// Writes a project-relative file.
+    FileWrite {
+        /// Project identifier.
+        #[arg(long)]
+        project: ProjectId,
+        /// Project-relative path.
+        #[arg(long)]
+        path: String,
+        /// File contents.
+        #[arg(long)]
+        content: String,
+    },
+    /// Reads a project-relative file.
+    FileRead {
+        /// Project identifier.
+        #[arg(long)]
+        project: ProjectId,
+        /// Project-relative path.
+        #[arg(long)]
+        path: String,
+    },
+    /// Prints a project's jj sync status as JSON.
+    SyncStatus {
+        /// Project identifier.
+        #[arg(long)]
+        project: ProjectId,
+    },
+    /// Snapshots the working copy without pushing.
+    SyncSnapshot {
+        /// Project identifier.
+        #[arg(long)]
+        project: ProjectId,
+    },
+    /// Snapshots, bookmarks, and pushes a checkpoint.
+    SyncCheckpoint {
+        /// Project identifier.
+        #[arg(long)]
+        project: ProjectId,
+        /// Checkpoint message.
+        #[arg(long)]
+        message: Option<String>,
+    },
+    /// Prints the current working-copy diff as JSON.
+    SyncDiff {
+        /// Project identifier.
+        #[arg(long)]
+        project: ProjectId,
+    },
+    /// Fetches the remote and rebases the working copy.
+    SyncFetch {
+        /// Project identifier.
+        #[arg(long)]
+        project: ProjectId,
+    },
+    /// Undoes the last jj operation.
+    SyncUndo {
+        /// Project identifier.
+        #[arg(long)]
+        project: ProjectId,
+    },
     /// Runs an agent turn against a seeded file and verifies the result.
     AgentE2e {
         /// Project-relative file to seed.
@@ -122,6 +182,9 @@ enum Command {
         /// Substring expected in some tool result (for MCP/LSP checks).
         #[arg(long)]
         expect_tool_output: Option<String>,
+        /// Require a live file_diff event (edit scenarios).
+        #[arg(long)]
+        require_file_diff: bool,
     },
 }
 
@@ -157,6 +220,55 @@ async fn main() -> Result<()> {
             let api = ApiClient::new(base.clone(), token.clone())?;
             e2e::run(&api, &base, &token, name.as_deref()).await?;
         }
+        Command::FileWrite {
+            project,
+            path,
+            content,
+        } => {
+            let api = ApiClient::new(base, token)?;
+            let response = api.write_file(project, &path, &content).await?;
+            println!("{}", serde_json::to_string(&response)?);
+        }
+        Command::FileRead { project, path } => {
+            let api = ApiClient::new(base, token)?;
+            let response = api.read_file(project, &path).await?;
+            print!("{}", response.content);
+        }
+        Command::SyncStatus { project } => {
+            let api = ApiClient::new(base, token)?;
+            println!(
+                "{}",
+                serde_json::to_string(&api.sync_status(project).await?)?
+            );
+        }
+        Command::SyncSnapshot { project } => {
+            let api = ApiClient::new(base, token)?;
+            println!(
+                "{}",
+                serde_json::to_string(&api.sync_snapshot(project).await?)?
+            );
+        }
+        Command::SyncCheckpoint { project, message } => {
+            let api = ApiClient::new(base, token)?;
+            println!(
+                "{}",
+                serde_json::to_string(&api.sync_checkpoint(project, message.as_deref()).await?)?
+            );
+        }
+        Command::SyncDiff { project } => {
+            let api = ApiClient::new(base, token)?;
+            println!("{}", serde_json::to_string(&api.sync_diff(project).await?)?);
+        }
+        Command::SyncFetch { project } => {
+            let api = ApiClient::new(base, token)?;
+            api.sync_fetch(project).await?;
+            println!("fetched");
+        }
+        Command::SyncUndo { project } => {
+            let api = ApiClient::new(base, token)?;
+            api.sync_undo(project).await?;
+            println!("undone");
+        }
         Command::AgentE2e {
             path,
             content,
@@ -168,12 +280,14 @@ async fn main() -> Result<()> {
             config_file,
             cargo,
             expect_tool_output,
+            require_file_diff,
         } => {
             let mut options = AgentE2eOptions {
                 deny_permissions: deny,
                 verbose,
                 seed_cargo: cargo,
                 expect_tool_output,
+                require_file_diff,
                 ..AgentE2eOptions::default()
             };
             if let Some(path) = config_file {

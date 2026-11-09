@@ -87,6 +87,27 @@ pub enum EventPayload {
         /// Number of messages folded into the summary.
         removed_messages: u32,
     },
+    /// A file changed during the turn, streamed for live diff display.
+    FileDiff {
+        /// Project-relative path.
+        path: String,
+        /// Unified diff.
+        patch: String,
+        /// Added lines.
+        additions: u32,
+        /// Removed lines.
+        deletions: u32,
+    },
+    /// The executor checkpointed the project in jj and (possibly) pushed it.
+    SyncCheckpoint {
+        /// The checkpointed change.
+        change: crate::sync::SyncChange,
+        /// Conflicts present after the checkpoint.
+        #[serde(default)]
+        conflicts: Vec<crate::sync::SyncConflict>,
+        /// Whether the change reached the authoritative remote.
+        pushed: bool,
+    },
 }
 
 /// A question routed to all connected controllers.

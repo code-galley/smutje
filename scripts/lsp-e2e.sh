@@ -94,6 +94,7 @@ echo "==> running devcli agent-e2e expecting rust-analyzer diagnostics"
 cargo run -q -p smutje-devcli -- agent-e2e \
   --url "$base_url" \
   --token "$token" \
+  --require-file-diff \
   --path src/lib.rs \
   --content 'pub fn f() -> i32 { "no" }' \
   --expected-content 'pub fn f() -> i32 { "no" }' \

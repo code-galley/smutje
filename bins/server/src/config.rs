@@ -51,6 +51,14 @@ pub struct Settings {
     /// Base64-encoded 32-byte key for secrets at rest. Derives from the dev
     /// token when unset, which is development-only.
     pub encryption_key: Option<String>,
+    /// Whether Jujutsu project sync is enabled.
+    pub sync_enabled: bool,
+    /// `jj` binary used for project repositories.
+    pub jj_binary: PathBuf,
+    /// `git` binary used to create bare server remotes.
+    pub git_binary: PathBuf,
+    /// Largest file allowed before sync reports it as large.
+    pub max_file_bytes: u64,
 }
 
 impl Settings {
@@ -106,6 +114,15 @@ impl Settings {
         let auto_approve = env_flag("SMUTJE_AUTO_APPROVE", file.auto_approve).unwrap_or(false);
         let encryption_key =
             env_or("SMUTJE_ENCRYPTION_KEY", file.encryption_key).filter(|value| !value.is_empty());
+        let sync_enabled = env_flag("SMUTJE_SYNC", file.sync_enabled).unwrap_or(true);
+        let jj_binary = env_or("SMUTJE_JJ_BINARY", file.jj_binary)
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("jj"));
+        let git_binary = env_or("SMUTJE_GIT_BINARY", file.git_binary)
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("git"));
+        let max_file_bytes: u64 =
+            env_or("SMUTJE_MAX_FILE_BYTES", file.max_file_bytes).unwrap_or(10 * 1024 * 1024);
 
         Ok(Self {
             listen,
@@ -120,6 +137,10 @@ impl Settings {
             permission_timeout: Duration::from_secs(permission_timeout_secs),
             auto_approve,
             encryption_key,
+            sync_enabled,
+            jj_binary,
+            git_binary,
+            max_file_bytes,
         })
     }
 
@@ -145,6 +166,10 @@ impl Settings {
             permission_timeout: Duration::from_secs(5),
             auto_approve: true,
             encryption_key: None,
+            sync_enabled: false,
+            jj_binary: PathBuf::from("jj"),
+            git_binary: PathBuf::from("git"),
+            max_file_bytes: 10 * 1024 * 1024,
         }
     }
 }
@@ -195,6 +220,10 @@ struct FileSettings {
     permission_timeout_secs: Option<u64>,
     auto_approve: Option<bool>,
     encryption_key: Option<String>,
+    sync_enabled: Option<bool>,
+    jj_binary: Option<String>,
+    git_binary: Option<String>,
+    max_file_bytes: Option<u64>,
 }
 
 #[cfg(test)]

@@ -8,7 +8,7 @@ use smutje_agent::{
     AgentLoop, AgentRuntime, AgentStore, LoopSettings, NewAgentMessage, PermissionEngine,
 };
 use smutje_config::ConfigLoader;
-use smutje_protocol::{Part, PartId, Session, SessionId, SessionStatus};
+use smutje_protocol::{EventPayload, Part, PartId, Session, SessionId, SessionStatus};
 use smutje_sandbox::{ContainerConfig, ContainerRuntime, ContainerSandbox, LocalSandbox, Sandbox};
 use uuid::Uuid;
 
@@ -97,6 +97,14 @@ async fn run_turn(state: &AppState, session_id: SessionId) -> Result<()> {
     let tool_registry = tooling.tool_registry();
     let diagnostics = tooling.diagnostics();
 
+    if let Some(sync) = &state.sync {
+        if let Err(error) = sync.ensure_project(project.id, &workspace).await {
+            tracing::warn!(%session_id, %error, "sync setup failed");
+        } else if let Err(error) = sync.fetch(project.id, &workspace).await {
+            tracing::warn!(%session_id, %error, "sync fetch failed");
+        }
+    }
+
     let sandbox = make_sandbox(state, project.id, &workspace).await;
     let permissions = Arc::new(PermissionEngine::new(
         config.config.permission.clone(),
@@ -118,8 +126,10 @@ async fn run_turn(state: &AppState, session_id: SessionId) -> Result<()> {
         diagnostics,
     };
 
-    let agent = AgentLoop::new(runtime, session, project.name, workspace);
-    match agent.run().await {
+    let workspace_for_agent = workspace.clone();
+    let agent = AgentLoop::new(runtime, session, project.name, workspace_for_agent);
+    let result = agent.run().await;
+    match &result {
         Ok(result) => {
             tracing::info!(
                 %session_id,
@@ -131,6 +141,25 @@ async fn run_turn(state: &AppState, session_id: SessionId) -> Result<()> {
         Err(error) => {
             tracing::warn!(%session_id, %error, "agent turn stopped");
             append_reply(state, session_id, format!("Agent error: {error}")).await;
+        }
+    }
+
+    if let Some(sync) = &state.sync {
+        match sync.checkpoint(project.id, &workspace, "Agent turn").await {
+            Ok(checkpoint) => {
+                let _ = state
+                    .agent_store
+                    .append_event(
+                        session_id,
+                        EventPayload::SyncCheckpoint {
+                            change: checkpoint.change,
+                            conflicts: checkpoint.conflicts,
+                            pushed: checkpoint.pushed,
+                        },
+                    )
+                    .await;
+            }
+            Err(error) => tracing::warn!(%session_id, %error, "sync checkpoint failed"),
         }
     }
     Ok(())

@@ -41,6 +41,20 @@ pub async fn create(
             },
         )
         .await?;
+
+    if let Some(sync) = &state.sync {
+        match state.ensure_workspace(project.id) {
+            Ok(workspace) => {
+                if let Err(error) = sync.ensure_project(project.id, &workspace).await {
+                    tracing::warn!(project = %project.id, %error, "project sync setup failed");
+                }
+            }
+            Err(error) => {
+                tracing::warn!(project = %project.id, %error, "project workspace setup failed");
+            }
+        }
+    }
+
     Ok((StatusCode::CREATED, Json(project)))
 }
 

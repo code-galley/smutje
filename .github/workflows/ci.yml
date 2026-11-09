@@ -72,6 +72,11 @@ jobs:
         with:
           toolchain: "1.95.0"
       - uses: Swatinem/rust-cache@v2
+      - name: Install jj for sync tests
+        run: |
+          curl -fsSL https://github.com/jj-vcs/jj/releases/download/v0.34.0/jj-v0.34.0-x86_64-unknown-linux-musl.tar.gz | sudo tar -xz -C /usr/local/bin
+          jj --version
+      - run: git config --global user.name "Smutje CI" && git config --global user.email "ci@smutje.invalid"
       - run: cargo test --workspace
 
   wasm:
@@ -160,3 +165,20 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Run the LSP acceptance test (skips without rust-analyzer)
         run: bash scripts/lsp-e2e.sh
+
+  sync-e2e:
+    name: sync e2e
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.95.0"
+      - uses: Swatinem/rust-cache@v2
+      - name: Install jj
+        run: |
+          curl -fsSL https://github.com/jj-vcs/jj/releases/download/v0.34.0/jj-v0.34.0-x86_64-unknown-linux-musl.tar.gz | sudo tar -xz -C /usr/local/bin
+          jj --version
+      - name: Run the two-executor sync test
+        run: bash scripts/sync-e2e.sh

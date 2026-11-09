@@ -308,6 +308,10 @@ async fn agent_reads_edits_and_asks_for_permission() {
             .iter()
             .any(|event| matches!(event.payload, EventPayload::PartDelta { .. }))
     );
+    assert!(events.iter().any(|event| matches!(
+        &event.payload,
+        EventPayload::FileDiff { path, additions, .. } if path == "hello.txt" && *additions > 0
+    )));
 }
 
 #[tokio::test]

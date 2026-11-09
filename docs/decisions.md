@@ -274,3 +274,42 @@ project. Turn construction builds a fresh `ToolRegistry` around the cached
 clients (`builtin + MCP adapters + LSP tools`), which keeps per-agent tool
 filtering and permission prompts intact while avoiding process churn. Cache
 invalidation on config change/project deletion is a follow-up.
+
+## 2026-11-09 — Phase 4: jj CLI behind `crates/sync` (instead of jj-lib)
+
+The spec asks for jj-lib pinned to an exact version. In practice the high-level
+operations the product needs (working-copy snapshot, rebase, bookmark/push,
+operation log) live in the `jj-cli` crate rather than `jj-lib`, whose API is
+explicitly unstable and version-coupled. `crates/sync` therefore wraps the `jj`
+binary behind the same stable interface and records the tested version
+(`TESTED_JJ_VERSION = "0.34.0"`), warning on mismatch rather than failing. The
+server remote is a bare Git repository created with `git init --bare`, which jj
+can push to/fetch from directly.
+
+This preserves the important boundary (all VCS usage is inside `crates/sync`,
+nothing else shells out to jj) but does not use jj-lib. Revisit if jj-lib grows
+stable high-level operations or if process spawning becomes undesirable on a
+target platform.
+
+## 2026-11-09 — Phase 4: repository layout and checkpoint cadence
+
+Each project has an authoritative bare repo at
+`<data_dir>/repos/<project-id>.git` and one jj working copy per executor. The
+server executor's copy is `<data_dir>/projects/<id>`, the same directory the
+file tools and agent workspace use, so edits need no copying. A jj repository is
+initialised lazily per project and the first checkpoint pushes the `main`
+bookmark.
+
+A turn fetches and rebases onto `main@origin` before the model runs, then after
+the turn snapshots, writes a checkpoint description, moves `main`, pushes, and
+creates a fresh empty change with `jj new`. That gives one reviewable change per
+agent turn, a durable sync boundary, and an operation-log entry behind
+`sync undo`. Live updates during a turn use lightweight `file_diff` events
+computed from before/after file contents rather than running jj after every
+keystroke; jj remains the durable store.
+
+Conflicts are detected after the rebase (`jj resolve --list`) and reported in
+`sync_status` and `sync_checkpoint`. Jj clears a conflict when the working-copy
+content becomes a single version, so the resolution flow is: edit the file (with
+normal tools/agent), snapshot, verify `conflicts` is empty, checkpoint/push. No
+interactive merge tool is invoked; binary conflicts stay reported.

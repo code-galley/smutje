@@ -111,6 +111,16 @@ the tools you need to `deploy/Containerfile`, or use remote MCP servers and no
 LSP. Configuration lives in each project's `opencode.json` under `mcp` and
 `lsp`, exactly as in OpenCode.
 
+## Jujutsu sync
+
+Set `SMUTJE_SYNC=1` to give each project an authoritative bare Git repository
+under `<SMUTJE_DATA_DIR>/repos` and a jj working copy under
+`<SMUTJE_DATA_DIR>/projects`. This requires `jj` (0.34.x) and `git` in the
+server image; the slim runtime image does not include them, so the compose files
+default `SMUTJE_SYNC=0`. Keep the data volume: it holds both the repos and the
+working copies. Until real auth lands, `GET /projects/{id}/sync` exposes host
+paths for the development CLI; do not expose that endpoint publicly.
+
 ## End-to-end test
 
 ```sh

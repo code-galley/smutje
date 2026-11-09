@@ -21,7 +21,14 @@ pub(crate) fn resolve_path(root: &Path, path: &str) -> Result<PathBuf, ToolError
     let mut relative = PathBuf::new();
     for component in requested.components() {
         match component {
-            Component::Normal(part) => relative.push(part),
+            Component::Normal(part) => {
+                if part == ".jj" || part == ".git" {
+                    return Err(ToolError::InvalidInput(format!(
+                        "paths inside .jj or .git are not accessible: {path}"
+                    )));
+                }
+                relative.push(part);
+            }
             Component::CurDir => {}
             Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
                 return Err(ToolError::InvalidInput(format!(
@@ -80,6 +87,19 @@ mod tests {
         ));
         assert!(matches!(
             resolve_path(dir.path(), "a/../../secret"),
+            Err(ToolError::InvalidInput(_))
+        ));
+    }
+
+    #[test]
+    fn rejects_vcs_internals() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(matches!(
+            resolve_path(dir.path(), ".jj/repo/store"),
+            Err(ToolError::InvalidInput(_))
+        ));
+        assert!(matches!(
+            resolve_path(dir.path(), ".git/config"),
             Err(ToolError::InvalidInput(_))
         ));
     }

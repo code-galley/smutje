@@ -87,6 +87,7 @@ fn collect_entries(base: &Path) -> Vec<(String, bool)> {
         .max_depth(Some(1))
         .hidden(false)
         .require_git(false)
+        .filter_entry(|entry| !matches!(entry.file_name().to_str(), Some(".jj" | ".git")))
         .build();
 
     for result in walker {

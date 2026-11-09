@@ -137,6 +137,76 @@ impl ApiClient {
         Ok(())
     }
 
+    /// `GET /api/v1/projects/{id}/sync`
+    pub async fn sync_status(&self, project_id: ProjectId) -> Result<serde_json::Value> {
+        let text = self
+            .send(
+                self.http
+                    .get(self.endpoint(&format!("/api/v1/projects/{project_id}/sync"))),
+            )
+            .await?;
+        serde_json::from_str(&text).context("decoding sync status")
+    }
+
+    /// `POST /api/v1/projects/{id}/sync/snapshot`
+    pub async fn sync_snapshot(&self, project_id: ProjectId) -> Result<serde_json::Value> {
+        let text = self
+            .send(
+                self.http
+                    .post(self.endpoint(&format!("/api/v1/projects/{project_id}/sync/snapshot"))),
+            )
+            .await?;
+        serde_json::from_str(&text).context("decoding sync snapshot")
+    }
+
+    /// `POST /api/v1/projects/{id}/sync/checkpoint`
+    pub async fn sync_checkpoint(
+        &self,
+        project_id: ProjectId,
+        message: Option<&str>,
+    ) -> Result<serde_json::Value> {
+        let body = serde_json::json!({ "message": message });
+        let text = self
+            .send(
+                self.http
+                    .post(self.endpoint(&format!("/api/v1/projects/{project_id}/sync/checkpoint")))
+                    .json(&body),
+            )
+            .await?;
+        serde_json::from_str(&text).context("decoding sync checkpoint")
+    }
+
+    /// `POST /api/v1/projects/{id}/sync/fetch`
+    pub async fn sync_fetch(&self, project_id: ProjectId) -> Result<()> {
+        self.send(
+            self.http
+                .post(self.endpoint(&format!("/api/v1/projects/{project_id}/sync/fetch"))),
+        )
+        .await?;
+        Ok(())
+    }
+
+    /// `GET /api/v1/projects/{id}/sync/diff`
+    pub async fn sync_diff(&self, project_id: ProjectId) -> Result<serde_json::Value> {
+        let text = self
+            .send(
+                self.http
+                    .get(self.endpoint(&format!("/api/v1/projects/{project_id}/sync/diff"))),
+            )
+            .await?;
+        serde_json::from_str(&text).context("decoding sync diff")
+    }
+
+    /// `POST /api/v1/projects/{id}/sync/undo`
+    pub async fn sync_undo(&self, project_id: ProjectId) -> Result<()> {
+        self.send(
+            self.http
+                .post(self.endpoint(&format!("/api/v1/projects/{project_id}/sync/undo"))),
+        )
+        .await?;
+        Ok(())
+    }
+
     fn endpoint(&self, path: &str) -> String {
         format!("{}{path}", self.base)
     }

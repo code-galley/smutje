@@ -405,3 +405,42 @@ async fn unknown_permission_requests_are_not_found() {
     assert_eq!(status, StatusCode::NOT_FOUND);
     assert_eq!(body["code"], "not_found");
 }
+
+#[tokio::test]
+async fn sync_endpoints_are_unavailable_when_disabled() {
+    let Some(harness) = harness().await else {
+        return;
+    };
+    let app = &harness.app;
+    let (status, project) = call(
+        app,
+        Method::POST,
+        "/api/v1/projects",
+        Some(TOKEN),
+        Some(json!({ "name": "no-sync" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let project_id = project["id"].as_str().unwrap();
+
+    let (status, body) = call(
+        app,
+        Method::GET,
+        &format!("/api/v1/projects/{project_id}/sync"),
+        Some(TOKEN),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(body["code"], "unavailable");
+
+    let (status, _) = call(
+        app,
+        Method::POST,
+        &format!("/api/v1/projects/{project_id}/sync/checkpoint"),
+        Some(TOKEN),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+}

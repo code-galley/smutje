@@ -172,6 +172,62 @@ Verified on 2026-11-09:
   process lifetime; editing `opencode.json` requires a restart to take effect.
 - The LSP live test and e2e skip cleanly when `rust-analyzer` is unavailable.
 
+## Phase 4 — Sync with Jujutsu
+
+- [x] `crates/sync` stable interface: init with remote, clone, open, snapshot,
+      diff, diff range, change log, conflicts, checkpoint (local and pushed),
+      fetch, rebase, push, undo, operation id/restore/list, conflict-resolved
+      check, and large-file scanning.
+- [x] Authoritative server remote per project (bare Git repo) plus a jj working
+      copy per executor; project creation initialises both.
+- [x] Per-turn sync: fetch + rebase onto the remote bookmark before the agent
+      runs; snapshot, describe, bookmark, and push after the turn; jj `new`
+      keeps one change per turn.
+- [x] Live lightweight file diffs streamed as `file_diff` events after every
+      edit while the agent runs.
+- [x] Conflicts are first-class: detected after rebase, surfaced in
+      `sync_status` and `sync_checkpoint` events, resolved by editing the file
+      (jj clears the conflict on snapshot) and pushing the resolution.
+- [x] Undo per turn (`jj undo`) and operation restore; change log and diff
+      endpoints; large/binary file handling and `.gitignore`-aware limits.
+- [x] REST: `GET /projects/{id}/sync`, `/sync/diff`; `POST /sync/snapshot`,
+      `/sync/checkpoint`, `/sync/fetch`, `/sync/undo`.
+- [x] devcli sync/file commands and a two-executor conflict/resolution e2e.
+
+**Acceptance (Phase 4):** two executors working on the same project converge
+through the server; a forced conflict is shown and resolvable.
+
+Verified on 2026-11-09:
+
+- `cargo test --workspace` — 237 tests, 0 failed (includes 20 sync unit tests
+  and 6 sync integration tests that ran against jj 0.34.0).
+- `scripts/sync-e2e.sh` — pass: server base checkpoint, second executor clone +
+  push, server fetch/rebase produced a conflict on `f.txt`, resolution cleared
+  it, checkpoint pushed, and the second executor saw `resolved` at
+  `main@origin`.
+- `scripts/agent-e2e.sh`, `scripts/mcp-e2e.sh`, `scripts/lsp-e2e.sh` — pass
+  with sync enabled; the agent e2e additionally asserts live `file_diff`
+  events.
+- `cargo deny check` — advisories, bans, licenses, sources ok.
+
+### Deviations and gaps
+
+- **jj CLI instead of jj-lib.** High-level operations (snapshot, rebase, push)
+  live in unstable `jj-cli`, so `crates/sync` wraps the pinned/tested `jj`
+  0.34.0 binary and uses `git init --bare` for the server remote. All VCS calls
+  still live behind `crates/sync`. This is the main Phase 4 deviation.
+- The server's `sync_status` exposes host workspace/remote paths (dev auth
+  only) so the CLI harness can clone the authoritative repo; remove or gate
+  this before Phase 5 auth.
+- Sync operations open the repository per request; there is no long-lived jj
+  handle. Jj itself snapshots automatically, and the per-turn checkpoint is
+  the durable boundary.
+- Conflict resolution uses the working-copy content (no interactive merge
+  tool); binary conflicts are reported but not auto-resolved.
+- Large files are reported by the status endpoint, not blocked.
+- Jj is required only when `SMUTJE_SYNC` is on; compose defaults it off and the
+  runtime image does not ship `jj`.
+
 ## Open follow-ups
 
 - SQLite support for `crates/storage` (schema translation, second migration set,
@@ -184,6 +240,8 @@ Verified on 2026-11-09:
   the identity flow exists; static headers/tokens work today.
 - Tooling cache invalidation when `opencode.json` changes or a project is
   deleted is a follow-up.
+- Project sync paths exposed by the dev API must be removed or permission-gated
+  when real auth lands in Phase 5.
 - Native Bedrock/Vertex adapters and `models.dev` metadata remain the Phase 2
   provider gaps.
 

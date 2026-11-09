@@ -39,6 +39,8 @@ pub struct AppState {
     pub dev_user: Arc<User>,
     /// Per-project MCP and LSP tooling.
     pub tooling: Arc<crate::tooling::ToolingCache>,
+    /// Jujutsu sync, when enabled and available.
+    pub sync: Option<Arc<crate::sync_service::SyncService>>,
     /// Permission prompts routed to controllers.
     pub broker: Arc<ServerPermissionBroker>,
     /// Persistence adapter for the agent loop.
@@ -95,6 +97,20 @@ impl AppState {
         std::fs::create_dir_all(&workspace_root)?;
         let todos = Arc::new(MemoryTodoStore::default());
         let tooling = Arc::new(crate::tooling::ToolingCache::default());
+        let sync = if settings.sync_enabled {
+            let service = crate::sync_service::SyncService::new(&settings);
+            if service.available().await {
+                Some(Arc::new(service))
+            } else {
+                tracing::warn!(
+                    binary = %settings.jj_binary.display(),
+                    "SMUTJE_SYNC is enabled but jj is not runnable; project sync disabled"
+                );
+                None
+            }
+        } else {
+            None
+        };
         let agent_store = Arc::new(ServerAgentStore::new(store.clone(), hub.clone()));
         let broker = Arc::new(ServerPermissionBroker::new(
             store.clone(),
@@ -108,6 +124,7 @@ impl AppState {
             settings: Arc::new(settings),
             dev_user: Arc::new(dev_user),
             tooling,
+            sync,
             broker,
             agent_store,
             todos,

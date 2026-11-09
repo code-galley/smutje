@@ -18,6 +18,10 @@ pub enum ApiError {
     BadRequest(String),
     /// The caller is not authenticated.
     Unauthorized,
+    /// The requested feature is not configured on this server.
+    Unavailable(String),
+    /// The request conflicts with the current resource state.
+    Conflict(String),
     /// An unexpected server-side failure. Details are logged, never returned.
     Internal(anyhow::Error),
 }
@@ -54,6 +58,12 @@ impl IntoResponse for ApiError {
                 "unauthorized".to_string(),
                 "missing or invalid bearer token".to_string(),
             ),
+            Self::Unavailable(message) => (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "unavailable".to_string(),
+                message,
+            ),
+            Self::Conflict(message) => (StatusCode::CONFLICT, "conflict".to_string(), message),
             Self::Internal(error) => {
                 tracing::error!(error = ?error, "request failed");
                 (

@@ -459,6 +459,7 @@ impl AgentLoop {
             ));
         }
 
+        let before = self.read_before_file(call).await;
         let context = ToolContext {
             root: self.workspace.clone(),
             sandbox: self.runtime.sandbox.clone(),
@@ -474,6 +475,7 @@ impl AgentLoop {
                 metadata,
             }) => {
                 if !is_error {
+                    self.emit_file_diff(before).await?;
                     self.append_diagnostics(call, output, metadata).await
                 } else {
                     Ok(tool_result(call, output, true, metadata))
@@ -486,6 +488,52 @@ impl AgentLoop {
                 None,
             )),
         }
+    }
+
+    async fn read_before_file(&self, call: &ToolCall) -> Option<BeforeFile> {
+        if !is_file_tool(&call.name) {
+            return None;
+        }
+        let relative = call
+            .input
+            .get("path")
+            .or_else(|| call.input.get("filePath"))
+            .and_then(serde_json::Value::as_str)?;
+        let path = safe_relative_path(&self.workspace, relative)?;
+        let content = tokio::fs::read_to_string(&path).await.ok();
+        Some(BeforeFile {
+            path,
+            relative: relative.to_string(),
+            content,
+        })
+    }
+
+    async fn emit_file_diff(&self, before: Option<BeforeFile>) -> Result<()> {
+        let Some(before) = before else {
+            return Ok(());
+        };
+        let Ok(after) = tokio::fs::read_to_string(&before.path).await else {
+            return Ok(());
+        };
+        let previous = before.content.unwrap_or_default();
+        if previous == after {
+            return Ok(());
+        }
+        let patch = diffy::create_patch(&previous, &after).to_string();
+        let (additions, deletions) = count_patch_lines(&patch);
+        self.runtime
+            .store
+            .append_event(
+                self.session.id,
+                EventPayload::FileDiff {
+                    path: before.relative,
+                    patch,
+                    additions,
+                    deletions,
+                },
+            )
+            .await?;
+        Ok(())
     }
 
     /// Collects language-server diagnostics for successful file edits and
@@ -780,6 +828,32 @@ fn tool_result(
         is_error,
         metadata,
     }
+}
+
+struct BeforeFile {
+    path: std::path::PathBuf,
+    relative: String,
+    content: Option<String>,
+}
+
+fn is_file_tool(name: &str) -> bool {
+    matches!(name, "write" | "edit" | "multiedit" | "patch")
+}
+
+fn count_patch_lines(patch: &str) -> (u32, u32) {
+    let mut additions = 0_u32;
+    let mut deletions = 0_u32;
+    for line in patch.lines() {
+        if line.starts_with("+++") || line.starts_with("---") {
+            continue;
+        }
+        if line.starts_with('+') {
+            additions = additions.saturating_add(1);
+        } else if line.starts_with('-') {
+            deletions = deletions.saturating_add(1);
+        }
+    }
+    (additions, deletions)
 }
 
 fn safe_relative_path(root: &std::path::Path, relative: &str) -> Option<std::path::PathBuf> {

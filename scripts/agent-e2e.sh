@@ -95,6 +95,6 @@ wait_for "$base_url/healthz" "liveness"
 wait_for "$base_url/readyz" "readiness"
 
 echo "==> running devcli agent-e2e"
-cargo run -q -p smutje-devcli -- agent-e2e --url "$base_url" --token "$token"
+cargo run -q -p smutje-devcli -- agent-e2e --url "$base_url" --token "$token" --require-file-diff
 
 echo "==> agent e2e passed"
