@@ -121,6 +121,20 @@ default `SMUTJE_SYNC=0`. Keep the data volume: it holds both the repos and the
 working copies. Until real auth lands, `GET /projects/{id}/sync` exposes host
 paths for the development CLI; do not expose that endpoint publicly.
 
+## Authentication
+
+Mount a TOML file with the AT Protocol client and OIDC/GitHub providers (see
+`README.md` and `scripts/auth-e2e.sh`) and point `SMUTJE_AUTH_CONFIG` at it.
+Set `SMUTJE_PUBLIC_URL` to the public HTTPS origin: AT Protocol serves its
+client metadata at `/oauth/client-metadata.json`, and the redirect URIs in the
+config must match the public origin exactly. OIDC providers need their callback
+`.../api/v1/auth/callback/oidc/<id>` registered with the identity provider.
+
+Once real login works, unset `SMUTJE_DEV_TOKEN` so the static development token
+is rejected. Tokens are opaque; clients call `/api/v1/auth/refresh` to rotate.
+Revoking a device in `/api/v1/devices` also revokes its tokens. Allowlists for
+AT DIDs/handle domains and OIDC emails/domains live in the auth TOML.
+
 ## End-to-end test
 
 ```sh

@@ -228,6 +228,66 @@ Verified on 2026-11-09:
 - Jj is required only when `SMUTJE_SYNC` is on; compose defaults it off and the
   runtime image does not ship `jj`.
 
+## Phase 5 — Authentication and Accounts
+
+- [x] AT Protocol OAuth: handle/DID resolution (HTTPS well-known + configurable
+      resolver), DID document/PDS discovery, authorization-server metadata, PAR
+      with PKCE and `dpop_jkt`, authorization redirect, DPoP-bound token
+      exchange (Ed25519), `com.atproto.server.getSession`, issuer check.
+- [x] Generic OIDC authorization-code + PKCE flow (discovery, endpoint
+      overrides, token exchange, userinfo) and a GitHub OAuth2 variant
+      (`/user`, `/user/emails`).
+- [x] Unified identities: `identities(provider, subject)` linked to users;
+      login finds or creates a user; explicit linking merges a one-identity,
+      project-less account, otherwise returns 409.
+- [x] Allowlists for AT DIDs/handle domains and OIDC emails/domains; provider
+      config from a TOML file.
+- [x] Device registry: per-login devices (name/platform/capabilities), last
+      seen, active list, revocation that also revokes tokens.
+- [x] Opaque access + rotating refresh tokens, hashed at rest (SHA-256), with
+      configurable lifetimes; refresh rotation revokes the previous token.
+- [x] Login state stored encrypted (AES-GCM), single-use, TTL-bound; PKCE
+      verifier and DPoP key never leave the server in plaintext.
+- [x] Device-token middleware replaces the dev token as the primary auth path
+      (dev token remains an explicit fallback); project/session/message/file/
+      provider/sync endpoints are scoped to the authenticated user.
+- [x] Endpoints: providers, AT/OIDC starts + link starts, callbacks, refresh,
+      logout, me, devices, revoke, AT client metadata.
+- [x] Mock OIDC + AT Protocol authorization server and a full acceptance script.
+
+**Acceptance (Phase 5):** a user logs in with an AT Protocol handle on desktop
+and OIDC on the web, links both identities, and sees the same projects.
+
+Verified on 2026-11-09:
+
+- `cargo test --workspace` — 265 tests, 0 failed (auth 17, mock-auth 3,
+  storage 21 incl. identity/token/state repositories).
+- `scripts/auth-e2e.sh` — pass: OIDC login created user A with a project; AT
+  Proto login created user B; linking the AT identity to A merged the empty
+  account; `/auth/me` showed 2 identities and 2+ devices; the linked account
+  saw A's project; refresh rotated; the old refresh token was rejected; device
+  revocation and logout invalidated tokens.
+- `scripts/agent-e2e.sh`, `mcp-e2e.sh`, `lsp-e2e.sh`, `sync-e2e.sh` — pass with
+  device auth middleware in place (dev-token fallback).
+- `cargo deny check` — advisories, bans, licenses, sources ok.
+
+### Deviations and gaps
+
+- OIDC ID-token signatures are **not verified**; identity claims come from the
+  provider's `userinfo` endpoint over TLS. JWKS/ID-token validation is a
+  follow-up.
+- The real Bluesky browser flow is not automated; acceptance uses the mock AT
+  Protocol authorization server. All discovery/PAR/DPoP/token calls are real
+  code paths, but a live handle requires a public HTTPS client URL and a human
+  authorizing in a browser.
+- AT Protocol access/refresh tokens are used for `getSession` and then dropped;
+  persisting them for future PDS operations is deferred.
+- Account merging only applies when the source account has exactly one identity
+  and no projects; other conflicts return 409.
+- Admin configuration is a TOML file (no settings UI yet).
+- The dev bearer token remains accepted when configured; production deployments
+  should unset it.
+
 ## Open follow-ups
 
 - SQLite support for `crates/storage` (schema translation, second migration set,
@@ -240,8 +300,8 @@ Verified on 2026-11-09:
   the identity flow exists; static headers/tokens work today.
 - Tooling cache invalidation when `opencode.json` changes or a project is
   deleted is a follow-up.
-- Project sync paths exposed by the dev API must be removed or permission-gated
-  when real auth lands in Phase 5.
+- Project sync paths exposed by the dev API should be gated now that real auth
+  exists (currently any authenticated user can see their own project's paths).
 - Native Bedrock/Vertex adapters and `models.dev` metadata remain the Phase 2
   provider gaps.
 

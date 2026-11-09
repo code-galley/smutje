@@ -17,12 +17,16 @@ workspace = true
 [dependencies]
 anyhow = { workspace = true }
 async-trait = { workspace = true }
+base64 = { workspace = true }
 axum = { workspace = true }
 chrono = { workspace = true, features = ["clock"] }
 futures-util = { workspace = true }
 serde = { workspace = true }
+rand = { workspace = true }
 serde_json = { workspace = true }
+sha2 = { workspace = true }
 smutje-agent = { workspace = true }
+smutje-auth = { workspace = true }
 smutje-config = { workspace = true }
 smutje-lsp = { workspace = true }
 smutje-mcp = { workspace = true }
@@ -36,6 +40,7 @@ sqlx = { workspace = true }
 tokio = { workspace = true, features = ["rt-multi-thread", "signal", "process", "fs"] }
 toml = "0.9"
 tower = { workspace = true }
+thiserror = { workspace = true }
 tower-http = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }

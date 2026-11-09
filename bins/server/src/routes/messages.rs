@@ -2,7 +2,7 @@
 //! Message endpoints.
 
 use axum::{
-    Json,
+    Extension, Json,
     extract::{Path, Query, State},
     http::StatusCode,
 };
@@ -12,17 +12,21 @@ use smutje_protocol::{
 };
 use smutje_storage::{MessageRepository, NewMessage, text_part};
 
-use crate::{error::ApiError, routes::sessions::load_owned_session, state::AppState};
+use crate::{
+    auth_service::AuthContext, error::ApiError, routes::sessions::load_owned_session,
+    state::AppState,
+};
 
 const MAX_TEXT_LENGTH: usize = 1_000_000;
 
 /// `GET /api/v1/sessions/{session_id}/messages`
 pub async fn list(
     State(state): State<AppState>,
+    Extension(context): Extension<AuthContext>,
     Path(session_id): Path<SessionId>,
     Query(query): Query<ListMessagesQuery>,
 ) -> Result<Json<MessageList>, ApiError> {
-    load_owned_session(&state, session_id).await?;
+    load_owned_session(&state, session_id, context.user.id).await?;
     let items = state.store.list_messages(session_id, query.limit).await?;
     Ok(Json(MessageList { items }))
 }
@@ -33,10 +37,11 @@ pub async fn list(
 /// answers it lands in Phase 2.
 pub async fn create(
     State(state): State<AppState>,
+    Extension(context): Extension<AuthContext>,
     Path(session_id): Path<SessionId>,
     Json(request): Json<PostMessageRequest>,
 ) -> Result<(StatusCode, Json<PostMessageResponse>), ApiError> {
-    let session = load_owned_session(&state, session_id).await?;
+    let session = load_owned_session(&state, session_id, context.user.id).await?;
     let starts_turn = request.role == MessageRole::User;
 
     if request.text.trim().is_empty() {
@@ -52,7 +57,7 @@ pub async fn create(
 
     let author = request.author.or_else(|| {
         Some(Author {
-            user_id: Some(state.dev_user.id),
+            user_id: Some(context.user.id),
             device_id: None,
             display_name: Some(state.dev_user.display_name.clone()),
         })

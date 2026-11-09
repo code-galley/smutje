@@ -59,6 +59,16 @@ pub struct Settings {
     pub git_binary: PathBuf,
     /// Largest file allowed before sync reports it as large.
     pub max_file_bytes: u64,
+    /// Path to the TOML authentication provider configuration.
+    pub auth_config: Option<PathBuf>,
+    /// Public base URL of this server (used for client metadata defaults).
+    pub public_url: Option<String>,
+    /// Access-token lifetime in seconds.
+    pub access_token_ttl: Duration,
+    /// Refresh-token lifetime in seconds.
+    pub refresh_token_ttl: Duration,
+    /// Login-state lifetime in seconds.
+    pub auth_state_ttl: Duration,
 }
 
 impl Settings {
@@ -123,6 +133,17 @@ impl Settings {
             .unwrap_or_else(|| PathBuf::from("git"));
         let max_file_bytes: u64 =
             env_or("SMUTJE_MAX_FILE_BYTES", file.max_file_bytes).unwrap_or(10 * 1024 * 1024);
+        let auth_config = env_or("SMUTJE_AUTH_CONFIG", file.auth_config)
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from);
+        let public_url =
+            env_or("SMUTJE_PUBLIC_URL", file.public_url).filter(|value| !value.is_empty());
+        let access_token_ttl: u64 =
+            env_or("SMUTJE_ACCESS_TOKEN_TTL", file.access_token_ttl).unwrap_or(3_600);
+        let refresh_token_ttl: u64 =
+            env_or("SMUTJE_REFRESH_TOKEN_TTL", file.refresh_token_ttl).unwrap_or(30 * 24 * 3_600);
+        let auth_state_ttl: u64 =
+            env_or("SMUTJE_AUTH_STATE_TTL", file.auth_state_ttl).unwrap_or(600);
 
         Ok(Self {
             listen,
@@ -141,6 +162,11 @@ impl Settings {
             jj_binary,
             git_binary,
             max_file_bytes,
+            auth_config,
+            public_url,
+            access_token_ttl: Duration::from_secs(access_token_ttl),
+            refresh_token_ttl: Duration::from_secs(refresh_token_ttl),
+            auth_state_ttl: Duration::from_secs(auth_state_ttl),
         })
     }
 
@@ -170,6 +196,11 @@ impl Settings {
             jj_binary: PathBuf::from("jj"),
             git_binary: PathBuf::from("git"),
             max_file_bytes: 10 * 1024 * 1024,
+            auth_config: None,
+            public_url: None,
+            access_token_ttl: Duration::from_secs(3_600),
+            refresh_token_ttl: Duration::from_secs(30 * 24 * 3_600),
+            auth_state_ttl: Duration::from_secs(600),
         }
     }
 }
@@ -224,6 +255,11 @@ struct FileSettings {
     jj_binary: Option<String>,
     git_binary: Option<String>,
     max_file_bytes: Option<u64>,
+    auth_config: Option<String>,
+    public_url: Option<String>,
+    access_token_ttl: Option<u64>,
+    refresh_token_ttl: Option<u64>,
+    auth_state_ttl: Option<u64>,
 }
 
 #[cfg(test)]

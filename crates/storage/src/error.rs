@@ -26,6 +26,11 @@ pub enum StorageError {
     #[error("{0} not found")]
     NotFound(&'static str),
 
+    /// A uniqueness or state conflict, for example an identity already linked
+    /// to a different user.
+    #[error("conflict: {0}")]
+    Conflict(String),
+
     /// Stored data violated an invariant.
     #[error("invalid stored data: {0}")]
     InvalidData(String),

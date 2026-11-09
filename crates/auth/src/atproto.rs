@@ -1,0 +1,428 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! AT Protocol OAuth: handle/DID resolution, PAR, PKCE, and DPoP sessions.
+
+use reqwest::header::{ACCEPT, AUTHORIZATION};
+use serde::Deserialize;
+use serde_json::Value;
+
+use crate::{
+    config::{AtProtoConfig, Identity},
+    dpop::DpopKey,
+    error::AuthError,
+    oidc::{AuthClient, AuthorizationStart, LoginState},
+    util::{
+        ensure_success, http_error, json_string, parse_token_response, pkce_pair, random_state,
+        secure_url,
+    },
+};
+
+impl AuthClient {
+    /// Starts an AT Protocol authorization flow for a handle or DID.
+    #[allow(clippy::missing_errors_doc)]
+    pub async fn start_atproto(&self, handle: &str) -> Result<AuthorizationStart, AuthError> {
+        let config = self.config.atproto.as_ref().ok_or_else(|| {
+            AuthError::InvalidRequest("AT Protocol login is not configured".to_owned())
+        })?;
+        let input = handle.trim().trim_start_matches('@');
+        if input.is_empty() {
+            return Err(AuthError::InvalidRequest(
+                "an AT Protocol handle or DID is required".to_owned(),
+            ));
+        }
+
+        let (did, resolved_handle) = self.resolve_handle(input, config).await?;
+        let pds = match &config.pds_url {
+            Some(url) => url.clone(),
+            None => self.resolve_pds(&did, config).await?,
+        };
+        let pds = secure_url(&pds, config.allow_http)?.to_string();
+        let metadata = self.atproto_metadata(&pds, config).await?;
+
+        let dpop = DpopKey::generate();
+        let jkt = dpop.jkt();
+        let state = random_state();
+        let (code_verifier, code_challenge) = pkce_pair();
+        let login_hint = resolved_handle.clone().unwrap_or_else(|| did.clone());
+
+        let par_endpoint = secure_url(
+            &metadata.pushed_authorization_request_endpoint,
+            config.allow_http,
+        )?;
+        let form: Vec<(&str, String)> = vec![
+            ("client_id", config.client_id.clone()),
+            ("redirect_uri", config.redirect_uri.clone()),
+            ("response_type", "code".to_owned()),
+            ("scope", config.scopes.clone()),
+            ("state", state.clone()),
+            ("code_challenge", code_challenge),
+            ("code_challenge_method", "S256".to_owned()),
+            ("login_hint", login_hint),
+            ("dpop_jkt", jkt),
+        ];
+        let response = self
+            .http
+            .post(par_endpoint)
+            .header(ACCEPT, "application/json")
+            .form(&form)
+            .send()
+            .await
+            .map_err(http_error)?;
+        let status = response.status();
+        let body = response.text().await.map_err(http_error)?;
+        ensure_success(status, &body)?;
+        let par = parse_token_response(&body)?;
+        let request_uri = json_string(&par, "request_uri").ok_or_else(|| {
+            AuthError::InvalidResponse(
+                "pushed authorization response has no request_uri".to_owned(),
+            )
+        })?;
+
+        let mut url = secure_url(&metadata.authorization_endpoint, config.allow_http)?;
+        {
+            let mut query = url.query_pairs_mut();
+            query
+                .append_pair("client_id", &config.client_id)
+                .append_pair("request_uri", &request_uri);
+        }
+
+        Ok(AuthorizationStart {
+            url: url.to_string(),
+            state,
+            login_state: LoginState {
+                provider: "atproto".to_owned(),
+                code_verifier,
+                nonce: None,
+                redirect_uri: config.redirect_uri.clone(),
+                token_endpoint: metadata.token_endpoint,
+                issuer: Some(metadata.issuer.clone()),
+                client_id: config.client_id.clone(),
+                client_secret: None,
+                dpop_private: Some(dpop.to_bytes()),
+                pds_url: Some(pds),
+                authorization_server: Some(
+                    config
+                        .authorization_server_url
+                        .clone()
+                        .unwrap_or(metadata.issuer),
+                ),
+                subject: Some(did),
+                handle: resolved_handle,
+            },
+        })
+    }
+
+    /// Completes an AT Protocol flow and returns the authenticated identity.
+    #[allow(clippy::missing_errors_doc)]
+    pub async fn complete_atproto(
+        &self,
+        code: &str,
+        iss: Option<&str>,
+        state: &LoginState,
+    ) -> Result<Identity, AuthError> {
+        let config = self.config.atproto.as_ref().ok_or_else(|| {
+            AuthError::InvalidRequest("AT Protocol login is not configured".to_owned())
+        })?;
+        if let (Some(expected), Some(actual)) = (state.issuer.as_deref(), iss)
+            && expected != actual
+        {
+            return Err(AuthError::IssuerMismatch {
+                expected: expected.to_owned(),
+                actual: actual.to_owned(),
+            });
+        }
+
+        let pds = state.pds_url.as_ref().ok_or_else(|| {
+            AuthError::InvalidRequest("AT Protocol login state has no PDS URL".to_owned())
+        })?;
+        let dpop_bytes = state.dpop_private.as_ref().ok_or_else(|| {
+            AuthError::InvalidRequest("AT Protocol login state has no DPoP key".to_owned())
+        })?;
+        let dpop = DpopKey::from_bytes(dpop_bytes)?;
+
+        let token_endpoint = secure_url(&state.token_endpoint, config.allow_http)?;
+        let proof = dpop.proof("POST", &state.token_endpoint, None, None)?;
+        let form: Vec<(&str, String)> = vec![
+            ("grant_type", "authorization_code".to_owned()),
+            ("code", code.to_owned()),
+            ("redirect_uri", state.redirect_uri.clone()),
+            ("client_id", state.client_id.clone()),
+            ("code_verifier", state.code_verifier.clone()),
+        ];
+        let response = self
+            .http
+            .post(token_endpoint)
+            .header(ACCEPT, "application/json")
+            .header("DPoP", proof)
+            .form(&form)
+            .send()
+            .await
+            .map_err(http_error)?;
+        let status = response.status();
+        let body = response.text().await.map_err(http_error)?;
+        ensure_success(status, &body)?;
+        let tokens = parse_token_response(&body)?;
+        let access_token = json_string(&tokens, "access_token").ok_or_else(|| {
+            AuthError::InvalidResponse("token response has no access_token".to_owned())
+        })?;
+        let token_type = json_string(&tokens, "token_type").unwrap_or_default();
+        if !token_type.eq_ignore_ascii_case("dpop") && !token_type.eq_ignore_ascii_case("bearer") {
+            return Err(AuthError::OAuth(format!(
+                "unsupported AT Protocol token_type `{token_type}`"
+            )));
+        }
+
+        let session_url = format!(
+            "{}/xrpc/com.atproto.server.getSession",
+            pds.trim_end_matches('/')
+        );
+        let session_endpoint = secure_url(&session_url, config.allow_http)?;
+        let proof = dpop.proof("GET", &session_url, None, Some(&access_token))?;
+        let response = self
+            .http
+            .get(session_endpoint)
+            .header(ACCEPT, "application/json")
+            .header(AUTHORIZATION, format!("DPoP {access_token}"))
+            .header("DPoP", proof)
+            .send()
+            .await
+            .map_err(http_error)?;
+        let status = response.status();
+        let body = response.text().await.map_err(http_error)?;
+        ensure_success(status, &body)?;
+        let session: Value = serde_json::from_str(&body).map_err(|error| {
+            AuthError::InvalidResponse(format!("session response is not JSON: {error}"))
+        })?;
+
+        let subject = json_string(&session, "did")
+            .or_else(|| state.subject.clone())
+            .ok_or_else(|| AuthError::InvalidResponse("session response has no DID".to_owned()))?;
+        let handle = json_string(&session, "handle").or_else(|| state.handle.clone());
+        Ok(Identity {
+            provider: "atproto".to_owned(),
+            subject,
+            display_name: handle.clone(),
+            handle,
+            email: json_string(&session, "email"),
+        })
+    }
+
+    async fn resolve_handle(
+        &self,
+        input: &str,
+        config: &AtProtoConfig,
+    ) -> Result<(String, Option<String>), AuthError> {
+        if input.starts_with("did:") {
+            return Ok((input.to_owned(), None));
+        }
+
+        let url = match &config.handle_resolver_url {
+            Some(template) if template.contains("{handle}") => template.replace("{handle}", input),
+            Some(_) => {
+                return Err(AuthError::InvalidRequest(
+                    "atproto.handle_resolver_url must contain {handle}".to_owned(),
+                ));
+            }
+            None => format!("https://{input}/.well-known/atproto-did"),
+        };
+        let url = secure_url(&url, config.allow_http)?;
+        let response = self.http.get(url).send().await.map_err(http_error)?;
+        let status = response.status();
+        let body = response.text().await.map_err(http_error)?;
+        ensure_success(status, &body)?;
+        let did = body.trim().to_owned();
+        if !did.starts_with("did:") {
+            return Err(AuthError::InvalidResponse(
+                "handle resolver did not return a DID".to_owned(),
+            ));
+        }
+        Ok((did, Some(input.to_owned())))
+    }
+
+    async fn resolve_pds(&self, did: &str, config: &AtProtoConfig) -> Result<String, AuthError> {
+        let url = if let Some(template) = &config.did_resolver_url {
+            if !template.contains("{did}") {
+                return Err(AuthError::InvalidRequest(
+                    "atproto.did_resolver_url must contain {did}".to_owned(),
+                ));
+            }
+            template.replace("{did}", did)
+        } else if let Some(rest) = did.strip_prefix("did:plc:") {
+            format!("https://plc.directory/did:plc:{rest}")
+        } else if let Some(rest) = did.strip_prefix("did:web:") {
+            did_web_url(rest)
+        } else {
+            return Err(AuthError::InvalidRequest(format!(
+                "unsupported DID method in `{did}`"
+            )));
+        };
+        let url = secure_url(&url, config.allow_http)?;
+        let response = self.http.get(url).send().await.map_err(http_error)?;
+        let status = response.status();
+        let body = response.text().await.map_err(http_error)?;
+        ensure_success(status, &body)?;
+        let document: Value = serde_json::from_str(&body).map_err(|error| {
+            AuthError::InvalidResponse(format!("DID document is not JSON: {error}"))
+        })?;
+        let services = document
+            .get("service")
+            .and_then(Value::as_array)
+            .ok_or_else(|| AuthError::InvalidResponse("DID document has no services".to_owned()))?;
+        services
+            .iter()
+            .find(|service| {
+                let id_matches = service
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .is_some_and(|id| id.ends_with("#atproto_pds"));
+                let type_matches = match service.get("type") {
+                    Some(Value::String(kind)) => kind == "AtprotoPersonalDataServer",
+                    Some(Value::Array(kinds)) => kinds
+                        .iter()
+                        .any(|kind| kind.as_str() == Some("AtprotoPersonalDataServer")),
+                    _ => false,
+                };
+                id_matches || type_matches
+            })
+            .and_then(|service| json_string(service, "serviceEndpoint"))
+            .ok_or_else(|| {
+                AuthError::InvalidResponse("DID document has no AT Protocol PDS service".to_owned())
+            })
+    }
+
+    async fn authorization_server_from_resource(
+        &self,
+        resource_url: &str,
+        allow_http: bool,
+    ) -> Option<String> {
+        let url = secure_url(resource_url, allow_http).ok()?;
+        let response = self
+            .http
+            .get(url)
+            .header(ACCEPT, "application/json")
+            .send()
+            .await
+            .ok()?;
+        if !response.status().is_success() {
+            return None;
+        }
+        let value: serde_json::Value = response.json().await.ok()?;
+        value
+            .get("authorization_servers")?
+            .as_array()?
+            .first()?
+            .as_str()
+            .map(str::to_string)
+    }
+
+    async fn atproto_metadata(
+        &self,
+        pds: &str,
+        config: &AtProtoConfig,
+    ) -> Result<AtProtoMetadata, AuthError> {
+        let metadata_url = match &config.authorization_server_url {
+            Some(url) if url.contains("/.well-known/oauth-authorization-server") => url.clone(),
+            Some(url) => format!(
+                "{}/.well-known/oauth-authorization-server",
+                url.trim_end_matches('/')
+            ),
+            None => {
+                // Current AT Proto deployments may advertise the authorization
+                // server through protected-resource metadata on the PDS.
+                let resource = format!(
+                    "{}/.well-known/oauth-protected-resource",
+                    pds.trim_end_matches('/')
+                );
+                match self
+                    .authorization_server_from_resource(&resource, config.allow_http)
+                    .await
+                {
+                    Some(server) => format!(
+                        "{}/.well-known/oauth-authorization-server",
+                        server.trim_end_matches('/')
+                    ),
+                    None => format!(
+                        "{}/.well-known/oauth-authorization-server",
+                        pds.trim_end_matches('/')
+                    ),
+                }
+            }
+        };
+        let url = secure_url(&metadata_url, config.allow_http)?;
+        let response = self
+            .http
+            .get(url)
+            .header(ACCEPT, "application/json")
+            .send()
+            .await
+            .map_err(http_error)?;
+        let status = response.status();
+        let body = response.text().await.map_err(http_error)?;
+        ensure_success(status, &body)?;
+        let metadata: AtProtoMetadata = serde_json::from_str(&body).map_err(|error| {
+            AuthError::InvalidResponse(format!(
+                "authorization server metadata is not JSON: {error}"
+            ))
+        })?;
+        if metadata
+            .pushed_authorization_request_endpoint
+            .trim()
+            .is_empty()
+        {
+            return Err(AuthError::InvalidResponse(
+                "authorization server does not advertise PAR".to_owned(),
+            ));
+        }
+        Ok(metadata)
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct AtProtoMetadata {
+    issuer: String,
+    authorization_endpoint: String,
+    token_endpoint: String,
+    #[serde(default)]
+    pushed_authorization_request_endpoint: String,
+}
+
+/// Builds the DID document URL for a `did:web` method-specific id.
+fn did_web_url(method_specific: &str) -> String {
+    let parts: Vec<String> = method_specific.split(':').map(percent_decode).collect();
+    let host = &parts[0];
+    if parts.len() == 1 {
+        format!("https://{host}/.well-known/did.json")
+    } else {
+        let path = parts[1..].join("/");
+        format!("https://{host}/{path}/did.json")
+    }
+}
+
+/// Decodes percent escapes in a `did:web` segment (notably `%3A` for ports).
+fn percent_decode(value: &str) -> String {
+    let bytes = value.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%'
+            && index + 2 < bytes.len()
+            && let (Some(high), Some(low)) =
+                (hex_digit(bytes[index + 1]), hex_digit(bytes[index + 2]))
+        {
+            decoded.push(high * 16 + low);
+            index += 3;
+            continue;
+        }
+        decoded.push(bytes[index]);
+        index += 1;
+    }
+    String::from_utf8_lossy(&decoded).into_owned()
+}
+
+fn hex_digit(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}

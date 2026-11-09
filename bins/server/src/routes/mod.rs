@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! HTTP handlers.
 
+pub mod auth;
 pub mod events;
 pub mod files;
 pub mod health;

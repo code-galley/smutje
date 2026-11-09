@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use axum::{
-    Json,
+    Extension, Json,
     extract::{Path, State},
     http::StatusCode,
 };
@@ -15,12 +15,15 @@ use smutje_protocol::{
 };
 use smutje_storage::ProviderCredentialRepository;
 
-use crate::{error::ApiError, providers_setup, state::AppState};
+use crate::{auth_service::AuthContext, error::ApiError, providers_setup, state::AppState};
 
 const MODEL_LIST_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// `GET /api/v1/providers`
-pub async fn list(State(state): State<AppState>) -> Result<Json<ProviderList>, ApiError> {
+pub async fn list(
+    State(state): State<AppState>,
+    Extension(context): Extension<AuthContext>,
+) -> Result<Json<ProviderList>, ApiError> {
     let config = ConfigLoader::new(&state.settings.data_dir)
         .load()
         .map_err(ApiError::internal)?;
@@ -28,7 +31,7 @@ pub async fn list(State(state): State<AppState>) -> Result<Json<ProviderList>, A
         &config,
         &state.store,
         &state.cipher,
-        state.dev_user.id,
+        context.user.id,
         state.mock.clone(),
     )
     .await
@@ -57,7 +60,10 @@ pub async fn list(State(state): State<AppState>) -> Result<Json<ProviderList>, A
 }
 
 /// `GET /api/v1/models`
-pub async fn models(State(state): State<AppState>) -> Result<Json<ModelList>, ApiError> {
+pub async fn models(
+    State(state): State<AppState>,
+    Extension(context): Extension<AuthContext>,
+) -> Result<Json<ModelList>, ApiError> {
     let config = ConfigLoader::new(&state.settings.data_dir)
         .load()
         .map_err(ApiError::internal)?;
@@ -65,7 +71,7 @@ pub async fn models(State(state): State<AppState>) -> Result<Json<ModelList>, Ap
         &config,
         &state.store,
         &state.cipher,
-        state.dev_user.id,
+        context.user.id,
         state.mock.clone(),
     )
     .await
@@ -78,6 +84,7 @@ pub async fn models(State(state): State<AppState>) -> Result<Json<ModelList>, Ap
 /// `PUT /api/v1/providers/{provider_id}/credentials`
 pub async fn put_credentials(
     State(state): State<AppState>,
+    Extension(context): Extension<AuthContext>,
     Path(provider_id): Path<String>,
     Json(request): Json<UpdateProviderCredentialRequest>,
 ) -> Result<Json<ProviderCredentialStatus>, ApiError> {
@@ -100,7 +107,7 @@ pub async fn put_credentials(
     state
         .store
         .upsert_provider_credential(
-            state.dev_user.id,
+            context.user.id,
             &provider_id,
             &state.cipher,
             api_key,
@@ -109,7 +116,7 @@ pub async fn put_credentials(
         .await?;
     let status = state
         .store
-        .list_provider_credentials(state.dev_user.id)
+        .list_provider_credentials(context.user.id)
         .await?
         .into_iter()
         .find(|summary| summary.provider_id == provider_id);
@@ -123,12 +130,13 @@ pub async fn put_credentials(
 /// `DELETE /api/v1/providers/{provider_id}/credentials`
 pub async fn delete_credentials(
     State(state): State<AppState>,
+    Extension(context): Extension<AuthContext>,
     Path(provider_id): Path<String>,
 ) -> Result<StatusCode, ApiError> {
     validate_provider_id(&provider_id)?;
     let deleted = state
         .store
-        .delete_provider_credential(state.dev_user.id, &provider_id)
+        .delete_provider_credential(context.user.id, &provider_id)
         .await?;
     if deleted {
         Ok(StatusCode::NO_CONTENT)

@@ -16,7 +16,7 @@ status in [`docs/progress.md`](docs/progress.md).
 
 ## Status
 
-Phases 1–4 are implemented.
+Phases 1–5 are implemented.
 
 Phase 1 (workspace, protocol, core server):
 
@@ -66,10 +66,21 @@ Phase 4 (Jujutsu sync):
 - Live `file_diff` events stream edits during a turn; conflicts surface over
   REST and are resolved by editing the file and checkpointing.
 
-Real auth, clients, editor/terminal, and mobile arrive in Phases 5–10. Known
-gaps (native Bedrock/Vertex, models.dev metadata, MCP OAuth, mandatory sandbox
-default, jj CLI instead of jj-lib) are listed in
-[`docs/progress.md`](docs/progress.md).
+Phase 5 (authentication and accounts):
+
+- AT Protocol OAuth (handle/DID/PDS discovery, PAR, PKCE, Ed25519 DPoP,
+  `getSession`) and generic OIDC/GitHub OAuth2 login, both PKCE.
+- Unified identities per user with explicit linking; a one-identity,
+  project-less account can be merged into the target account.
+- Device registry with per-login devices, revocable device tokens, rotating
+  refresh tokens (hashed at rest), and encrypted single-use login state.
+- Project/session/provider/sync endpoints are scoped to the authenticated user;
+  the old static dev token remains an explicit development fallback.
+
+Clients, editor/terminal, and mobile arrive in Phases 6–10. Known gaps (OIDC
+ID-token signature verification, live Bluesky browser automation, native
+Bedrock/Vertex, models.dev metadata, MCP OAuth, mandatory sandbox default, jj
+CLI instead of jj-lib) are listed in [`docs/progress.md`](docs/progress.md).
 
 ## Using the agent
 
@@ -170,6 +181,40 @@ The two-executor acceptance flow (clone, push, conflict, resolve) is:
 bash scripts/sync-e2e.sh
 ```
 
+Authentication is configured in a TOML file referenced by
+`SMUTJE_AUTH_CONFIG`:
+
+```toml
+[atproto]
+client_id = "https://smutje.example/oauth/client-metadata.json"
+redirect_uri = "https://smutje.example/api/v1/auth/callback/atproto"
+
+[oidc.keycloak]
+id = "keycloak"
+name = "Keycloak"
+issuer = "https://keycloak.example/realms/main"
+client_id = "smutje"
+client_secret = "..."
+redirect_uri = "https://smutje.example/api/v1/auth/callback/oidc/keycloak"
+scopes = ["openid", "profile", "email"]
+```
+
+Start a login, visit the returned URL, and the callback returns an access and
+refresh token plus the device record:
+
+```sh
+curl -X POST http://localhost:8080/api/v1/auth/oidc/keycloak/start \
+  -H 'content-type: application/json' -d '{"device":{"name":"web"}}'
+curl http://localhost:8080/api/v1/auth/providers
+```
+
+The full OIDC + AT Protocol linking flow, refresh rotation, and device
+revocation run against the local mock authorization server:
+
+```sh
+bash scripts/auth-e2e.sh
+```
+
 `scripts/e2e.sh` runs the compose deployment end to end.
 
 ## Local development
@@ -210,10 +255,10 @@ On macOS with Rancher Desktop the testcontainers-based integration tests need
 ```
 crates/   protocol, config, providers, agent, tools, mcp, lsp, sync, auth,
           storage, sandbox, editor, terminal, debug, plugins, forge
-bins/     server, client, devcli, mock-mcp (test helper)
+bins/     server, client, devcli, mock-mcp, mock-auth (test helpers)
 deploy/   Containerfile, compose files, Traefik and Quadlet examples
 docs/     spec.md, decisions.md, progress.md, releasing.md
-scripts/  e2e.sh, agent-e2e.sh, mcp-e2e.sh, lsp-e2e.sh, sync-e2e.sh
+scripts/  e2e.sh, agent-e2e.sh, mcp-e2e.sh, lsp-e2e.sh, sync-e2e.sh, auth-e2e.sh
 tests/    fixtures (scripted mock provider)
 ```
 

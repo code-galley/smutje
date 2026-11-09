@@ -9,6 +9,7 @@
 pub mod agent_support;
 pub mod app;
 pub mod auth;
+pub mod auth_service;
 pub mod commands;
 pub mod config;
 pub mod error;

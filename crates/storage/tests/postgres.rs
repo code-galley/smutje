@@ -6,10 +6,15 @@
 //! testcontainers. When neither is available the tests skip instead of failing,
 //! so `cargo test` stays usable on machines without Docker.
 
-use smutje_protocol::{EventPayload, MessageRole, SessionId, SessionStatus, UserId};
+use chrono::{Duration, Utc};
+use smutje_protocol::{
+    DeviceCapabilities, EventPayload, MessageRole, Platform, SessionId, SessionStatus, UserId,
+};
 use smutje_storage::{
-    EventRepository, MessageRepository, NewMessage, NewProject, NewSession, PgStore,
-    ProjectRepository, SessionRepository, UserRepository, text_part,
+    AuthStateRecord, AuthStateRepository, DeviceRepository, EventRepository, IdentityRepository,
+    MessageRepository, NewAuthToken, NewDevice, NewIdentity, NewMessage, NewProject, NewSession,
+    PgStore, ProjectRepository, SessionRepository, TokenKind, TokenRepository, UserRepository,
+    text_part,
 };
 use testcontainers::ContainerAsync;
 use testcontainers::runners::AsyncRunner;
@@ -394,5 +399,357 @@ async fn provider_credentials_are_encrypted_at_rest() {
             .await
             .unwrap()
             .is_none()
+    );
+}
+
+#[tokio::test]
+async fn identities_create_link_and_reject_duplicates() {
+    let Some(harness) = harness().await else {
+        return;
+    };
+    let store = &harness.store;
+    let suffix = Uuid::new_v4();
+
+    let new = NewIdentity {
+        provider: "atproto".into(),
+        subject: format!("did:plc:{suffix}"),
+        handle: Some(format!("alice-{suffix}.test")),
+        email: Some(format!("alice-{suffix}@example.com")),
+        display_name: None,
+    };
+
+    let (user, identity) = store.create_user_with_identity(new.clone()).await.unwrap();
+    assert_eq!(identity.user_id, user.id);
+    assert_eq!(identity.subject, new.subject);
+    // With no display name the handle is used.
+    assert_eq!(user.display_name, new.handle.clone().unwrap());
+
+    let found = store
+        .find_identity("atproto", &new.subject)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(found, identity);
+
+    let identities = store.list_identities(user.id).await.unwrap();
+    assert_eq!(identities, vec![identity.clone()]);
+
+    let loaded = store.get_user(user.id).await.unwrap().unwrap();
+    assert_eq!(loaded, user);
+
+    // The same identity cannot create a second user.
+    assert!(matches!(
+        store.create_user_with_identity(new.clone()).await,
+        Err(smutje_storage::StorageError::Conflict(_))
+    ));
+
+    // Linking the same identity to the same user is idempotent.
+    let again = store.link_identity(user.id, new.clone()).await.unwrap();
+    assert_eq!(again, identity);
+
+    // Linking the identity to another user conflicts.
+    let other = seed_user(store).await;
+    assert!(matches!(
+        store.link_identity(other, new.clone()).await,
+        Err(smutje_storage::StorageError::Conflict(_))
+    ));
+
+    // A user can link several identities.
+    let second = NewIdentity {
+        provider: "oidc".into(),
+        subject: format!("sub-{suffix}"),
+        handle: None,
+        email: Some(format!("bob-{suffix}@example.com")),
+        display_name: Some("Bob".into()),
+    };
+    let linked = store.link_identity(user.id, second).await.unwrap();
+    assert_eq!(linked.user_id, user.id);
+    assert_eq!(linked.display_name.as_deref(), Some("Bob"));
+    assert_eq!(store.list_identities(user.id).await.unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn devices_round_trip_and_revoke() {
+    let Some(harness) = harness().await else {
+        return;
+    };
+    let store = &harness.store;
+    let user = seed_user(store).await;
+
+    let device = store
+        .create_device(
+            user,
+            NewDevice {
+                name: "laptop".into(),
+                platform: Platform::Macos,
+                capabilities: DeviceCapabilities::desktop_executor(),
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(device.user_id, user);
+    assert_eq!(device.platform, Platform::Macos);
+    assert_eq!(device.capabilities, DeviceCapabilities::desktop_executor());
+    assert!(device.last_seen_at.is_some());
+
+    let fetched = store.get_device(device.id).await.unwrap().unwrap();
+    assert_eq!(fetched, device);
+    assert_eq!(
+        store.list_devices(user).await.unwrap(),
+        vec![device.clone()]
+    );
+
+    store.touch_device(device.id).await.unwrap();
+    let touched = store.get_device(device.id).await.unwrap().unwrap();
+    assert!(touched.last_seen_at >= device.last_seen_at);
+
+    assert!(store.revoke_device(user, device.id).await.unwrap());
+    assert!(store.list_devices(user).await.unwrap().is_empty());
+    // Revoked devices are still loadable so tokens can be validated.
+    assert_eq!(
+        store.get_device(device.id).await.unwrap().unwrap().id,
+        device.id
+    );
+    // Revoking again is a no-op.
+    assert!(!store.revoke_device(user, device.id).await.unwrap());
+}
+
+#[tokio::test]
+async fn tokens_validate_revoke_and_expire() {
+    let Some(harness) = harness().await else {
+        return;
+    };
+    let store = &harness.store;
+    let user = seed_user(store).await;
+    let suffix = Uuid::new_v4();
+    let access_hash = format!("access-{suffix}").into_bytes();
+    let refresh_hash = format!("refresh-{suffix}").into_bytes();
+    let expired_hash = format!("expired-{suffix}").into_bytes();
+
+    let device = store
+        .create_device(
+            user,
+            NewDevice {
+                name: "phone".into(),
+                platform: Platform::Android,
+                capabilities: DeviceCapabilities::controller_only(),
+            },
+        )
+        .await
+        .unwrap();
+
+    let now = Utc::now();
+    let access = store
+        .store_token(NewAuthToken {
+            user_id: user,
+            device_id: Some(device.id),
+            kind: TokenKind::Access,
+            token_hash: access_hash.clone(),
+            expires_at: now + Duration::hours(1),
+            rotated_from: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(access.kind, TokenKind::Access);
+    assert_eq!(access.device_id, Some(device.id));
+    assert!(access.is_valid(now));
+
+    let refresh = store
+        .store_token(NewAuthToken {
+            user_id: user,
+            device_id: Some(device.id),
+            kind: TokenKind::Refresh,
+            token_hash: refresh_hash.clone(),
+            expires_at: now + Duration::days(30),
+            rotated_from: Some(access.id),
+        })
+        .await
+        .unwrap();
+    assert_eq!(refresh.rotated_from, Some(access.id));
+
+    let expired = store
+        .store_token(NewAuthToken {
+            user_id: user,
+            device_id: Some(device.id),
+            kind: TokenKind::Access,
+            token_hash: expired_hash.clone(),
+            expires_at: now - Duration::seconds(1),
+            rotated_from: None,
+        })
+        .await
+        .unwrap();
+    assert!(!expired.is_valid(now));
+
+    let found = store
+        .find_token_by_hash(access_hash.as_slice())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(found, access);
+    // Expired tokens are still returned; callers decide validity.
+    assert!(
+        store
+            .find_token_by_hash(expired_hash.as_slice())
+            .await
+            .unwrap()
+            .is_some()
+    );
+    assert!(
+        store
+            .find_token_by_hash(b"does-not-exist")
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    // Single-token revocation is idempotent.
+    assert!(store.revoke_token(access.id).await.unwrap());
+    assert!(!store.revoke_token(access.id).await.unwrap());
+    let revoked = store
+        .find_token_by_hash(access_hash.as_slice())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(revoked.revoked_at.is_some());
+    assert!(!revoked.is_valid(now));
+
+    // Per-device revocation only touches still-active tokens.
+    let count = store.revoke_tokens_for_device(device.id).await.unwrap();
+    assert_eq!(count, 2, "refresh and expired should be revoked");
+    assert!(
+        !store
+            .find_token_by_hash(refresh_hash.as_slice())
+            .await
+            .unwrap()
+            .unwrap()
+            .is_valid(now)
+    );
+
+    // Per-user revocation reaches tokens on other devices too.
+    let other_device = store
+        .create_device(
+            user,
+            NewDevice {
+                name: "desktop".into(),
+                platform: Platform::Linux,
+                capabilities: DeviceCapabilities::desktop_executor(),
+            },
+        )
+        .await
+        .unwrap();
+    let other_hash = format!("other-{suffix}").into_bytes();
+    let other = store
+        .store_token(NewAuthToken {
+            user_id: user,
+            device_id: Some(other_device.id),
+            kind: TokenKind::Refresh,
+            token_hash: other_hash.clone(),
+            expires_at: now + Duration::days(1),
+            rotated_from: None,
+        })
+        .await
+        .unwrap();
+    assert!(other.is_valid(now));
+    assert_eq!(store.revoke_user_tokens(user).await.unwrap(), 1);
+    assert!(
+        !store
+            .find_token_by_hash(other_hash.as_slice())
+            .await
+            .unwrap()
+            .unwrap()
+            .is_valid(now)
+    );
+
+    // Expired tokens are deleted, unexpired (even revoked) ones kept.
+    assert!(store.delete_expired_tokens(now).await.unwrap() >= 1);
+    assert!(
+        store
+            .find_token_by_hash(expired_hash.as_slice())
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        store
+            .find_token_by_hash(refresh_hash.as_slice())
+            .await
+            .unwrap()
+            .is_some()
+    );
+}
+
+#[tokio::test]
+async fn auth_states_are_single_use_and_expire() {
+    let Some(harness) = harness().await else {
+        return;
+    };
+    let store = &harness.store;
+    let suffix = Uuid::new_v4();
+    let now = Utc::now();
+
+    let state = format!("state-{suffix}");
+    let record = AuthStateRecord {
+        state: state.clone(),
+        provider: "atproto".into(),
+        payload_ciphertext: "cipher-v1".into(),
+        expires_at: now + Duration::minutes(5),
+    };
+    store.put_auth_state(record.clone()).await.unwrap();
+
+    // Putting the same state again replaces the payload.
+    let replaced = AuthStateRecord {
+        payload_ciphertext: "cipher-v2".into(),
+        ..record
+    };
+    store.put_auth_state(replaced.clone()).await.unwrap();
+
+    let taken = store.take_auth_state(&state).await.unwrap().unwrap();
+    assert_eq!(taken, replaced);
+    // Single use: the second take finds nothing.
+    assert!(store.take_auth_state(&state).await.unwrap().is_none());
+
+    // Expired records are returned; the caller validates the expiry.
+    let expired_state = format!("expired-{suffix}");
+    let expired = AuthStateRecord {
+        state: expired_state.clone(),
+        provider: "atproto".into(),
+        payload_ciphertext: "old".into(),
+        expires_at: now - Duration::seconds(1),
+    };
+    store.put_auth_state(expired.clone()).await.unwrap();
+    assert_eq!(
+        store
+            .take_auth_state(&expired_state)
+            .await
+            .unwrap()
+            .unwrap(),
+        expired
+    );
+
+    // Cleanup removes only expired rows.
+    let stale_state = format!("stale-{suffix}");
+    store
+        .put_auth_state(AuthStateRecord {
+            state: stale_state.clone(),
+            provider: "oidc".into(),
+            payload_ciphertext: "stale".into(),
+            expires_at: now - Duration::minutes(1),
+        })
+        .await
+        .unwrap();
+    let live_state = format!("live-{suffix}");
+    let live = AuthStateRecord {
+        state: live_state.clone(),
+        provider: "oidc".into(),
+        payload_ciphertext: "live".into(),
+        expires_at: now + Duration::minutes(5),
+    };
+    store.put_auth_state(live.clone()).await.unwrap();
+
+    assert!(store.delete_expired_auth_states(now).await.unwrap() >= 1);
+    assert!(store.take_auth_state(&stale_state).await.unwrap().is_none());
+    assert_eq!(
+        store.take_auth_state(&live_state).await.unwrap().unwrap(),
+        live
     );
 }

@@ -2,20 +2,21 @@
 //! Project endpoints.
 
 use axum::{
-    Json,
+    Extension, Json,
     extract::{Path, State},
     http::StatusCode,
 };
 use smutje_protocol::{CreateProjectRequest, Project, ProjectId, ProjectList};
 use smutje_storage::{NewProject, ProjectRepository};
 
-use crate::{error::ApiError, state::AppState};
+use crate::{auth_service::AuthContext, error::ApiError, state::AppState};
 
 const MAX_NAME_LENGTH: usize = 200;
 
 /// `POST /api/v1/projects`
 pub async fn create(
     State(state): State<AppState>,
+    Extension(context): Extension<AuthContext>,
     Json(request): Json<CreateProjectRequest>,
 ) -> Result<(StatusCode, Json<Project>), ApiError> {
     let name = request.name.trim();
@@ -33,7 +34,7 @@ pub async fn create(
     let project = state
         .store
         .create_project(
-            state.dev_user.id,
+            context.user.id,
             NewProject {
                 name: name.to_string(),
                 description: request.description,
@@ -59,14 +60,18 @@ pub async fn create(
 }
 
 /// `GET /api/v1/projects`
-pub async fn list(State(state): State<AppState>) -> Result<Json<ProjectList>, ApiError> {
-    let items = state.store.list_projects(state.dev_user.id).await?;
+pub async fn list(
+    State(state): State<AppState>,
+    Extension(context): Extension<AuthContext>,
+) -> Result<Json<ProjectList>, ApiError> {
+    let items = state.store.list_projects(context.user.id).await?;
     Ok(Json(ProjectList { items }))
 }
 
 /// `GET /api/v1/projects/{project_id}`
 pub async fn get(
     State(state): State<AppState>,
+    Extension(context): Extension<AuthContext>,
     Path(project_id): Path<ProjectId>,
 ) -> Result<Json<Project>, ApiError> {
     let project = state
@@ -74,7 +79,7 @@ pub async fn get(
         .get_project(project_id)
         .await?
         .ok_or(ApiError::NotFound("project"))?;
-    if project.owner_id != state.dev_user.id {
+    if project.owner_id != context.user.id {
         return Err(ApiError::NotFound("project"));
     }
     Ok(Json(project))

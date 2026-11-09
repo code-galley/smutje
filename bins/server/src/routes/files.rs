@@ -8,13 +8,16 @@
 use std::path::{Component, Path as FsPath, PathBuf};
 
 use axum::{
-    Json,
+    Extension, Json,
     extract::{Path, Query, State},
 };
 use serde::Deserialize;
 use smutje_protocol::{ProjectId, ReadFileResponse, WriteFileRequest, WriteFileResponse};
 
-use crate::{error::ApiError, routes::sessions::ensure_owned_project, state::AppState};
+use crate::{
+    auth_service::AuthContext, error::ApiError, routes::sessions::ensure_owned_project,
+    state::AppState,
+};
 
 /// Query parameters of the file endpoint.
 #[derive(Debug, Deserialize)]
@@ -26,11 +29,12 @@ pub struct FileQuery {
 /// `PUT /api/v1/projects/{project_id}/files?path=relative/path`
 pub async fn write(
     State(state): State<AppState>,
+    Extension(context): Extension<AuthContext>,
     Path(project_id): Path<ProjectId>,
     Query(query): Query<FileQuery>,
     Json(request): Json<WriteFileRequest>,
 ) -> Result<Json<WriteFileResponse>, ApiError> {
-    ensure_owned_project(&state, project_id).await?;
+    ensure_owned_project(&state, project_id, context.user.id).await?;
     let root = state
         .ensure_workspace(project_id)
         .map_err(ApiError::internal)?;
@@ -52,10 +56,11 @@ pub async fn write(
 /// `GET /api/v1/projects/{project_id}/files?path=relative/path`
 pub async fn read(
     State(state): State<AppState>,
+    Extension(context): Extension<AuthContext>,
     Path(project_id): Path<ProjectId>,
     Query(query): Query<FileQuery>,
 ) -> Result<Json<ReadFileResponse>, ApiError> {
-    ensure_owned_project(&state, project_id).await?;
+    ensure_owned_project(&state, project_id, context.user.id).await?;
     let root = state
         .ensure_workspace(project_id)
         .map_err(ApiError::internal)?;

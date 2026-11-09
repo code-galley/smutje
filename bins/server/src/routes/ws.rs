@@ -4,6 +4,7 @@
 use std::time::Duration;
 
 use axum::{
+    Extension,
     extract::{
         Path, Query, State, WebSocketUpgrade,
         ws::{Message, WebSocket},
@@ -17,7 +18,10 @@ use smutje_storage::EventRepository;
 use tokio::sync::broadcast::error::RecvError;
 use uuid::Uuid;
 
-use crate::{error::ApiError, routes::sessions::load_owned_session, state::AppState};
+use crate::{
+    auth_service::AuthContext, error::ApiError, routes::sessions::load_owned_session,
+    state::AppState,
+};
 
 /// Events fetched per replay query while catching a client up.
 const REPLAY_PAGE: u32 = 500;
@@ -35,12 +39,13 @@ pub struct WsQuery {
 /// `GET /api/v1/sessions/{session_id}/events/ws?after=&token=`
 pub async fn session_events(
     State(state): State<AppState>,
+    Extension(context): Extension<AuthContext>,
     Path(session_id): Path<Uuid>,
     Query(query): Query<WsQuery>,
     ws: WebSocketUpgrade,
 ) -> Result<Response, ApiError> {
     let session_id = SessionId::from_uuid(session_id);
-    load_owned_session(&state, session_id).await?;
+    load_owned_session(&state, session_id, context.user.id).await?;
     Ok(ws.on_upgrade(move |socket| handle_socket(state, socket, session_id, query)))
 }
 

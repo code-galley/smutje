@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use axum::{
-    Json,
+    Extension, Json,
     extract::{Path, State},
     http::StatusCode,
 };
@@ -14,15 +14,16 @@ use smutje_protocol::{
 };
 
 use crate::{
-    error::ApiError, routes::sessions::ensure_owned_project, state::AppState,
-    sync_service::SyncService,
+    auth_service::AuthContext, error::ApiError, routes::sessions::ensure_owned_project,
+    state::AppState, sync_service::SyncService,
 };
 
-async fn context(
+async fn sync_context(
     state: &AppState,
     project_id: ProjectId,
+    user: smutje_protocol::UserId,
 ) -> Result<(Arc<SyncService>, PathBuf), ApiError> {
-    ensure_owned_project(state, project_id).await?;
+    ensure_owned_project(state, project_id, user).await?;
     let Some(sync) = state.sync.clone() else {
         return Err(ApiError::Unavailable(
             "project sync is disabled on this server".into(),
@@ -40,9 +41,10 @@ async fn context(
 /// `GET /api/v1/projects/{project_id}/sync`
 pub async fn status(
     State(state): State<AppState>,
+    Extension(context): Extension<AuthContext>,
     Path(project_id): Path<ProjectId>,
 ) -> Result<Json<SyncStatus>, ApiError> {
-    let (sync, workspace) = context(&state, project_id).await?;
+    let (sync, workspace) = sync_context(&state, project_id, context.user.id).await?;
     let status = sync
         .status(project_id, &workspace)
         .await
@@ -53,9 +55,10 @@ pub async fn status(
 /// `POST /api/v1/projects/{project_id}/sync/snapshot`
 pub async fn snapshot(
     State(state): State<AppState>,
+    Extension(context): Extension<AuthContext>,
     Path(project_id): Path<ProjectId>,
 ) -> Result<Json<SyncCheckpointResponse>, ApiError> {
-    let (sync, workspace) = context(&state, project_id).await?;
+    let (sync, workspace) = sync_context(&state, project_id, context.user.id).await?;
     let snapshot = sync
         .snapshot(project_id, &workspace)
         .await
@@ -66,10 +69,11 @@ pub async fn snapshot(
 /// `POST /api/v1/projects/{project_id}/sync/checkpoint`
 pub async fn checkpoint(
     State(state): State<AppState>,
+    Extension(context): Extension<AuthContext>,
     Path(project_id): Path<ProjectId>,
     Json(request): Json<SyncCheckpointRequest>,
 ) -> Result<Json<SyncCheckpointResponse>, ApiError> {
-    let (sync, workspace) = context(&state, project_id).await?;
+    let (sync, workspace) = sync_context(&state, project_id, context.user.id).await?;
     let message = request
         .message
         .filter(|message| !message.trim().is_empty())
@@ -84,9 +88,10 @@ pub async fn checkpoint(
 /// `POST /api/v1/projects/{project_id}/sync/fetch`
 pub async fn fetch(
     State(state): State<AppState>,
+    Extension(context): Extension<AuthContext>,
     Path(project_id): Path<ProjectId>,
 ) -> Result<StatusCode, ApiError> {
-    let (sync, workspace) = context(&state, project_id).await?;
+    let (sync, workspace) = sync_context(&state, project_id, context.user.id).await?;
     sync.fetch(project_id, &workspace)
         .await
         .map_err(ApiError::internal)?;
@@ -96,9 +101,10 @@ pub async fn fetch(
 /// `POST /api/v1/projects/{project_id}/sync/undo`
 pub async fn undo(
     State(state): State<AppState>,
+    Extension(context): Extension<AuthContext>,
     Path(project_id): Path<ProjectId>,
 ) -> Result<StatusCode, ApiError> {
-    let (sync, workspace) = context(&state, project_id).await?;
+    let (sync, workspace) = sync_context(&state, project_id, context.user.id).await?;
     sync.undo(project_id, &workspace)
         .await
         .map_err(ApiError::internal)?;
@@ -108,9 +114,10 @@ pub async fn undo(
 /// `GET /api/v1/projects/{project_id}/sync/diff`
 pub async fn diff(
     State(state): State<AppState>,
+    Extension(context): Extension<AuthContext>,
     Path(project_id): Path<ProjectId>,
 ) -> Result<Json<SyncDiffResponse>, ApiError> {
-    let (sync, workspace) = context(&state, project_id).await?;
+    let (sync, workspace) = sync_context(&state, project_id, context.user.id).await?;
     let diff = sync
         .diff(project_id, &workspace)
         .await

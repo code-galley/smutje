@@ -6,6 +6,8 @@ use std::{
     sync::{Arc, Mutex as StdMutex},
 };
 
+use anyhow::Context as _;
+use smutje_auth::{AuthClient, AuthConfig};
 use smutje_protocol::{Event, User};
 use smutje_providers::MockProvider;
 use smutje_storage::{PgStore, SecretCipher, UserRepository};
@@ -15,6 +17,7 @@ use uuid::Uuid;
 
 use crate::{
     agent_support::{ServerAgentStore, ServerPermissionBroker},
+    auth_service::AuthService,
     config::Settings,
 };
 
@@ -41,6 +44,10 @@ pub struct AppState {
     pub tooling: Arc<crate::tooling::ToolingCache>,
     /// Jujutsu sync, when enabled and available.
     pub sync: Option<Arc<crate::sync_service::SyncService>>,
+    /// Authentication protocol client.
+    pub auth_client: Arc<AuthClient>,
+    /// Token, device, and login-state service.
+    pub auth_svc: Arc<AuthService>,
     /// Permission prompts routed to controllers.
     pub broker: Arc<ServerPermissionBroker>,
     /// Persistence adapter for the agent loop.
@@ -79,7 +86,7 @@ impl AppState {
             .await?;
         let hub = Arc::new(EventHub::new(settings.event_buffer));
         let store = Arc::new(store);
-        let cipher = match &settings.encryption_key {
+        let cipher = Arc::new(match &settings.encryption_key {
             Some(encoded) => SecretCipher::from_base64(encoded)?,
             None => {
                 tracing::warn!(
@@ -88,7 +95,15 @@ impl AppState {
                 );
                 SecretCipher::from_passphrase(&settings.dev_token)
             }
+        });
+        let auth_config = match &settings.auth_config {
+            Some(path) => AuthConfig::from_path(path)
+                .with_context(|| format!("loading auth config {}", path.display()))?,
+            None => AuthConfig::default(),
         };
+        let auth_client =
+            Arc::new(AuthClient::new(auth_config).context("building authentication client")?);
+        let auth_svc = Arc::new(AuthService::new(store.clone(), cipher.clone(), &settings));
         let mock = match &settings.mock_script {
             Some(path) => Some(Arc::new(crate::mock::load_mock_provider(path)?)),
             None => None,
@@ -125,10 +140,12 @@ impl AppState {
             dev_user: Arc::new(dev_user),
             tooling,
             sync,
+            auth_client,
+            auth_svc,
             broker,
             agent_store,
             todos,
-            cipher: Arc::new(cipher),
+            cipher,
             mock,
             active_sessions: Arc::new(StdMutex::new(HashSet::new())),
         })

@@ -313,3 +313,64 @@ Conflicts are detected after the rebase (`jj resolve --list`) and reported in
 content becomes a single version, so the resolution flow is: edit the file (with
 normal tools/agent), snapshot, verify `conflicts` is empty, checkpoint/push. No
 interactive merge tool is invoked; binary conflicts stay reported.
+
+## 2026-11-09 — Phase 5: token and device model
+
+Authentication issues two opaque tokens per login: a short-lived access token
+and a longer-lived refresh token. Only the SHA-256 hash is stored
+(`auth_tokens.token_hash`); the plaintext exists only in the response. Refresh
+rotation revokes the presented refresh token and issues a new pair, recording
+`rotated_from`. Access and refresh tokens are bound to a device row; revoking a
+device revokes all of its tokens, and `last_seen_at` is touched on every
+authenticated request. Lifetimes default to 1h/30d and are configurable.
+
+A deprecated single static bearer token (`SMUTJE_DEV_TOKEN`) is still accepted
+and maps to the fixed development user. It is kept because existing CLI/e2e
+tooling and local development depend on it; production deployments should unset
+it and use the login endpoints. Device tokens are checked first in the
+middleware unless the value equals the dev token.
+
+Login state (PKCE verifier, DPoP private key, target provider endpoints, device
+info, optional link target) is serialized and encrypted with AES-GCM before
+being stored in `auth_states`; states are single-use and expire after 10 minutes.
+This keeps the DPoP key and PKCE verifier server-side while allowing a stateless
+callback.
+
+## 2026-11-09 — Phase 5: AT Protocol OAuth and DPoP
+
+The AT Protocol flow resolves handles via `https://<handle>/.well-known/atproto-did`
+(or a configured resolver template for tests), reads the DID document to find the
+`#atproto_pds` service, discovers the authorization server metadata from the PDS
+or a configured override, and uses PAR with PKCE S256 and `dpop_jkt`. The
+authorization URL embeds `client_id` and `request_uri`. The token exchange sends
+an Ed25519 DPoP proof (`typ=dpop+jwt`, JWK in the header, `htm`/`htu`/`jti`/`iat`)
+and the callback validates the returned `iss` against the stored authorization
+server. Identity comes from `com.atproto.server.getSession` with a second DPoP
+proof carrying `ath` = SHA-256(access token).
+
+The client is public (`token_endpoint_auth_method=none`) and its metadata is
+served at `/oauth/client-metadata.json`; a real deployment needs a public HTTPS
+URL for that document and the redirect URI. The mock authorization server used
+by `scripts/auth-e2e.sh` implements the same endpoints so the full flow is
+tested without a browser.
+
+**Gap:** DPoP nonce challenges and AT Proto token refresh are not implemented
+(the access token is used for `getSession` and then discarded). OAuth client
+metadata is static, not dynamically registered.
+
+## 2026-11-09 — Phase 5: OIDC identity and linking semantics
+
+OIDC uses the authorization-code flow with PKCE, state, and nonce. Discovery
+provides the endpoints unless the admin config overrides them; GitHub is handled
+as an OAuth2 provider with fixed endpoints and an email lookup. Identity claims
+come from the `userinfo` endpoint with the access token. **ID-token signatures
+are not verified** in this phase — the trust anchor is TLS to the issuer plus
+userinfo; adding JWKS validation is a follow-up.
+
+Identities are unique per `(provider, subject)`. Login finds the identity or
+creates a user with it. An explicit link request carries the target user id in
+the encrypted login state: if the identity is new it is linked; if it belongs to
+another account, the accounts are merged only when the source has exactly one
+identity and no projects (the empty account is deleted). Otherwise the link is
+rejected with 409 so data is never silently merged. Allowlists (AT DID/handle
+domain, OIDC email/domain) are checked before any account is created or linked.

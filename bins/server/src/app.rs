@@ -75,6 +75,21 @@ pub fn build_app(state: AppState) -> Router {
             put(routes::providers::put_credentials).delete(routes::providers::delete_credentials),
         )
         .route("/api/v1/models", get(routes::providers::models))
+        .route(
+            "/api/v1/auth/link/atproto/start",
+            post(routes::auth::atproto_link_start),
+        )
+        .route(
+            "/api/v1/auth/link/oidc/{provider}/start",
+            post(routes::auth::oidc_link_start),
+        )
+        .route("/api/v1/auth/logout", post(routes::auth::logout))
+        .route("/api/v1/auth/me", get(routes::auth::me))
+        .route("/api/v1/devices", get(routes::auth::devices))
+        .route(
+            "/api/v1/devices/{device_id}",
+            axum::routing::delete(routes::auth::revoke_device),
+        )
         .route_layer(middleware::from_fn_with_state(
             state.clone(),
             auth::require_token,
@@ -84,6 +99,28 @@ pub fn build_app(state: AppState) -> Router {
         .route("/healthz", get(routes::health::live))
         .route("/readyz", get(routes::health::ready))
         .route("/api/v1/meta", get(routes::meta::get))
+        .route("/api/v1/auth/providers", get(routes::auth::providers))
+        .route(
+            "/api/v1/auth/atproto/start",
+            post(routes::auth::atproto_start),
+        )
+        .route(
+            "/api/v1/auth/oidc/{provider}/start",
+            post(routes::auth::oidc_start),
+        )
+        .route(
+            "/api/v1/auth/callback/atproto",
+            get(routes::auth::atproto_callback),
+        )
+        .route(
+            "/api/v1/auth/callback/oidc/{provider}",
+            get(routes::auth::oidc_callback),
+        )
+        .route("/api/v1/auth/refresh", post(routes::auth::refresh))
+        .route(
+            "/oauth/client-metadata.json",
+            get(routes::auth::client_metadata),
+        )
         .merge(protected)
         .layer(TraceLayer::new_for_http())
         .with_state(state)

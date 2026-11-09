@@ -23,9 +23,14 @@ use sqlx::{
 };
 use uuid::Uuid;
 
+mod auth;
 pub mod crypto;
 mod error;
 
+pub use auth::{
+    AuthStateRecord, AuthStateRepository, AuthToken, DeviceRepository, Identity,
+    IdentityRepository, NewAuthToken, NewDevice, NewIdentity, TokenKind, TokenRepository,
+};
 pub use crypto::SecretCipher;
 pub use error::{Result, StorageError};
 
@@ -143,6 +148,10 @@ pub trait UserRepository: Send + Sync {
 
     /// Loads a user by id.
     async fn get_user(&self, id: UserId) -> Result<Option<User>>;
+
+    /// Deletes a user only when no projects or identities remain, returning
+    /// whether a row was removed. Used to clean up merged accounts.
+    async fn delete_user_if_orphan(&self, id: UserId) -> Result<bool>;
 }
 
 /// Project persistence.
@@ -279,6 +288,18 @@ impl UserRepository for PgStore {
                 .fetch_optional(&self.pool)
                 .await?;
         row.as_ref().map(map_user).transpose()
+    }
+
+    async fn delete_user_if_orphan(&self, id: UserId) -> Result<bool> {
+        let result = sqlx::query(
+            "DELETE FROM users WHERE id = $1 \
+             AND NOT EXISTS (SELECT 1 FROM projects WHERE owner_id = $1) \
+             AND NOT EXISTS (SELECT 1 FROM identities WHERE user_id = $1)",
+        )
+        .bind(id.as_uuid())
+        .execute(&self.pool)
+        .await?;
+        Ok(result.rows_affected() > 0)
     }
 }
 
@@ -662,7 +683,7 @@ async fn session_exists_tx(tx: &mut sqlx::PgConnection, session_id: SessionId) -
     Ok(exists)
 }
 
-fn map_user(row: &PgRow) -> Result<User> {
+pub(crate) fn map_user(row: &PgRow) -> Result<User> {
     Ok(User {
         id: UserId::from_uuid(row.try_get("id")?),
         display_name: row.try_get("display_name")?,

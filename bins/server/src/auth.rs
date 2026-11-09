@@ -14,7 +14,7 @@ use axum::{
     response::{IntoResponse, Response},
 };
 
-use crate::{error::ApiError, state::AppState};
+use crate::{auth_service::AuthContext, error::ApiError, state::AppState};
 
 /// Extracts a bearer token from the `Authorization` header.
 #[must_use]
@@ -34,17 +34,35 @@ pub fn query_token(query: Option<&str>) -> Option<&str> {
     })
 }
 
-/// Axum middleware that enforces the development bearer token.
+/// Axum middleware that authenticates a device access token (or the deprecated
+/// development token) and stashes an [`AuthContext`] in the request extensions.
 pub async fn require_token(
     State(state): State<AppState>,
-    request: Request,
+    mut request: Request,
     next: Next,
 ) -> Response {
     let provided = bearer_token(request.headers()).or_else(|| query_token(request.uri().query()));
 
-    match provided {
-        Some(token) if tokens_match(&state.settings.dev_token, token) => next.run(request).await,
-        _ => ApiError::Unauthorized.into_response(),
+    let Some(token) = provided else {
+        return ApiError::Unauthorized.into_response();
+    };
+
+    let context = if tokens_match(&state.settings.dev_token, token) {
+        Some(AuthContext {
+            user: state.dev_user.clone(),
+            device: None,
+            token_id: None,
+        })
+    } else {
+        state.auth_svc.authenticate(token).await
+    };
+
+    match context {
+        Some(context) => {
+            request.extensions_mut().insert(context);
+            next.run(request).await
+        }
+        None => ApiError::Unauthorized.into_response(),
     }
 }
 
