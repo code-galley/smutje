@@ -14,6 +14,10 @@ pub enum StorageError {
     #[error("migration error: {0}")]
     Migration(#[from] sqlx::migrate::MigrateError),
 
+    /// A secret could not be encrypted or decrypted.
+    #[error("crypto error: {0}")]
+    Crypto(String),
+
     /// A value could not be encoded to or decoded from JSON.
     #[error("json error: {0}")]
     Json(#[from] serde_json::Error),

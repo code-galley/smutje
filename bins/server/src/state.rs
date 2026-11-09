@@ -1,14 +1,22 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Shared application state and the live event hub.
 
-use std::sync::Arc;
+use std::{
+    collections::HashSet,
+    sync::{Arc, Mutex as StdMutex},
+};
 
 use smutje_protocol::{Event, User};
-use smutje_storage::{PgStore, UserRepository};
+use smutje_providers::MockProvider;
+use smutje_storage::{PgStore, SecretCipher, UserRepository};
+use smutje_tools::MemoryTodoStore;
 use tokio::sync::broadcast;
 use uuid::Uuid;
 
-use crate::config::Settings;
+use crate::{
+    agent_support::{ServerAgentStore, ServerPermissionBroker},
+    config::Settings,
+};
 
 /// Deterministic id of the Phase 1 development user.
 ///
@@ -29,6 +37,20 @@ pub struct AppState {
     pub settings: Arc<Settings>,
     /// The user that Phase 1 development auth maps to.
     pub dev_user: Arc<User>,
+    /// Built-in tool registry.
+    pub tools: Arc<smutje_tools::ToolRegistry>,
+    /// Permission prompts routed to controllers.
+    pub broker: Arc<ServerPermissionBroker>,
+    /// Persistence adapter for the agent loop.
+    pub agent_store: Arc<ServerAgentStore>,
+    /// In-memory todo lists per session.
+    pub todos: Arc<MemoryTodoStore>,
+    /// Cipher for secrets at rest.
+    pub cipher: Arc<SecretCipher>,
+    /// Scripted provider for end-to-end tests, when configured.
+    pub mock: Option<Arc<MockProvider>>,
+    /// Sessions with a turn currently running, to avoid concurrent loops.
+    pub active_sessions: Arc<StdMutex<HashSet<smutje_protocol::SessionId>>>,
 }
 
 impl AppState {
@@ -37,37 +59,81 @@ impl AppState {
     pub async fn init(settings: Settings) -> anyhow::Result<Self> {
         let store = PgStore::connect(&settings.database_url).await?;
         store.migrate().await?;
-        let dev_user = store
-            .upsert_user(
-                smutje_protocol::UserId::from_uuid(DEV_USER_ID),
-                &settings.dev_user,
-            )
-            .await?;
-        let hub = EventHub::new(settings.event_buffer);
-        Ok(Self {
-            store: Arc::new(store),
-            hub: Arc::new(hub),
-            settings: Arc::new(settings),
-            dev_user: Arc::new(dev_user),
-        })
+        Self::assemble(store, settings).await
     }
 
     /// Builds state around an existing store; used by tests and embedding.
     pub async fn from_store(store: PgStore, settings: Settings) -> anyhow::Result<Self> {
         store.migrate().await?;
+        Self::assemble(store, settings).await
+    }
+
+    async fn assemble(store: PgStore, settings: Settings) -> anyhow::Result<Self> {
         let dev_user = store
             .upsert_user(
                 smutje_protocol::UserId::from_uuid(DEV_USER_ID),
                 &settings.dev_user,
             )
             .await?;
-        let hub = EventHub::new(settings.event_buffer);
+        let hub = Arc::new(EventHub::new(settings.event_buffer));
+        let store = Arc::new(store);
+        let cipher = match &settings.encryption_key {
+            Some(encoded) => SecretCipher::from_base64(encoded)?,
+            None => {
+                tracing::warn!(
+                    "SMUTJE_ENCRYPTION_KEY is unset; deriving a development key from \
+                     SMUTJE_DEV_TOKEN. Stored provider keys will not survive a token change."
+                );
+                SecretCipher::from_passphrase(&settings.dev_token)
+            }
+        };
+        let mock = match &settings.mock_script {
+            Some(path) => Some(Arc::new(crate::mock::load_mock_provider(path)?)),
+            None => None,
+        };
+        let workspace_root = settings.data_dir.join("projects");
+        std::fs::create_dir_all(&workspace_root)?;
+        let todos = Arc::new(MemoryTodoStore::default());
+        let tools = Arc::new(smutje_tools::ToolRegistry::builtin());
+        let agent_store = Arc::new(ServerAgentStore::new(store.clone(), hub.clone()));
+        let broker = Arc::new(ServerPermissionBroker::new(
+            store.clone(),
+            hub.clone(),
+            settings.permission_timeout,
+            settings.auto_approve,
+        ));
         Ok(Self {
-            store: Arc::new(store),
-            hub: Arc::new(hub),
+            store,
+            hub,
             settings: Arc::new(settings),
             dev_user: Arc::new(dev_user),
+            tools,
+            broker,
+            agent_store,
+            todos,
+            cipher: Arc::new(cipher),
+            mock,
+            active_sessions: Arc::new(StdMutex::new(HashSet::new())),
         })
+    }
+
+    /// Project workspace root on disk.
+    #[must_use]
+    pub fn workspace_for(&self, project_id: smutje_protocol::ProjectId) -> std::path::PathBuf {
+        self.settings
+            .data_dir
+            .join("projects")
+            .join(project_id.to_string())
+    }
+
+    /// Ensures the project workspace exists.
+    pub fn ensure_workspace(
+        &self,
+        project_id: smutje_protocol::ProjectId,
+    ) -> std::io::Result<std::path::PathBuf> {
+        let path = self.workspace_for(project_id);
+        std::fs::create_dir_all(&path)?;
+        Ok(path)
     }
 }
 

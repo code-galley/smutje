@@ -129,3 +129,95 @@ nothing about the supported compiler actually changed.
   changes tar implementation again.
 - `CDLA-Permissive-2.0` was added to the license allow list for
   `webpki-roots`; it is a permissive data license and AGPL-compatible.
+
+## 2026-11-09 — Phase 2: provider coverage and model metadata
+
+Providers are split into one OpenAI-compatible adapter plus one native Anthropic
+adapter. The OpenAI-compatible adapter covers OpenAI, Azure OpenAI, Ollama,
+LM Studio, vLLM, OpenRouter, Groq, DeepSeek, xAI, Mistral, and Gemini's
+OpenAI-compatible endpoint because they share the chat-completions wire format,
+including streaming tool calls. Anthropic gets a native Messages adapter because
+its content blocks and SSE event types differ enough to warrant one.
+
+**Gap:** native AWS Bedrock (SigV4) and Google Vertex (ADC) adapters are not
+implemented. Both need cloud-specific signing/token flows and model discovery;
+the OpenAI-compatible adapter can reach them through a gateway. This is the
+largest Phase 2 scope deviation and is tracked in `docs/progress.md`.
+
+**Gap:** `models.dev` metadata is not fetched. Model metadata comes, in order,
+from `opencode.json` `provider.*.models`, from the provider's model-list
+endpoint, and finally from conservative defaults (128k context, 8k output). The
+resolver synthesises metadata when a provider cannot list models offline, so a
+configured model id always works. Wiring models.dev with a cache is a natural
+follow-up once budgets and cost dashboards land.
+
+## 2026-11-09 — Phase 2: streaming, persistence, and the event log
+
+A model call creates an empty assistant message first, streams `part_delta`
+events, then replaces its parts and emits `message_updated`. Tool-call parts and
+a separate `tool` role message (with `tool_result` parts) follow. This keeps
+controllers responsive, lets the event log replay a partially streamed turn, and
+matches OpenCode's message/part model closely enough for the Phase 6 UI. Usage
+is emitted as a `usage` event per model call, and compaction emits
+`session_compacted`.
+
+Conversation compaction summarises older messages with the same model, keeps
+the most recent messages, and injects the summary into the system prompt for the
+rest of the turn. The full history stays in storage (and therefore in the event
+log); only the model context is shortened. Compaction never splits off every
+message: at least the latest user message is kept.
+
+## 2026-11-09 — Phase 2: permissions
+
+Rules use OpenCode's shape: each tool maps to an action or to a map of glob
+patterns to actions. When several patterns match, the longest pattern wins; no
+match means `ask`. `ask` routes a `permission_asked` event to all controllers
+and waits on a broker; the first answer wins (REST or WebSocket), and the session
+status flips to `waiting_for_permission` and back. `allow_session`/`deny_session`
+(and the `always` variants) are remembered in process memory for the session;
+project-wide persistence is deferred because there is no project settings store
+yet.
+
+**Gap:** per-agent `permission` blocks in markdown are parsed but the loop uses
+the server/config rule set. Merging agent rules over project rules belongs with
+the Phase 5 settings work.
+
+## 2026-11-09 — Phase 2: sandbox usage and the development fallback
+
+`crates/sandbox` provides both a local process backend and a Podman/Docker
+container backend. The executor starts a container when `SMUTJE_SANDBOX_IMAGE`
+is set (Podman preferred, Docker fallback) and otherwise runs tools in the
+project working copy with an explicit warning. The spec makes sandboxing
+mandatory on every executor; the local mode exists so development and CI do not
+require a running container runtime, and deployments should set
+`SMUTJE_SANDBOX_IMAGE`. The project workspace is a bind mount, so file tools
+operate on the same tree the container sees; only `bash` goes through the
+sandbox trait.
+
+## 2026-11-09 — Phase 2: secrets at rest
+
+Provider API keys are encrypted with AES-256-GCM before storage
+(`provider_credentials`, migration 0002). The key comes from
+`SMUTJE_ENCRYPTION_KEY` (base64, 32 bytes) or, for development, is derived from
+`SMUTJE_DEV_TOKEN`; rotating that token makes previously stored keys
+undecryptable. Decrypted keys live only in memory in the provider registry for
+the duration of a turn.
+
+## 2026-11-09 — Phase 2: mock provider and acceptance harness
+
+CI must never call a real LLM, so the server can load a scripted
+`MockProvider` from `SMUTJE_MOCK_SCRIPT`. The script is a JSON list of turns
+containing text, reasoning, tool-call, usage, and finish steps. `devcli
+agent-e2e` creates a project, seeds a file through the development file API,
+posts a user message, answers permission prompts over REST, and verifies the
+agent's edit. `scripts/agent-e2e.sh` runs the whole flow with a throwaway
+Postgres. The same `agent-e2e` command can target a real provider when the mock
+script is unset.
+
+## 2026-11-09 — Phase 2: markdown frontmatter parser
+
+Agent and command frontmatter uses YAML via `serde_yaml_ng`, which depends on
+the archived `unsafe-libyaml` (RUSTSEC-2024-0449). The advisory is ignored
+because only local, user-authored agent/command files are parsed, never remote
+input; the parser is confined to `crates/config`. Replacing it with a safe-Rust
+YAML parser is a cleanup item.

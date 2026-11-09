@@ -16,15 +16,21 @@ workspace = true
 
 [dependencies]
 anyhow = { workspace = true }
+async-trait = { workspace = true }
 axum = { workspace = true }
 chrono = { workspace = true, features = ["clock"] }
 futures-util = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+smutje-agent = { workspace = true }
+smutje-config = { workspace = true }
 smutje-protocol = { workspace = true }
+smutje-providers = { workspace = true }
+smutje-sandbox = { workspace = true }
+smutje-tools = { workspace = true }
 smutje-storage = { workspace = true }
 sqlx = { workspace = true }
-tokio = { workspace = true, features = ["rt-multi-thread", "signal"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "signal", "process", "fs"] }
 toml = "0.9"
 tower = { workspace = true }
 tower-http = { workspace = true }
@@ -34,6 +40,7 @@ uuid = { workspace = true, features = ["v4"] }
 
 [dev-dependencies]
 http-body-util = { workspace = true }
+tempfile = { workspace = true }
 testcontainers = "0.27"
 testcontainers-modules = { version = "0.15", features = ["postgres"] }
 tower = { workspace = true, features = ["util"] }

@@ -13,3 +13,12 @@ description = "Container runtime abstraction (rootless Podman default, Docker fa
 
 [lints]
 workspace = true
+
+[dependencies]
+async-trait = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

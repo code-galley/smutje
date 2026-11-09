@@ -16,7 +16,9 @@ status in [`docs/progress.md`](docs/progress.md).
 
 ## Status
 
-Phase 1 (workspace, protocol, core server) is implemented:
+Phases 1 and 2 are implemented.
+
+Phase 1 (workspace, protocol, core server):
 
 - Rust workspace with every crate from the spec as a stub plus the implemented
   `protocol`, `storage`, and `server` crates and the `devcli` test client.
@@ -30,8 +32,45 @@ Phase 1 (workspace, protocol, core server) is implemented:
 - Container image, Docker/Podman compose files, Traefik examples, CI, and an
   end-to-end test script.
 
-The agent loop, providers, tools, permissions, MCP/LSP, jj sync, real auth, and
-the GUI arrive in Phases 2–10.
+Phase 2 (agent loop, tools, permissions, providers):
+
+- Streaming agent loop with tool calls, reasoning/text deltas, usage events, and
+  automatic context compaction; agents from OpenCode config and markdown
+  frontmatter, subagents via the `task` tool, and slash commands.
+- Built-in tools: read, write, edit, multiedit, patch, list, glob, grep, bash
+  (through the sandbox), webfetch, todoread/todowrite, and task.
+- OpenCode-style permission rules with controller prompts, first-answer-wins
+  resolution, session memory, and timeout auto-deny.
+- Native Anthropic and generic OpenAI-compatible providers (OpenAI, Azure,
+  Ollama, LM Studio, vLLM, OpenRouter, Groq, DeepSeek, xAI, Mistral, Gemini),
+  plus a scripted mock provider for tests. API keys are encrypted at rest.
+- Local and Podman/Docker sandbox backends.
+
+MCP/LSP, jj sync, real auth, clients, editor/terminal, and mobile arrive in
+Phases 3–10. Known Phase 2 gaps (native Bedrock/Vertex, models.dev metadata,
+mandatory sandbox default) are listed in [`docs/progress.md`](docs/progress.md).
+
+## Using the agent
+
+Set a model and provider credentials in `.env` (or store keys through the API),
+then post a user message; the server runs the loop and streams events:
+
+```sh
+SMUTJE_MODEL=ollama/qwen2.5-coder
+SMUTJE_OLLAMA_BASE_URL=http://127.0.0.1:11434/v1
+```
+
+```sh
+curl -X POST http://localhost:8080/api/v1/sessions/<session-id>/messages \
+  -H "Authorization: Bearer dev-token" -H "content-type: application/json" \
+  -d '{"text":"read README.md and summarise it"}'
+```
+
+`bash` runs inside the project sandbox when `SMUTJE_SANDBOX_IMAGE` is set,
+otherwise in the working copy with a development warning. Permission prompts
+appear as `permission_asked` events on the session stream and are answered with
+`POST /api/v1/sessions/{id}/permissions/{request_id}` or a WebSocket
+`permission_response` frame.
 
 ## Quick start (Docker or Podman)
 
@@ -63,7 +102,16 @@ Or run the complete live-delivery and replay check:
 cargo run -p smutje-devcli -- e2e --url http://127.0.0.1:8080 --token dev-token
 ```
 
-`scripts/e2e.sh` does the same through compose, including build and teardown.
+For an agent acceptance check without a real LLM, the server can load a
+scripted provider. `scripts/agent-e2e.sh` starts a throwaway Postgres and the
+server, then runs `devcli agent-e2e`, which seeds a file, answers permission
+prompts, and verifies the edit:
+
+```sh
+bash scripts/agent-e2e.sh
+```
+
+`scripts/e2e.sh` runs the compose deployment end to end.
 
 ## Local development
 
@@ -80,7 +128,10 @@ cargo run -p smutje-server
 
 Configuration comes from environment variables (`SMUTJE_LISTEN`,
 `DATABASE_URL`, `SMUTJE_DEV_TOKEN`, `SMUTJE_DEV_USER`, `SMUTJE_EVENT_BUFFER`,
-`RUST_LOG`) and optionally a TOML file pointed to by `SMUTJE_CONFIG`.
+`SMUTJE_DATA_DIR`, `SMUTJE_MODEL`, `SMUTJE_SANDBOX_IMAGE`,
+`SMUTJE_ENCRYPTION_KEY`, `SMUTJE_PERMISSION_TIMEOUT`, `SMUTJE_AUTO_APPROVE`,
+provider keys, `RUST_LOG`) and optionally a TOML file pointed to by
+`SMUTJE_CONFIG`. See `.env.example` for the full list.
 
 Before submitting a change, run what CI runs:
 
@@ -103,7 +154,8 @@ crates/   protocol, config, providers, agent, tools, mcp, lsp, sync, auth,
 bins/     server, client, devcli
 deploy/   Containerfile, compose files, Traefik and Quadlet examples
 docs/     spec.md, decisions.md, progress.md, releasing.md
-scripts/  e2e.sh
+scripts/  e2e.sh, agent-e2e.sh
+tests/    fixtures (scripted mock provider)
 ```
 
 ## License

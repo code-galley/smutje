@@ -54,13 +54,7 @@ async fn harness() -> Option<Harness> {
             return None;
         }
     };
-    let settings = Settings {
-        listen: "127.0.0.1:0".parse().unwrap(),
-        database_url: url,
-        dev_token: TOKEN.to_string(),
-        dev_user: "dev".to_string(),
-        event_buffer: 64,
-    };
+    let settings = Settings::for_tests(url, TOKEN);
     let state = match AppState::from_store(store, settings).await {
         Ok(state) => state,
         Err(error) => {
@@ -262,6 +256,150 @@ async fn invalid_input_is_rejected() {
         &format!("/api/v1/projects/{missing}"),
         Some(TOKEN),
         None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(body["code"], "not_found");
+}
+
+#[tokio::test]
+async fn file_seed_endpoint_round_trips_and_blocks_escapes() {
+    let Some(harness) = harness().await else {
+        return;
+    };
+    let app = &harness.app;
+    let (status, project) = call(
+        app,
+        Method::POST,
+        "/api/v1/projects",
+        Some(TOKEN),
+        Some(json!({ "name": "files" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let project_id = project["id"].as_str().unwrap();
+
+    let uri = format!("/api/v1/projects/{project_id}/files?path=src/hello.txt");
+    let (status, body) = call(
+        app,
+        Method::PUT,
+        &uri,
+        Some(TOKEN),
+        Some(json!({ "content": "hello from the test" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["bytes"], 19);
+
+    let (status, body) = call(app, Method::GET, &uri, Some(TOKEN), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["content"], "hello from the test");
+
+    let escape = format!("/api/v1/projects/{project_id}/files?path=../escape.txt");
+    let (status, _) = call(
+        app,
+        Method::PUT,
+        &escape,
+        Some(TOKEN),
+        Some(json!({ "content": "nope" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn provider_credentials_lifecycle() {
+    let Some(harness) = harness().await else {
+        return;
+    };
+    let app = &harness.app;
+
+    let (status, body) = call(
+        app,
+        Method::PUT,
+        "/api/v1/providers/openai/credentials",
+        Some(TOKEN),
+        Some(json!({ "api_key": "sk-test-credential" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["has_api_key"], true);
+
+    let (status, providers) = call(app, Method::GET, "/api/v1/providers", Some(TOKEN), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        providers["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|provider| provider["id"] == "openai")
+    );
+
+    let (status, body) = call(
+        app,
+        Method::PUT,
+        "/api/v1/providers/openai/credentials",
+        Some(TOKEN),
+        Some(json!({ "base_url": "https://example.invalid/v1" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["has_api_key"], true);
+    assert_eq!(body["base_url"], "https://example.invalid/v1");
+
+    let (status, _) = call(
+        app,
+        Method::DELETE,
+        "/api/v1/providers/openai/credentials",
+        Some(TOKEN),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    let (status, _) = call(
+        app,
+        Method::DELETE,
+        "/api/v1/providers/openai/credentials",
+        Some(TOKEN),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn unknown_permission_requests_are_not_found() {
+    let Some(harness) = harness().await else {
+        return;
+    };
+    let app = &harness.app;
+    let (status, project) = call(
+        app,
+        Method::POST,
+        "/api/v1/projects",
+        Some(TOKEN),
+        Some(json!({ "name": "permissions" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let (status, session) = call(
+        app,
+        Method::POST,
+        "/api/v1/sessions",
+        Some(TOKEN),
+        Some(json!({ "project_id": project["id"] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let session_id = session["id"].as_str().unwrap();
+
+    let (status, body) = call(
+        app,
+        Method::POST,
+        &format!("/api/v1/sessions/{session_id}/permissions/missing"),
+        Some(TOKEN),
+        Some(json!({ "decision": "allow_once" })),
     )
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND);

@@ -23,8 +23,10 @@ use sqlx::{
 };
 use uuid::Uuid;
 
+pub mod crypto;
 mod error;
 
+pub use crypto::SecretCipher;
 pub use error::{Result, StorageError};
 
 /// Default maximum number of messages returned by a history query.
@@ -79,6 +81,58 @@ pub struct NewMessage {
     pub parts: Vec<Part>,
     /// Message author.
     pub author: Option<Author>,
+}
+
+/// A decrypted provider credential.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoredCredential {
+    /// API key, when one is stored.
+    pub api_key: Option<String>,
+    /// Base URL override, when configured.
+    pub base_url: Option<String>,
+}
+
+/// Metadata about a stored provider credential. Never contains the secret.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProviderCredentialSummary {
+    /// Provider id.
+    pub provider_id: String,
+    /// Whether an API key is stored.
+    pub has_api_key: bool,
+    /// Base URL override, when configured.
+    pub base_url: Option<String>,
+}
+
+/// Provider credential persistence, encrypted at rest with a [`SecretCipher`].
+#[async_trait]
+pub trait ProviderCredentialRepository: Send + Sync {
+    /// Stores or updates a credential. Passing `None` for `api_key` keeps the
+    /// existing secret and only updates the base URL.
+    async fn upsert_provider_credential(
+        &self,
+        user: UserId,
+        provider_id: &str,
+        cipher: &SecretCipher,
+        api_key: Option<&str>,
+        base_url: Option<&str>,
+    ) -> Result<()>;
+
+    /// Loads and decrypts a credential.
+    async fn get_provider_credential(
+        &self,
+        user: UserId,
+        provider_id: &str,
+        cipher: &SecretCipher,
+    ) -> Result<Option<StoredCredential>>;
+
+    /// Deletes a credential, returning whether one existed.
+    async fn delete_provider_credential(&self, user: UserId, provider_id: &str) -> Result<bool>;
+
+    /// Lists credential metadata for a user, sorted by provider id.
+    async fn list_provider_credentials(
+        &self,
+        user: UserId,
+    ) -> Result<Vec<ProviderCredentialSummary>>;
 }
 
 /// User persistence.
@@ -139,6 +193,10 @@ pub trait MessageRepository: Send + Sync {
         session_id: SessionId,
         limit: Option<u32>,
     ) -> Result<Vec<Message>>;
+
+    /// Replaces the parts of an existing message, for example when a streamed
+    /// assistant message finishes.
+    async fn update_message_parts(&self, id: MessageId, parts: Vec<Part>) -> Result<Message>;
 }
 
 /// Event-log persistence.
@@ -407,6 +465,129 @@ impl MessageRepository for PgStore {
         .fetch_all(&self.pool)
         .await?;
         rows.iter().map(map_message).collect()
+    }
+
+    async fn update_message_parts(&self, id: MessageId, parts: Vec<Part>) -> Result<Message> {
+        let mut tx = self.pool.begin().await?;
+        let row = sqlx::query(
+            "UPDATE messages SET parts = $2 WHERE id = $1 \
+             RETURNING id, session_id, role, parts, author, created_at",
+        )
+        .bind(id.as_uuid())
+        .bind(serde_json::to_value(&parts)?)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or(StorageError::NotFound("message"))?;
+        let message = map_message(&row)?;
+        sqlx::query("UPDATE sessions SET updated_at = now() WHERE id = $1")
+            .bind(message.session_id.as_uuid())
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        Ok(message)
+    }
+}
+
+#[async_trait]
+impl ProviderCredentialRepository for PgStore {
+    async fn upsert_provider_credential(
+        &self,
+        user: UserId,
+        provider_id: &str,
+        cipher: &SecretCipher,
+        api_key: Option<&str>,
+        base_url: Option<&str>,
+    ) -> Result<()> {
+        match api_key {
+            Some(secret) => {
+                let encrypted = cipher.encrypt(secret)?;
+                sqlx::query(
+                    "INSERT INTO provider_credentials (user_id, provider_id, secret_ciphertext, base_url) \
+                     VALUES ($1, $2, $3, $4) \
+                     ON CONFLICT (user_id, provider_id) DO UPDATE SET \
+                         secret_ciphertext = EXCLUDED.secret_ciphertext, \
+                         base_url = COALESCE(EXCLUDED.base_url, provider_credentials.base_url), \
+                         updated_at = now()",
+                )
+                .bind(user.as_uuid())
+                .bind(provider_id)
+                .bind(encrypted)
+                .bind(base_url)
+                .execute(&self.pool)
+                .await?;
+            }
+            None => {
+                let result = sqlx::query(
+                    "UPDATE provider_credentials SET base_url = COALESCE($3, base_url), updated_at = now() \
+                     WHERE user_id = $1 AND provider_id = $2",
+                )
+                .bind(user.as_uuid())
+                .bind(provider_id)
+                .bind(base_url)
+                .execute(&self.pool)
+                .await?;
+                if result.rows_affected() == 0 {
+                    return Err(StorageError::NotFound("provider credential"));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    async fn get_provider_credential(
+        &self,
+        user: UserId,
+        provider_id: &str,
+        cipher: &SecretCipher,
+    ) -> Result<Option<StoredCredential>> {
+        let row = sqlx::query(
+            "SELECT secret_ciphertext, base_url FROM provider_credentials \
+             WHERE user_id = $1 AND provider_id = $2",
+        )
+        .bind(user.as_uuid())
+        .bind(provider_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let blob: Vec<u8> = row.try_get("secret_ciphertext")?;
+        Ok(Some(StoredCredential {
+            api_key: Some(cipher.decrypt(&blob)?),
+            base_url: row.try_get("base_url")?,
+        }))
+    }
+
+    async fn delete_provider_credential(&self, user: UserId, provider_id: &str) -> Result<bool> {
+        let result =
+            sqlx::query("DELETE FROM provider_credentials WHERE user_id = $1 AND provider_id = $2")
+                .bind(user.as_uuid())
+                .bind(provider_id)
+                .execute(&self.pool)
+                .await?;
+        Ok(result.rows_affected() > 0)
+    }
+
+    async fn list_provider_credentials(
+        &self,
+        user: UserId,
+    ) -> Result<Vec<ProviderCredentialSummary>> {
+        let rows = sqlx::query(
+            "SELECT provider_id, secret_ciphertext IS NOT NULL AS has_api_key, base_url \
+             FROM provider_credentials WHERE user_id = $1 ORDER BY provider_id ASC",
+        )
+        .bind(user.as_uuid())
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter()
+            .map(|row| {
+                Ok(ProviderCredentialSummary {
+                    provider_id: row.try_get("provider_id")?,
+                    has_api_key: row.try_get("has_api_key")?,
+                    base_url: row.try_get("base_url")?,
+                })
+            })
+            .collect()
     }
 }
 

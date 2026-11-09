@@ -7,7 +7,8 @@ use axum::{
     http::StatusCode,
 };
 use smutje_protocol::{
-    Author, ListMessagesQuery, MessageList, PostMessageRequest, PostMessageResponse, SessionId,
+    Author, ListMessagesQuery, MessageList, MessageRole, PostMessageRequest, PostMessageResponse,
+    SessionId,
 };
 use smutje_storage::{MessageRepository, NewMessage, text_part};
 
@@ -35,7 +36,8 @@ pub async fn create(
     Path(session_id): Path<SessionId>,
     Json(request): Json<PostMessageRequest>,
 ) -> Result<(StatusCode, Json<PostMessageResponse>), ApiError> {
-    load_owned_session(&state, session_id).await?;
+    let session = load_owned_session(&state, session_id).await?;
+    let starts_turn = request.role == MessageRole::User;
 
     if request.text.trim().is_empty() {
         return Err(ApiError::BadRequest(
@@ -56,13 +58,23 @@ pub async fn create(
         })
     });
 
+    let text = if starts_turn {
+        match state.ensure_workspace(session.project_id) {
+            Ok(workspace) => crate::commands::expand_slash_command(&workspace, &request.text)
+                .unwrap_or(request.text),
+            Err(_) => request.text,
+        }
+    } else {
+        request.text
+    };
+
     let (message, event) = state
         .store
         .append_message_with_event(
             session_id,
             NewMessage {
                 role: request.role,
-                parts: vec![text_part(request.text)],
+                parts: vec![text_part(text)],
                 author,
             },
         )
@@ -74,6 +86,10 @@ pub async fn create(
         event_id = event.id.get(),
         "message appended"
     );
+
+    if starts_turn {
+        crate::turn::maybe_start(&state, &session).await;
+    }
 
     Ok((
         StatusCode::CREATED,

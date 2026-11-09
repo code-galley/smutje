@@ -6,12 +6,17 @@
 
 #![forbid(unsafe_code)]
 
+pub mod agent_support;
 pub mod app;
 pub mod auth;
+pub mod commands;
 pub mod config;
 pub mod error;
+pub mod mock;
+pub mod providers_setup;
 pub mod routes;
 pub mod state;
+pub mod turn;
 
 pub use app::build_app;
 pub use config::Settings;

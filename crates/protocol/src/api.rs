@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     PROTOCOL_VERSION,
-    event::Event,
+    event::{Event, PermissionDecision},
     ids::{EventId, ProjectId, SessionId},
     model::{Author, Message, MessageRole, Project, Session},
 };
@@ -171,6 +171,20 @@ pub struct ProjectList {
     pub items: Vec<Project>,
 }
 
+/// Wrapper for provider lists.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProviderList {
+    /// Providers known to the server.
+    pub items: Vec<crate::provider::ProviderSummary>,
+}
+
+/// Wrapper for model lists.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ModelList {
+    /// Models across all configured providers.
+    pub items: Vec<crate::provider::ModelInfo>,
+}
+
 /// Wrapper for session lists.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionList {
@@ -190,6 +204,38 @@ pub struct MessageList {
 pub struct EventList {
     /// Events ordered by ascending id.
     pub items: Vec<Event>,
+}
+
+/// Request body for answering a permission prompt.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PermissionResponseRequest {
+    /// Decision chosen by the user.
+    pub decision: PermissionDecision,
+}
+
+/// Request body for the development file-seed endpoint.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WriteFileRequest {
+    /// Full file contents.
+    pub content: String,
+}
+
+/// Response of the development file-seed endpoint.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WriteFileResponse {
+    /// Project-relative path that was written.
+    pub path: String,
+    /// Number of bytes written.
+    pub bytes: u64,
+}
+
+/// Response of the development file-read endpoint.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReadFileResponse {
+    /// Project-relative path.
+    pub path: String,
+    /// Full file contents.
+    pub content: String,
 }
 
 /// Path helper kept here so client and server agree on the session route.

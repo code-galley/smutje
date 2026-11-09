@@ -14,6 +14,7 @@ yanked = "warn"
 # starts. Revisit when testcontainers changes tar implementation again.
 ignore = [
   { id = "RUSTSEC-2026-0440", reason = "dev-only testcontainers dependency; not shipped" },
+  { id = "RUSTSEC-2024-0449", reason = "unsafe-libyaml via serde_yaml_ng parses only local trusted agent/command frontmatter; switching parser tracked in docs/decisions.md" },
 ]
 
 [licenses]

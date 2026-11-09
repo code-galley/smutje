@@ -86,6 +86,21 @@ Docker socket gives the container root-equivalent control of the host and is a
 real security trade-off; only enable it on hosts you trust and keep the mount
 read-only where possible. Phase 1 does not require the socket.
 
+## Agent configuration
+
+The server runs the agent loop when `SMUTJE_MODEL` names a model
+(`provider/model`) and at least one provider is configured. Providers can be
+configured with environment keys (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`,
+`SMUTJE_OLLAMA_BASE_URL`, ...), by storing a key through
+`PUT /api/v1/providers/{id}/credentials` (encrypted at rest), or in an
+OpenCode-compatible `opencode.json`.
+
+Set `SMUTJE_ENCRYPTION_KEY` to a stable base64 32-byte value in production; the
+development fallback derives a key from `SMUTJE_DEV_TOKEN`. Bash runs in a
+container only when `SMUTJE_SANDBOX_IMAGE` is set, so set it for any deployment
+that exposes the agent to other users. Permission prompts reach controllers as
+events; `SMUTJE_PERMISSION_TIMEOUT` controls auto-deny.
+
 ## End-to-end test
 
 ```sh

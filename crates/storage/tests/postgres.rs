@@ -253,3 +253,146 @@ async fn appending_to_a_missing_session_fails() {
         Err(smutje_storage::StorageError::NotFound("session"))
     ));
 }
+
+#[tokio::test]
+async fn assistant_message_parts_can_be_replaced() {
+    let Some(harness) = harness().await else {
+        return;
+    };
+    let store = &harness.store;
+    let user = seed_user(store).await;
+    let project = store
+        .create_project(user, NewProject::named("streaming"))
+        .await
+        .unwrap();
+    let session = store
+        .create_session(NewSession {
+            project_id: project.id,
+            title: None,
+            agent: None,
+            model: None,
+        })
+        .await
+        .unwrap();
+
+    let (message, _) = store
+        .append_message_with_event(
+            session.id,
+            NewMessage {
+                role: MessageRole::Assistant,
+                parts: vec![text_part("")],
+                author: None,
+            },
+        )
+        .await
+        .unwrap();
+
+    let updated = store
+        .update_message_parts(message.id, vec![text_part("final answer")])
+        .await
+        .unwrap();
+    assert_eq!(updated.id, message.id);
+    assert_eq!(updated.text(), "final answer");
+
+    let stored = store.list_messages(session.id, None).await.unwrap();
+    assert_eq!(stored[0].text(), "final answer");
+
+    let missing = smutje_protocol::MessageId::from_uuid(Uuid::new_v4());
+    assert!(matches!(
+        store.update_message_parts(missing, vec![]).await,
+        Err(smutje_storage::StorageError::NotFound("message"))
+    ));
+}
+
+#[tokio::test]
+async fn provider_credentials_are_encrypted_at_rest() {
+    use smutje_storage::{ProviderCredentialRepository, SecretCipher};
+
+    let Some(harness) = harness().await else {
+        return;
+    };
+    let store = &harness.store;
+    let user = seed_user(store).await;
+    let cipher = SecretCipher::from_passphrase("test-encryption-key");
+
+    store
+        .upsert_provider_credential(
+            user,
+            "openai",
+            &cipher,
+            Some("sk-test-secret"),
+            Some("https://example.invalid/v1"),
+        )
+        .await
+        .unwrap();
+
+    // The plaintext must not be stored in the database.
+    let raw: Vec<u8> = sqlx::query_scalar(
+        "SELECT secret_ciphertext FROM provider_credentials WHERE provider_id = 'openai'",
+    )
+    .fetch_one(store.pool())
+    .await
+    .unwrap();
+    assert!(!raw.windows(7).any(|window| window == b"sk-test"));
+
+    let credential = store
+        .get_provider_credential(user, "openai", &cipher)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(credential.api_key.as_deref(), Some("sk-test-secret"));
+    assert_eq!(
+        credential.base_url.as_deref(),
+        Some("https://example.invalid/v1")
+    );
+
+    // Updating only the base URL keeps the existing secret.
+    store
+        .upsert_provider_credential(
+            user,
+            "openai",
+            &cipher,
+            None,
+            Some("https://other.invalid/v1"),
+        )
+        .await
+        .unwrap();
+    let credential = store
+        .get_provider_credential(user, "openai", &cipher)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(credential.api_key.as_deref(), Some("sk-test-secret"));
+    assert_eq!(
+        credential.base_url.as_deref(),
+        Some("https://other.invalid/v1")
+    );
+
+    let summaries = store.list_provider_credentials(user).await.unwrap();
+    assert_eq!(summaries.len(), 1);
+    assert!(summaries[0].has_api_key);
+    assert_eq!(summaries[0].provider_id, "openai");
+
+    // A different cipher cannot read the secret.
+    let other = SecretCipher::from_passphrase("different-key");
+    assert!(
+        store
+            .get_provider_credential(user, "openai", &other)
+            .await
+            .is_err()
+    );
+
+    assert!(
+        store
+            .delete_provider_credential(user, "openai")
+            .await
+            .unwrap()
+    );
+    assert!(
+        store
+            .get_provider_credential(user, "openai", &cipher)
+            .await
+            .unwrap()
+            .is_none()
+    );
+}

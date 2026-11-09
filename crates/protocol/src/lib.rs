@@ -14,12 +14,14 @@ pub mod api;
 pub mod event;
 pub mod ids;
 pub mod model;
+pub mod provider;
 pub mod wire;
 
 pub use api::*;
-pub use event::{Event, EventPayload};
+pub use event::{Event, EventPayload, PermissionDecision, PermissionPrompt};
 pub use ids::{DeviceId, EventId, MessageId, PartId, ProjectId, SessionId, UserId};
 pub use model::*;
+pub use provider::*;
 pub use wire::*;
 
 /// Version of the wire protocol implemented by this crate.

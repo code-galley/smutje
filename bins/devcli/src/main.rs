@@ -5,6 +5,7 @@
 //! events over WebSocket, and run an end-to-end check that events arrive and
 //! survive a reconnect.
 
+mod agent_e2e;
 mod api;
 mod e2e;
 mod events;
@@ -18,7 +19,7 @@ use clap::{Parser, Subcommand};
 use smutje_protocol::{Event, EventId, ProjectId, ServerMessage, SessionId};
 use tokio::signal;
 
-use crate::{api::ApiClient, ws::SessionSocket};
+use crate::{agent_e2e::AgentE2eOptions, api::ApiClient, ws::SessionSocket};
 
 /// Development CLI test client for the Smutje server.
 #[derive(Debug, Parser)]
@@ -89,6 +90,30 @@ enum Command {
         #[arg(long)]
         name: Option<String>,
     },
+    /// Runs an agent turn against a seeded file and verifies the result.
+    AgentE2e {
+        /// Project-relative file to seed.
+        #[arg(long)]
+        path: Option<String>,
+        /// Initial file contents.
+        #[arg(long)]
+        content: Option<String>,
+        /// Contents expected after the turn.
+        #[arg(long)]
+        expected_content: Option<String>,
+        /// User message sent to the agent.
+        #[arg(long)]
+        prompt: Option<String>,
+        /// Assistant text that must appear before completion.
+        #[arg(long)]
+        expected_text: Option<String>,
+        /// Deny permission prompts instead of approving them.
+        #[arg(long)]
+        deny: bool,
+        /// Print every session event as JSON.
+        #[arg(long)]
+        verbose: bool,
+    },
 }
 
 #[tokio::main]
@@ -122,6 +147,38 @@ async fn main() -> Result<()> {
         Command::E2e { name } => {
             let api = ApiClient::new(base.clone(), token.clone())?;
             e2e::run(&api, &base, &token, name.as_deref()).await?;
+        }
+        Command::AgentE2e {
+            path,
+            content,
+            expected_content,
+            prompt,
+            expected_text,
+            deny,
+            verbose,
+        } => {
+            let mut options = AgentE2eOptions {
+                deny_permissions: deny,
+                verbose,
+                ..AgentE2eOptions::default()
+            };
+            if let Some(value) = path {
+                options.path = value;
+            }
+            if let Some(value) = content {
+                options.content = value;
+            }
+            if let Some(value) = expected_content {
+                options.expected_content = value;
+            }
+            if let Some(value) = prompt {
+                options.prompt = value;
+            }
+            if let Some(value) = expected_text {
+                options.expected_text = Some(value);
+            }
+            let api = ApiClient::new(base.clone(), token.clone())?;
+            agent_e2e::run(&api, &base, &token, &options).await?;
         }
     }
 

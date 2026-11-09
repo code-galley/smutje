@@ -65,4 +65,71 @@ Verified on 2026-11-09:
 
 ## Phase 2 — Agent Loop, Tools, Permissions, Providers
 
-Not started. Begins only after the Phase 1 acceptance check above passes.
+- [x] Streaming agent loop: context assembly, model call, token/reasoning
+      deltas, tool calls, tool results, repeat until stop; empty assistant
+      message + `part_delta` + `message_updated` events; usage events.
+- [x] System prompt assembly with agent prompt, environment block, and
+      instructions (AGENTS.md and configured globs).
+- [x] Context management: per-model budget, estimate, compaction by
+      summarisation with a `session_compacted` event, recent tail preserved.
+- [x] Agents/modes from OpenCode config and markdown frontmatter (built-in
+      `build` and read-only `plan`); subagents through the `task` tool.
+- [x] Custom slash commands loaded from `.opencode/command/*.md` and expanded
+      (`$ARGUMENTS`) when a user message is stored.
+- [x] Built-in tools: read, write, edit, multiedit, patch, list, glob, grep,
+      bash (sandboxed), webfetch, todoread, todowrite, task; root-confined
+      paths, `.gitignore`-aware walking, output limits.
+- [x] Tool registry exposing JSON-schema definitions to providers, filtered by
+      the agent's tool allowlist.
+- [x] Permissions: OpenCode rule shape (action or glob patterns, longest match),
+      `ask` routed to controllers as `permission_asked`, first answer wins,
+      session/allowed-always memory, timeout auto-deny.
+- [x] Provider trait: list models, streaming chat with tools, token estimate,
+      usage/cost. OpenAI-compatible adapter (OpenAI, Azure, Ollama, LM Studio,
+      vLLM, OpenRouter, Groq, DeepSeek, xAI, Mistral, Gemini's OpenAI-compatible
+      endpoint) plus a native Anthropic Messages adapter and a scriptable mock.
+- [x] Provider registry with env, stored-credential, and `opencode.json`
+      configuration; stored API keys encrypted with AES-256-GCM.
+- [x] Sandbox trait with a local development backend and a Podman/Docker
+      container backend; bash executes through it.
+- [x] End-to-end acceptance harness: `devcli agent-e2e` seeds a file, answers
+      permission prompts, and verifies the edit against the mock provider;
+      `scripts/agent-e2e.sh` runs it with Postgres and the server.
+
+**Acceptance (Phase 2):** a CLI harness runs an agent session that reads and
+edits files in a project, asks for permission, and completes the task.
+
+Verified on 2026-11-09:
+
+- `cargo test --workspace` — 156 tests, 0 failed (protocol 16, providers 45,
+  config 13, sandbox 13, tools 17, agent 12 + 3 integration, storage 7 + 6,
+  server 10 + 7, devcli 7).
+- `scripts/agent-e2e.sh` — pass: two permission prompts answered through the
+  REST API, file verified as `hello from the agent`.
+- `cargo deny check` — advisories, bans, licenses, sources ok.
+- Live Ollama acceptance (2026-11-09): the server ran with
+  `SMUTJE_MODEL=ollama/deepseek-v4.1-flash:cloud` and
+  `SMUTJE_OLLAMA_BASE_URL=http://127.0.0.1:11434/v1`; `devcli agent-e2e`
+  observed the real model call `read`, `list`, and `edit`, answered four
+  permission prompts, and verified `hello.txt` contains
+  `hello from the agent`. This exercises the OpenAI-compatible adapter against
+  a real endpoint. Anthropic and OpenAI were validated by unit tests for
+  request/stream shapes only (no credentials in CI); run the same command with
+  their keys to repeat the live check.
+
+### Deviations and gaps (recorded in docs/decisions.md)
+
+- Native AWS Bedrock (SigV4) and Google Vertex (ADC) adapters are **not
+  implemented**; use their OpenAI-compatible gateways or an OpenAI-compatible
+  proxy for now. This is the main Phase 2 scope gap.
+- `models.dev` metadata fetching is **not wired**; context/pricing come from
+  `opencode.json`, provider model listings, or conservative defaults.
+- The executor uses the container sandbox only when `SMUTJE_SANDBOX_IMAGE` is
+  set; otherwise it runs in the project working copy and logs a development
+  warning. The mandatory-sandbox rule needs a deployment-side default image.
+- Agent-level `permission` overrides in markdown are parsed but the loop uses the
+  global/config permission set; merging is deferred.
+- Slash commands expand their template but do not switch the command's
+  `agent`/`model` fields yet.
+- Permission memory is process-local and session-scoped; project-wide
+  persistence arrives with the auth/project model.

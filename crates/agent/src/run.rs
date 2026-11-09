@@ -1,0 +1,831 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! The streaming agent loop.
+
+use std::{path::PathBuf, sync::Arc};
+
+use futures_util::StreamExt;
+use smutje_config::{AgentDefinition, InstructionFile, LoadedConfig};
+use smutje_protocol::{
+    EventPayload, Message, MessageId, MessageRole, Part, PartId, Session, SessionStatus, TokenUsage,
+};
+use smutje_providers::{
+    ChatMessage, ChatRequest, ChatRole, ContentPart, FinishReason, Provider, ProviderRegistry,
+    StreamEvent, ToolCall, ToolDefinition as ProviderToolDefinition,
+};
+use smutje_sandbox::Sandbox;
+use smutje_tools::{
+    SubagentRunner, TodoStore, ToolContext, ToolDefinition as LocalToolDefinition, ToolOutput,
+    ToolRegistry,
+};
+use uuid::Uuid;
+
+use crate::{
+    context::{ContextBudget, SUMMARY_PROMPT, transcript},
+    error::{AgentError, Result},
+    permissions::PermissionEngine,
+    prompt::{PromptParts, build_system_prompt},
+    store::{AgentStore, NewAgentMessage},
+};
+
+/// Tuning knobs for the loop.
+#[derive(Debug, Clone)]
+pub struct LoopSettings {
+    /// Maximum model calls before the turn is stopped.
+    pub max_steps: usize,
+    /// Fraction of the context window at which compaction starts.
+    pub compaction_threshold: f32,
+    /// Model used when neither the session, the agent, nor the config names one.
+    pub default_model: Option<String>,
+    /// Whether the `task` tool may spawn subagents.
+    pub allow_subagents: bool,
+    /// Maximum nesting depth for subagents.
+    pub max_subagent_depth: usize,
+}
+
+impl Default for LoopSettings {
+    fn default() -> Self {
+        Self {
+            max_steps: 40,
+            compaction_threshold: 0.8,
+            default_model: None,
+            allow_subagents: true,
+            max_subagent_depth: 2,
+        }
+    }
+}
+
+/// Shared services every turn needs.
+#[derive(Clone)]
+pub struct AgentRuntime {
+    /// Provider registry.
+    pub providers: Arc<ProviderRegistry>,
+    /// Tool registry.
+    pub tools: Arc<ToolRegistry>,
+    /// Permission engine.
+    pub permissions: Arc<PermissionEngine>,
+    /// Persistence boundary.
+    pub store: Arc<dyn AgentStore>,
+    /// Sandbox used by the bash tool.
+    pub sandbox: Arc<dyn Sandbox>,
+    /// Loaded OpenCode-compatible configuration.
+    pub config: Arc<LoadedConfig>,
+    /// Todo state, shared across turns of a session.
+    pub todos: Arc<dyn TodoStore>,
+    /// Loop settings.
+    pub settings: LoopSettings,
+}
+
+impl std::fmt::Debug for AgentRuntime {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AgentRuntime")
+            .field("settings", &self.settings)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Result of one completed turn.
+#[derive(Debug, Clone)]
+pub struct TurnResult {
+    /// Text of the last assistant message.
+    pub text: String,
+    /// Accumulated usage of all model calls in the turn.
+    pub usage: TokenUsage,
+    /// Number of model calls performed.
+    pub steps: usize,
+    /// Reason the final model call stopped.
+    pub finish_reason: FinishReason,
+    /// Every message persisted during the turn, oldest first.
+    pub messages: Vec<Message>,
+}
+
+/// Runs one session's turns.
+#[derive(Clone)]
+pub struct AgentLoop {
+    runtime: AgentRuntime,
+    session: Session,
+    project_name: String,
+    workspace: PathBuf,
+    depth: usize,
+}
+
+impl AgentLoop {
+    /// Builds a loop for a session.
+    #[must_use]
+    pub fn new(
+        runtime: AgentRuntime,
+        session: Session,
+        project_name: impl Into<String>,
+        workspace: impl Into<PathBuf>,
+    ) -> Self {
+        Self {
+            runtime,
+            session,
+            project_name: project_name.into(),
+            workspace: workspace.into(),
+            depth: 0,
+        }
+    }
+
+    /// Runs the turn that answers the latest user message.
+    pub async fn run(&self) -> Result<TurnResult> {
+        self.runtime
+            .store
+            .set_session_status(self.session.id, SessionStatus::Active)
+            .await?;
+        let result = self.run_inner().await;
+        if let Err(error) = self
+            .runtime
+            .store
+            .set_session_status(self.session.id, SessionStatus::Idle)
+            .await
+        {
+            tracing::warn!(%error, "failed to reset session status");
+        }
+        result
+    }
+
+    async fn run_inner(&self) -> Result<TurnResult> {
+        let mut messages = self.runtime.store.load_messages(self.session.id).await?;
+        if !messages.iter().any(|m| m.role == MessageRole::User) {
+            return Err(AgentError::Invalid(
+                "session has no user message to answer".into(),
+            ));
+        }
+
+        let agent = self.select_agent(self.session.agent.as_deref())?;
+        let model_id = self.resolve_model_id(&agent)?;
+        let (provider, model_info) = self.resolve_provider(&model_id).await?;
+        let qualified_model = model_info.qualified_id();
+
+        let budget = ContextBudget::new(
+            model_info.context_window,
+            model_info.max_output_tokens,
+            self.runtime.settings.compaction_threshold,
+        );
+        let mut summary: Option<String> = None;
+        let mut usage = TokenUsage::default();
+        let mut final_text = String::new();
+        let mut finish_reason = FinishReason::Stop;
+        let mut persisted = Vec::new();
+        let mut steps = 0;
+
+        while steps < self.runtime.settings.max_steps {
+            steps += 1;
+
+            let system =
+                self.system_prompt(&agent, &qualified_model, &messages, summary.as_deref());
+            if budget.should_compact(&system, &messages) {
+                let (older, recent) = budget.split_for_compaction(&messages);
+                if !older.is_empty() {
+                    let text = summarize(provider.clone(), &qualified_model, older).await?;
+                    let removed = u32::try_from(older.len()).unwrap_or(u32::MAX);
+                    self.runtime
+                        .store
+                        .append_event(
+                            self.session.id,
+                            EventPayload::SessionCompacted {
+                                summary: text.clone(),
+                                removed_messages: removed,
+                            },
+                        )
+                        .await?;
+                    summary = Some(text);
+                    messages = recent.to_vec();
+                    tracing::debug!(removed, "compacted conversation");
+                }
+            }
+
+            let request = ChatRequest {
+                model: model_info.id.clone(),
+                system: Some(self.system_prompt(
+                    &agent,
+                    &qualified_model,
+                    &messages,
+                    summary.as_deref(),
+                )),
+                messages: messages.iter().filter_map(to_provider_message).collect(),
+                tools: self.tool_definitions(&agent),
+                temperature: agent.temperature,
+                max_output_tokens: Some(
+                    model_info.max_output_tokens.min(u64::from(u32::MAX)) as u32
+                ),
+            };
+
+            let (assistant_message, event) = self
+                .runtime
+                .store
+                .append_message(
+                    self.session.id,
+                    NewAgentMessage::new(MessageRole::Assistant, Vec::new()),
+                )
+                .await?;
+            persisted.push(assistant_message.clone());
+            let _ = event;
+            let assistant_id = assistant_message.id;
+            let text_part = new_part_id();
+            let reasoning_part = new_part_id();
+
+            let mut text = String::new();
+            let mut reasoning = String::new();
+            let mut tool_calls = Vec::new();
+            let mut stream = provider.stream(request);
+            while let Some(item) = stream.next().await {
+                match item? {
+                    StreamEvent::TextDelta(delta) => {
+                        text.push_str(&delta);
+                        self.emit_delta(assistant_id, text_part, delta).await?;
+                    }
+                    StreamEvent::ReasoningDelta(delta) => {
+                        reasoning.push_str(&delta);
+                        self.emit_delta(assistant_id, reasoning_part, delta).await?;
+                    }
+                    StreamEvent::ToolCall(call) => tool_calls.push(call),
+                    StreamEvent::Usage(call_usage) => {
+                        usage = usage.saturating_add(call_usage);
+                        self.runtime
+                            .store
+                            .append_event(
+                                self.session.id,
+                                EventPayload::Usage {
+                                    model: qualified_model.clone(),
+                                    usage: call_usage,
+                                },
+                            )
+                            .await?;
+                    }
+                    StreamEvent::Finish(reason) => finish_reason = reason,
+                }
+            }
+
+            let mut parts = Vec::new();
+            if !reasoning.trim().is_empty() {
+                parts.push(Part::Reasoning {
+                    id: reasoning_part,
+                    text: reasoning,
+                });
+            }
+            if !text.is_empty() {
+                parts.push(Part::Text {
+                    id: text_part,
+                    text: text.clone(),
+                });
+            }
+            for call in &tool_calls {
+                parts.push(Part::ToolCall {
+                    id: new_part_id(),
+                    call_id: call.id.clone(),
+                    tool: call.name.clone(),
+                    input: call.input.clone(),
+                });
+            }
+            let updated = self
+                .runtime
+                .store
+                .update_message(assistant_id, parts)
+                .await?;
+            self.runtime
+                .store
+                .append_event(
+                    self.session.id,
+                    EventPayload::MessageUpdated {
+                        message: updated.clone(),
+                    },
+                )
+                .await?;
+            final_text.clone_from(&text);
+            messages.push(updated.clone());
+
+            if tool_calls.is_empty() {
+                break;
+            }
+
+            let mut results = Vec::with_capacity(tool_calls.len());
+            for call in tool_calls {
+                results.push(self.execute_tool(&agent, &call).await?);
+            }
+            let (tool_message, _) = self
+                .runtime
+                .store
+                .append_message(
+                    self.session.id,
+                    NewAgentMessage::new(MessageRole::Tool, results),
+                )
+                .await?;
+            persisted.push(tool_message.clone());
+            messages.push(tool_message);
+
+            if steps == self.runtime.settings.max_steps {
+                return Err(AgentError::StepLimit(steps));
+            }
+        }
+
+        Ok(TurnResult {
+            text: final_text,
+            usage,
+            steps,
+            finish_reason,
+            messages: persisted,
+        })
+    }
+
+    async fn resolve_provider(
+        &self,
+        model_id: &str,
+    ) -> Result<(Arc<dyn Provider>, smutje_protocol::ModelInfo)> {
+        match self.runtime.providers.resolve(model_id).await {
+            Ok(resolved) => Ok(resolved),
+            Err(error) => {
+                let Some((provider_id, model)) = model_id.split_once('/') else {
+                    return Err(AgentError::UnknownModel(model_id.to_string()));
+                };
+                let Some(provider) = self.runtime.providers.get(provider_id) else {
+                    return Err(AgentError::UnknownModel(model_id.to_string()));
+                };
+                tracing::debug!(%error, %model_id, "synthesising model metadata");
+                Ok((
+                    provider,
+                    smutje_protocol::ModelInfo {
+                        provider: provider_id.to_string(),
+                        id: model.to_string(),
+                        name: model.to_string(),
+                        context_window: smutje_providers::default_context_window(provider_id),
+                        max_output_tokens: 8_192,
+                        supports_tools: true,
+                        supports_reasoning: false,
+                        cost: None,
+                    },
+                ))
+            }
+        }
+    }
+
+    fn select_agent(&self, name: Option<&str>) -> Result<AgentDefinition> {
+        let name = name.unwrap_or_else(|| self.runtime.config.default_agent());
+        self.runtime
+            .config
+            .agents
+            .get(name)
+            .cloned()
+            .ok_or_else(|| AgentError::UnknownAgent(name.to_string()))
+    }
+
+    fn resolve_model_id(&self, agent: &AgentDefinition) -> Result<String> {
+        self.session
+            .model
+            .clone()
+            .or_else(|| agent.model.clone())
+            .or_else(|| self.runtime.config.config.model.clone())
+            .or_else(|| self.runtime.settings.default_model.clone())
+            .ok_or(AgentError::NoModel)
+    }
+
+    fn system_prompt(
+        &self,
+        agent: &AgentDefinition,
+        model: &str,
+        messages: &[Message],
+        summary: Option<&str>,
+    ) -> String {
+        let mut instructions: Vec<InstructionFile> = self.runtime.config.instructions.clone();
+        for message in messages {
+            if message.role == MessageRole::System {
+                instructions.push(InstructionFile {
+                    path: PathBuf::from("<session>"),
+                    content: message.text(),
+                });
+            }
+        }
+        let mut prompt = build_system_prompt(&PromptParts {
+            agent,
+            instructions: &instructions,
+            project_name: &self.project_name,
+            workspace: &self.workspace,
+            model,
+            subagent: self.depth > 0,
+        });
+        if let Some(summary) = summary {
+            prompt.push_str("\n\n# Summary of earlier conversation\n\n");
+            prompt.push_str(summary);
+        }
+        prompt
+    }
+
+    fn tool_definitions(&self, agent: &AgentDefinition) -> Vec<ProviderToolDefinition> {
+        self.runtime
+            .tools
+            .definitions()
+            .into_iter()
+            .filter(|definition| tool_allowed(agent, &definition.name))
+            .map(provider_tool_definition)
+            .collect()
+    }
+
+    async fn execute_tool(&self, agent: &AgentDefinition, call: &ToolCall) -> Result<Part> {
+        let Some(tool) = self.runtime.tools.get(&call.name) else {
+            return Ok(tool_result(
+                call,
+                format!("unknown tool `{}`", call.name),
+                true,
+                None,
+            ));
+        };
+        if !tool_allowed(agent, &call.name) {
+            return Ok(tool_result(
+                call,
+                format!(
+                    "tool `{}` is disabled for agent `{}`",
+                    call.name, agent.name
+                ),
+                true,
+                None,
+            ));
+        }
+
+        let patterns = permission_patterns(&call.name, &call.input);
+        let description = describe_call(&call.name, &call.input);
+        let decision = self
+            .runtime
+            .permissions
+            .authorize(self.session.id, &call.name, patterns, description)
+            .await?;
+        if !decision.is_allow() {
+            return Ok(tool_result(
+                call,
+                format!("permission denied by the user ({decision:?})"),
+                true,
+                None,
+            ));
+        }
+
+        let context = ToolContext {
+            root: self.workspace.clone(),
+            sandbox: self.runtime.sandbox.clone(),
+            session_id: self.session.id,
+            todos: self.runtime.todos.clone(),
+            subagent: self.subagent_runner(),
+        };
+
+        match tool.execute(&context, call.input.clone()).await {
+            Ok(ToolOutput {
+                output,
+                is_error,
+                metadata,
+            }) => Ok(tool_result(call, output, is_error, metadata)),
+            Err(error) => Ok(tool_result(
+                call,
+                format!("tool error: {error}"),
+                true,
+                None,
+            )),
+        }
+    }
+
+    fn subagent_runner(&self) -> Option<Arc<dyn SubagentRunner>> {
+        if !self.runtime.settings.allow_subagents
+            || self.depth + 1 > self.runtime.settings.max_subagent_depth
+        {
+            return None;
+        }
+        Some(Arc::new(SubagentRunnerImpl {
+            runtime: self.runtime.clone(),
+            session: self.session.clone(),
+            project_name: self.project_name.clone(),
+            workspace: self.workspace.clone(),
+            depth: self.depth + 1,
+        }))
+    }
+
+    async fn emit_delta(
+        &self,
+        message_id: MessageId,
+        part_id: PartId,
+        delta: String,
+    ) -> Result<()> {
+        self.runtime
+            .store
+            .append_event(
+                self.session.id,
+                EventPayload::PartDelta {
+                    message_id,
+                    part_id,
+                    delta,
+                },
+            )
+            .await?;
+        Ok(())
+    }
+
+    /// Runs a nested agent with its own ephemeral conversation and returns the
+    /// final text. Used by the `task` tool.
+    pub async fn run_subagent(&self, agent_name: &str, prompt: &str) -> Result<String> {
+        let agent = self
+            .runtime
+            .config
+            .agents
+            .get(agent_name)
+            .cloned()
+            .ok_or_else(|| AgentError::UnknownAgent(agent_name.to_string()))?;
+        let model_id = self.resolve_model_id(&agent)?;
+        let (provider, model_info) = self.resolve_provider(&model_id).await?;
+        let qualified_model = model_info.qualified_id();
+        let system = build_system_prompt(&PromptParts {
+            agent: &agent,
+            instructions: &self.runtime.config.instructions,
+            project_name: &self.project_name,
+            workspace: &self.workspace,
+            model: &qualified_model,
+            subagent: true,
+        });
+
+        let mut messages = vec![ChatMessage {
+            role: ChatRole::User,
+            parts: vec![ContentPart::Text(prompt.to_string())],
+        }];
+        let mut last_text = String::new();
+
+        for _ in 0..self.runtime.settings.max_steps {
+            let request = ChatRequest {
+                model: model_info.id.clone(),
+                system: Some(system.clone()),
+                messages: messages.clone(),
+                tools: self.tool_definitions(&agent),
+                temperature: agent.temperature,
+                max_output_tokens: Some(
+                    model_info.max_output_tokens.min(u64::from(u32::MAX)) as u32
+                ),
+            };
+            let (text, tool_calls) = collect_turn(provider.clone(), request).await?;
+            last_text.clone_from(&text);
+            if tool_calls.is_empty() {
+                return Ok(last_text);
+            }
+
+            messages.push(ChatMessage {
+                role: ChatRole::Assistant,
+                parts: std::iter::once(ContentPart::Text(text))
+                    .filter(|part| !matches!(part, ContentPart::Text(t) if t.is_empty()))
+                    .chain(tool_calls.iter().cloned().map(ContentPart::ToolCall))
+                    .collect(),
+            });
+
+            let mut results = Vec::new();
+            for call in tool_calls {
+                let part = self.execute_tool(&agent, &call).await?;
+                if let Part::ToolResult {
+                    call_id,
+                    output,
+                    is_error,
+                    ..
+                } = part
+                {
+                    let mut content = output;
+                    if is_error {
+                        content = format!("error: {content}");
+                    }
+                    results.push(ContentPart::ToolResult { call_id, content });
+                }
+            }
+            messages.push(ChatMessage {
+                role: ChatRole::Tool,
+                parts: results,
+            });
+        }
+        Ok(last_text)
+    }
+}
+
+struct SubagentRunnerImpl {
+    runtime: AgentRuntime,
+    session: Session,
+    project_name: String,
+    workspace: PathBuf,
+    depth: usize,
+}
+
+impl SubagentRunner for SubagentRunnerImpl {
+    fn run<'a>(
+        &'a self,
+        agent: &'a str,
+        prompt: &'a str,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<Output = std::result::Result<String, smutje_tools::ToolError>>
+                + Send
+                + 'a,
+        >,
+    > {
+        Box::pin(async move {
+            let session = Session {
+                agent: Some(agent.to_string()),
+                ..self.session.clone()
+            };
+            let loop_ = AgentLoop {
+                runtime: self.runtime.clone(),
+                session,
+                project_name: self.project_name.clone(),
+                workspace: self.workspace.clone(),
+                depth: self.depth,
+            };
+            loop_
+                .run_subagent(agent, prompt)
+                .await
+                .map_err(|error| smutje_tools::ToolError::Other(error.to_string()))
+        })
+    }
+}
+
+async fn collect_turn(
+    provider: Arc<dyn Provider>,
+    request: ChatRequest,
+) -> Result<(String, Vec<ToolCall>)> {
+    let mut text = String::new();
+    let mut calls = Vec::new();
+    let mut stream = provider.stream(request);
+    while let Some(item) = stream.next().await {
+        match item? {
+            StreamEvent::TextDelta(delta) => text.push_str(&delta),
+            StreamEvent::ToolCall(call) => calls.push(call),
+            StreamEvent::Finish(_) => {}
+            StreamEvent::ReasoningDelta(_) | StreamEvent::Usage(_) => {}
+        }
+    }
+    Ok((text, calls))
+}
+
+async fn summarize(
+    provider: Arc<dyn Provider>,
+    model: &str,
+    messages: &[Message],
+) -> Result<String> {
+    let request = ChatRequest {
+        model: model.to_string(),
+        system: Some(SUMMARY_PROMPT.to_string()),
+        messages: vec![ChatMessage {
+            role: ChatRole::User,
+            parts: vec![ContentPart::Text(transcript(messages))],
+        }],
+        tools: Vec::new(),
+        temperature: Some(0.0),
+        max_output_tokens: Some(1_024),
+    };
+    let (text, _) = collect_turn(provider, request).await?;
+    if text.trim().is_empty() {
+        return Err(AgentError::Invalid(
+            "compaction produced an empty summary".into(),
+        ));
+    }
+    Ok(text)
+}
+
+fn to_provider_message(message: &Message) -> Option<ChatMessage> {
+    let role = match message.role {
+        MessageRole::User => ChatRole::User,
+        MessageRole::Assistant => ChatRole::Assistant,
+        MessageRole::Tool => ChatRole::Tool,
+        MessageRole::System => return None,
+    };
+    let parts = message
+        .parts
+        .iter()
+        .filter_map(|part| match part {
+            Part::Text { text, .. } if !text.is_empty() => Some(ContentPart::Text(text.clone())),
+            Part::ToolCall {
+                call_id,
+                tool,
+                input,
+                ..
+            } => Some(ContentPart::ToolCall(ToolCall {
+                id: call_id.clone(),
+                name: tool.clone(),
+                input: input.clone(),
+            })),
+            Part::ToolResult {
+                call_id, output, ..
+            } => Some(ContentPart::ToolResult {
+                call_id: call_id.clone(),
+                content: output.clone(),
+            }),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    if parts.is_empty() {
+        return None;
+    }
+    Some(ChatMessage { role, parts })
+}
+
+fn tool_result(
+    call: &ToolCall,
+    output: String,
+    is_error: bool,
+    metadata: Option<serde_json::Value>,
+) -> Part {
+    Part::ToolResult {
+        id: new_part_id(),
+        call_id: call.id.clone(),
+        tool: call.name.clone(),
+        output,
+        is_error,
+        metadata,
+    }
+}
+
+fn new_part_id() -> PartId {
+    PartId::from_uuid(Uuid::new_v4())
+}
+
+fn tool_allowed(agent: &AgentDefinition, name: &str) -> bool {
+    agent
+        .tools
+        .as_ref()
+        .and_then(|tools| tools.get(name))
+        .copied()
+        .unwrap_or(true)
+}
+
+fn permission_patterns(tool: &str, input: &serde_json::Value) -> Vec<String> {
+    let field = |name: &str| {
+        input
+            .get(name)
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_string)
+    };
+    match tool {
+        "bash" => field("command").into_iter().collect(),
+        "read" | "write" | "edit" | "multiedit" | "patch" => field("path")
+            .or_else(|| field("filePath"))
+            .into_iter()
+            .collect(),
+        "webfetch" => field("url").into_iter().collect(),
+        "glob" | "grep" => field("pattern").into_iter().collect(),
+        "task" => field("subagent_type")
+            .or_else(|| field("description"))
+            .into_iter()
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+fn describe_call(tool: &str, input: &serde_json::Value) -> String {
+    let field = |name: &str| input.get(name).and_then(serde_json::Value::as_str);
+    match tool {
+        "bash" => format!("run `{}`", field("command").unwrap_or("a command")),
+        "read" => format!("read {}", field("path").unwrap_or("a file")),
+        "write" => format!("write {}", field("path").unwrap_or("a file")),
+        "edit" | "multiedit" | "patch" => {
+            format!("edit {}", field("path").unwrap_or("a file"))
+        }
+        "webfetch" => format!("fetch {}", field("url").unwrap_or("a URL")),
+        "task" => format!(
+            "start subagent {}",
+            field("subagent_type").unwrap_or("task")
+        ),
+        other => format!("use tool `{other}`"),
+    }
+}
+
+fn provider_tool_definition(definition: LocalToolDefinition) -> ProviderToolDefinition {
+    ProviderToolDefinition {
+        name: definition.name,
+        description: definition.description,
+        input_schema: definition.input_schema,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use smutje_config::AgentMode;
+
+    use super::*;
+
+    #[test]
+    fn permission_patterns_are_extracted() {
+        assert_eq!(
+            permission_patterns("bash", &serde_json::json!({"command": "git status"})),
+            vec!["git status"]
+        );
+        assert_eq!(
+            permission_patterns("edit", &serde_json::json!({"path": "src/lib.rs"})),
+            vec!["src/lib.rs"]
+        );
+        assert!(permission_patterns("todowrite", &serde_json::json!({})).is_empty());
+    }
+
+    #[test]
+    fn agent_tool_filter_respects_false_entries() {
+        let mut agent = AgentDefinition {
+            name: "plan".into(),
+            description: None,
+            mode: AgentMode::Primary,
+            model: None,
+            temperature: None,
+            prompt: String::new(),
+            tools: None,
+            permission: None,
+        };
+        assert!(tool_allowed(&agent, "write"));
+        agent.tools = Some([("write".to_string(), false)].into_iter().collect());
+        assert!(!tool_allowed(&agent, "write"));
+        assert!(tool_allowed(&agent, "read"));
+    }
+}

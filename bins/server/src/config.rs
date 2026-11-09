@@ -6,7 +6,7 @@
 //! deliberately small for Phase 1; richer server settings are added alongside
 //! the features that need them.
 
-use std::{net::SocketAddr, path::PathBuf};
+use std::{net::SocketAddr, path::PathBuf, time::Duration};
 
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;
@@ -35,6 +35,22 @@ pub struct Settings {
     pub dev_user: String,
     /// Broadcast channel capacity for live session events.
     pub event_buffer: usize,
+    /// Directory holding project working copies and caches.
+    pub data_dir: PathBuf,
+    /// Model used when a session names none, in `provider/model` form.
+    pub default_model: Option<String>,
+    /// Optional JSON script that registers a scripted mock provider.
+    pub mock_script: Option<PathBuf>,
+    /// Container image for the project sandbox. When unset, the Phase 2
+    /// executor runs commands in a local working copy (development only).
+    pub sandbox_image: Option<String>,
+    /// How long a permission prompt waits for an answer before auto-denying.
+    pub permission_timeout: Duration,
+    /// Whether permission prompts are auto-approved (development and tests).
+    pub auto_approve: bool,
+    /// Base64-encoded 32-byte key for secrets at rest. Derives from the dev
+    /// token when unset, which is development-only.
+    pub encryption_key: Option<String>,
 }
 
 impl Settings {
@@ -76,12 +92,34 @@ impl Settings {
             bail!("SMUTJE_EVENT_BUFFER must be at least 1");
         }
 
+        let data_dir = env_or("SMUTJE_DATA_DIR", file.data_dir)
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("./data"));
+        let default_model = env_or("SMUTJE_MODEL", file.default_model).filter(|m| !m.is_empty());
+        let mock_script = env_or("SMUTJE_MOCK_SCRIPT", file.mock_script)
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from);
+        let sandbox_image =
+            env_or("SMUTJE_SANDBOX_IMAGE", file.sandbox_image).filter(|value| !value.is_empty());
+        let permission_timeout_secs: u64 =
+            env_or("SMUTJE_PERMISSION_TIMEOUT", file.permission_timeout_secs).unwrap_or(600);
+        let auto_approve = env_flag("SMUTJE_AUTO_APPROVE", file.auto_approve).unwrap_or(false);
+        let encryption_key =
+            env_or("SMUTJE_ENCRYPTION_KEY", file.encryption_key).filter(|value| !value.is_empty());
+
         Ok(Self {
             listen,
             database_url,
             dev_token,
             dev_user,
             event_buffer,
+            data_dir,
+            default_model,
+            mock_script,
+            sandbox_image,
+            permission_timeout: Duration::from_secs(permission_timeout_secs),
+            auto_approve,
+            encryption_key,
         })
     }
 
@@ -89,6 +127,39 @@ impl Settings {
     #[must_use]
     pub fn uses_default_dev_token(&self) -> bool {
         self.dev_token == DEFAULT_DEV_TOKEN
+    }
+
+    /// Builds settings for tests and embedding. No agent provider is configured.
+    #[must_use]
+    pub fn for_tests(database_url: impl Into<String>, dev_token: impl Into<String>) -> Self {
+        Self {
+            listen: "127.0.0.1:0".parse().expect("valid address"),
+            database_url: database_url.into(),
+            dev_token: dev_token.into(),
+            dev_user: "dev".to_string(),
+            event_buffer: 64,
+            data_dir: std::env::temp_dir().join("smutje-test-data"),
+            default_model: None,
+            mock_script: None,
+            sandbox_image: None,
+            permission_timeout: Duration::from_secs(5),
+            auto_approve: true,
+            encryption_key: None,
+        }
+    }
+}
+
+fn env_flag(key: &str, fallback: Option<bool>) -> Option<bool> {
+    match std::env::var(key) {
+        Ok(value) => match value.trim().to_ascii_lowercase().as_str() {
+            "1" | "true" | "yes" | "on" => Some(true),
+            "0" | "false" | "no" | "off" => Some(false),
+            _ => {
+                tracing::warn!(%key, %value, "ignoring invalid boolean environment value");
+                fallback
+            }
+        },
+        Err(_) => fallback,
     }
 }
 
@@ -117,6 +188,13 @@ struct FileSettings {
     dev_token: Option<String>,
     dev_user: Option<String>,
     event_buffer: Option<usize>,
+    data_dir: Option<String>,
+    default_model: Option<String>,
+    mock_script: Option<String>,
+    sandbox_image: Option<String>,
+    permission_timeout_secs: Option<u64>,
+    auto_approve: Option<bool>,
+    encryption_key: Option<String>,
 }
 
 #[cfg(test)]

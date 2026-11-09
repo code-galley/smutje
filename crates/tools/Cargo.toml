@@ -13,3 +13,20 @@ description = "Built-in agent tools (read, write, edit, grep, bash, and friends)
 
 [lints]
 workspace = true
+
+[dependencies]
+async-trait = { workspace = true }
+diffy = { workspace = true }
+globset = { workspace = true }
+ignore = { workspace = true }
+regex = { workspace = true }
+reqwest = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+smutje-protocol = { workspace = true }
+smutje-sandbox = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

@@ -9,7 +9,26 @@ license.workspace = true
 repository.workspace = true
 authors.workspace = true
 publish.workspace = true
-description = "Agent loop, tool registry, permission engine, and context management."
+description = "Agent loop, permission engine, context management, and subagents."
 
 [lints]
 workspace = true
+
+[dependencies]
+async-trait = { workspace = true }
+chrono = { workspace = true, features = ["clock"] }
+futures-util = { workspace = true }
+globset = { workspace = true }
+serde_json = { workspace = true }
+smutje-config = { workspace = true }
+smutje-protocol = { workspace = true }
+smutje-providers = { workspace = true }
+smutje-sandbox = { workspace = true }
+smutje-tools = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+uuid = { workspace = true, features = ["v4"] }
+
+[dev-dependencies]
+tempfile = { workspace = true }

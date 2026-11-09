@@ -73,6 +73,20 @@ pub enum EventPayload {
         /// New status.
         status: ExecutorStatus,
     },
+    /// One model call finished and reported usage/cost.
+    Usage {
+        /// Qualified model identifier.
+        model: String,
+        /// Usage of the call.
+        usage: crate::provider::TokenUsage,
+    },
+    /// Older conversation history was summarised to stay inside the context window.
+    SessionCompacted {
+        /// Summary inserted in place of the older messages.
+        summary: String,
+        /// Number of messages folded into the summary.
+        removed_messages: u32,
+    },
 }
 
 /// A question routed to all connected controllers.

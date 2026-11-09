@@ -1,0 +1,233 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Local (host) sandbox implementation.
+
+use std::path::{Component, Path, PathBuf};
+
+use tokio::process::Command;
+
+use crate::{ExecOutput, ExecRequest, Sandbox, SandboxError, process::run_command};
+
+/// Runs commands directly on the host inside a single directory.
+#[derive(Debug, Clone)]
+pub struct LocalSandbox {
+    id: String,
+    root: PathBuf,
+}
+
+impl LocalSandbox {
+    /// Creates a local sandbox without checking that `root` exists.
+    #[must_use]
+    pub fn new(root: impl Into<PathBuf>) -> Self {
+        let root = root.into();
+        let id = format!("local:{}", root.display());
+        Self { id, root }
+    }
+
+    /// Creates a local sandbox, requiring `root` to exist and be a directory.
+    pub fn new_checked(root: impl Into<PathBuf>) -> Result<Self, SandboxError> {
+        let root = root.into();
+        if !root.is_dir() {
+            return Err(SandboxError::InvalidRoot(root));
+        }
+        Ok(Self::new(root))
+    }
+
+    fn resolve_cwd(&self, cwd: Option<&Path>) -> Result<PathBuf, SandboxError> {
+        let Some(cwd) = cwd else {
+            return Ok(self.root.clone());
+        };
+
+        let mut resolved = self.root.clone();
+        for component in cwd.components() {
+            match component {
+                Component::Normal(part) => resolved.push(part),
+                Component::CurDir => {}
+                Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
+                    return Err(SandboxError::PathEscape(cwd.to_path_buf()));
+                }
+            }
+        }
+        Ok(resolved)
+    }
+}
+
+#[async_trait::async_trait]
+impl Sandbox for LocalSandbox {
+    fn id(&self) -> &str {
+        &self.id
+    }
+
+    fn root(&self) -> &Path {
+        &self.root
+    }
+
+    async fn exec(&self, request: ExecRequest) -> Result<ExecOutput, SandboxError> {
+        let cwd = self.resolve_cwd(request.cwd.as_deref())?;
+        let mut command = shell_command(&request.command);
+        command.current_dir(&cwd).env_clear();
+
+        inherit(&mut command, "PATH");
+        inherit(&mut command, "HOME");
+        #[cfg(windows)]
+        for key in ["SYSTEMROOT", "PATHEXT", "TEMP", "TMP", "USERPROFILE"] {
+            inherit(&mut command, key);
+        }
+
+        for (key, value) in &request.env {
+            command.env(key, value);
+        }
+
+        run_command(command, request.timeout, request.max_output_bytes).await
+    }
+}
+
+fn inherit(command: &mut Command, key: &str) {
+    if let Ok(value) = std::env::var(key) {
+        command.env(key, value);
+    }
+}
+
+#[cfg(unix)]
+fn shell_command(command: &str) -> Command {
+    let mut process = Command::new("sh");
+    process.arg("-lc").arg(command);
+    process
+}
+
+#[cfg(windows)]
+fn shell_command(command: &str) -> Command {
+    let mut process = Command::new("cmd");
+    process.arg("/C").arg(command);
+    process
+}
+
+#[cfg(not(any(unix, windows)))]
+fn shell_command(_command: &str) -> Command {
+    // The workspace only targets Unix and Windows hosts. Keeping a fallback
+    // makes the crate compile on exotic targets; exec will fail loudly.
+    Command::new("sh")
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, Instant};
+
+    use crate::ExecRequest;
+
+    use super::*;
+
+    fn sandbox() -> (tempfile::TempDir, LocalSandbox) {
+        let dir = tempfile::tempdir().unwrap();
+        let sandbox = LocalSandbox::new_checked(dir.path()).unwrap();
+        (dir, sandbox)
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn runs_printf_and_reports_exit_code() {
+        let (_dir, sandbox) = sandbox();
+        let output = sandbox
+            .exec(ExecRequest::new("printf hello"))
+            .await
+            .unwrap();
+        assert_eq!(output.stdout, "hello");
+        assert_eq!(output.exit_code, Some(0));
+        assert!(!output.timed_out);
+        assert!(!output.truncated);
+
+        let output = sandbox.exec(ExecRequest::new("exit 3")).await.unwrap();
+        assert_eq!(output.exit_code, Some(3));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn runs_in_cwd_and_passes_env() {
+        let (dir, sandbox) = sandbox();
+        std::fs::create_dir_all(dir.path().join("sub")).unwrap();
+
+        let expected = std::fs::canonicalize(dir.path().join("sub")).unwrap();
+        let mut request = ExecRequest::new("pwd");
+        request.cwd = Some(PathBuf::from("sub"));
+        let output = sandbox.exec(request).await.unwrap();
+        let actual = std::fs::canonicalize(output.stdout.trim()).unwrap();
+        assert_eq!(actual, expected);
+
+        let mut request = ExecRequest::new("printf \"$SMUTJE_TEST\"");
+        request.env.insert("SMUTJE_TEST".into(), "value".into());
+        let output = sandbox.exec(request).await.unwrap();
+        assert_eq!(output.stdout, "value");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn captures_stderr() {
+        let (_dir, sandbox) = sandbox();
+        let output = sandbox
+            .exec(ExecRequest::new("printf oops >&2"))
+            .await
+            .unwrap();
+        assert_eq!(output.stderr, "oops");
+        assert_eq!(output.exit_code, Some(0));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn times_out_and_kills_child() {
+        let (_dir, sandbox) = sandbox();
+        let mut request = ExecRequest::new("sleep 5");
+        request.timeout = Duration::from_millis(100);
+        let started = Instant::now();
+        let output = sandbox.exec(request).await.unwrap();
+        assert!(output.timed_out);
+        assert_eq!(output.exit_code, None);
+        assert!(
+            started.elapsed() < Duration::from_secs(3),
+            "timeout was not enforced"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn truncates_output() {
+        let (_dir, sandbox) = sandbox();
+        let mut request = ExecRequest::new("printf abcdefghij");
+        request.max_output_bytes = 4;
+        let output = sandbox.exec(request).await.unwrap();
+        assert_eq!(output.stdout, "abcd");
+        assert!(output.truncated);
+    }
+
+    #[test]
+    fn checked_root_must_be_a_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("missing");
+        assert!(matches!(
+            LocalSandbox::new_checked(&missing),
+            Err(SandboxError::InvalidRoot(_))
+        ));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn rejects_cwd_escape() {
+        let (_dir, sandbox) = sandbox();
+        let mut request = ExecRequest::new("pwd");
+        request.cwd = Some(PathBuf::from("../"));
+        assert!(matches!(
+            sandbox.exec(request).await,
+            Err(SandboxError::PathEscape(_))
+        ));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn reports_spawn_failure() {
+        let (_dir, sandbox) = sandbox();
+        let mut request = ExecRequest::new("pwd");
+        request.cwd = Some(PathBuf::from("does-not-exist"));
+        assert!(matches!(
+            sandbox.exec(request).await,
+            Err(SandboxError::Spawn(_) | SandboxError::Io(_))
+        ));
+    }
+}

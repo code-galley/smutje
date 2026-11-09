@@ -4,8 +4,9 @@
 use anyhow::{Context, Result, bail};
 use reqwest::{Client, RequestBuilder, StatusCode};
 use smutje_protocol::{
-    CreateProjectRequest, CreateSessionRequest, ErrorResponse, MessageRole, PostMessageRequest,
-    PostMessageResponse, Project, ProjectId, Session, SessionId,
+    CreateProjectRequest, CreateSessionRequest, ErrorResponse, MessageRole, PermissionDecision,
+    PermissionResponseRequest, PostMessageRequest, PostMessageResponse, Project, ProjectId,
+    ReadFileResponse, Session, SessionId, WriteFileRequest, WriteFileResponse,
 };
 
 /// Minimal REST client for the endpoints the dev CLI needs.
@@ -84,6 +85,58 @@ impl ApiClient {
             .with_context(|| format!("decoding posted-message response: {text}"))
     }
 
+    /// `PUT /api/v1/projects/{id}/files?path=...`
+    pub async fn write_file(
+        &self,
+        project_id: ProjectId,
+        path: &str,
+        content: &str,
+    ) -> Result<WriteFileResponse> {
+        let url = format!(
+            "{}/api/v1/projects/{project_id}/files?path={}",
+            self.base,
+            urlencode(path)
+        );
+        let text = self
+            .send(self.http.put(url).json(&WriteFileRequest {
+                content: content.to_string(),
+            }))
+            .await?;
+        serde_json::from_str(&text).with_context(|| format!("decoding write-file response: {text}"))
+    }
+
+    /// `GET /api/v1/projects/{id}/files?path=...`
+    pub async fn read_file(&self, project_id: ProjectId, path: &str) -> Result<ReadFileResponse> {
+        let url = format!(
+            "{}/api/v1/projects/{project_id}/files?path={}",
+            self.base,
+            urlencode(path)
+        );
+        let text = self.send(self.http.get(url)).await?;
+        serde_json::from_str(&text).with_context(|| format!("decoding read-file response: {text}"))
+    }
+
+    /// `POST /api/v1/sessions/{id}/permissions/{request_id}`
+    pub async fn answer_permission(
+        &self,
+        session_id: SessionId,
+        request_id: &str,
+        decision: PermissionDecision,
+    ) -> Result<()> {
+        let url = format!(
+            "{}/api/v1/sessions/{session_id}/permissions/{}",
+            self.base,
+            urlencode(request_id)
+        );
+        self.send(
+            self.http
+                .post(url)
+                .json(&PermissionResponseRequest { decision }),
+        )
+        .await?;
+        Ok(())
+    }
+
     fn endpoint(&self, path: &str) -> String {
         format!("{}{path}", self.base)
     }
@@ -101,6 +154,19 @@ impl ApiClient {
         }
         Ok(body)
     }
+}
+
+fn urlencode(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' | b'/' => {
+                out.push(byte as char);
+            }
+            _ => out.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    out
 }
 
 fn describe_error(status: StatusCode, body: &str) -> String {

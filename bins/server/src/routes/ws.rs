@@ -100,7 +100,7 @@ async fn handle_socket(state: AppState, socket: WebSocket, session_id: SessionId
                 match frame {
                     None | Some(Ok(Message::Close(_))) => break,
                     Some(Ok(Message::Text(text))) => {
-                        if !handle_client_frame(&text) {
+                        if !handle_client_frame(&state, session_id, &text).await {
                             break;
                         }
                     }
@@ -277,7 +277,7 @@ async fn forward(
 }
 
 /// Handles a client frame after the handshake. Returns `false` to close.
-fn handle_client_frame(text: &str) -> bool {
+async fn handle_client_frame(state: &AppState, session_id: SessionId, text: &str) -> bool {
     match serde_json::from_str::<ClientMessage>(text) {
         Ok(ClientMessage::Hello { .. }) => {
             tracing::debug!("ignoring duplicate hello frame");
@@ -287,30 +287,20 @@ fn handle_client_frame(text: &str) -> bool {
             request_id,
             decision,
         }) => {
-            // The permission engine arrives in Phase 2; log the answer so the
-            // wire format is already exercised end to end.
-            tracing::debug!(%request_id, ?decision, "permission response received");
+            if state
+                .broker
+                .resolve(session_id, &request_id, decision)
+                .await
+            {
+                tracing::debug!(%request_id, ?decision, "permission answered over websocket");
+            } else {
+                tracing::debug!(%request_id, "no pending permission prompt for answer");
+            }
             true
         }
         Err(error) => {
             tracing::debug!(%error, "ignoring malformed client frame");
             true
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn client_frames_are_tolerated_after_handshake() {
-        assert!(handle_client_frame(
-            r#"{"type":"permission_response","request_id":"r","decision":"allow_once"}"#
-        ));
-        assert!(handle_client_frame("not json"));
-        assert!(handle_client_frame(
-            r#"{"type":"hello","protocol_version":1,"client":{"name":"x","version":"1","platform":"unknown"}}"#
-        ));
     }
 }

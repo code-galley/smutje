@@ -1,0 +1,34 @@
+{
+  "models": [
+    {
+      "id": "mock-model",
+      "name": "Mock model",
+      "context_window": 32000,
+      "max_output_tokens": 4096,
+      "supports_tools": true
+    }
+  ],
+  "turns": [
+    [
+      { "type": "text", "text": "Let me read the file first.\n" },
+      {
+        "type": "tool_call",
+        "id": "call-read",
+        "name": "read",
+        "input": { "path": "hello.txt" }
+      }
+    ],
+    [
+      { "type": "text", "text": "I will update it now.\n" },
+      {
+        "type": "tool_call",
+        "id": "call-write",
+        "name": "write",
+        "input": { "path": "hello.txt", "content": "hello from the agent\n" }
+      }
+    ],
+    [
+      { "type": "text", "text": "done" }
+    ]
+  ]
+}

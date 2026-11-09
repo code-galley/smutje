@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Router assembly.
 
-use axum::{Router, middleware, routing::get};
+use axum::{
+    Router, middleware,
+    routing::{get, post, put},
+};
 use tower_http::trace::TraceLayer;
 
 use crate::{auth, routes, state::AppState};
@@ -34,6 +37,20 @@ pub fn build_app(state: AppState) -> Router {
             "/api/v1/sessions/{session_id}/events/ws",
             get(routes::ws::session_events),
         )
+        .route(
+            "/api/v1/sessions/{session_id}/permissions/{request_id}",
+            post(routes::permissions::respond),
+        )
+        .route(
+            "/api/v1/projects/{project_id}/files",
+            get(routes::files::read).put(routes::files::write),
+        )
+        .route("/api/v1/providers", get(routes::providers::list))
+        .route(
+            "/api/v1/providers/{provider_id}/credentials",
+            put(routes::providers::put_credentials).delete(routes::providers::delete_credentials),
+        )
+        .route("/api/v1/models", get(routes::providers::models))
         .route_layer(middleware::from_fn_with_state(
             state.clone(),
             auth::require_token,
