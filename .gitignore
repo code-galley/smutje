@@ -8,3 +8,4 @@
 .idea/
 .vscode/
 node_modules/
+/data

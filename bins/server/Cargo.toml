@@ -24,6 +24,8 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 smutje-agent = { workspace = true }
 smutje-config = { workspace = true }
+smutje-lsp = { workspace = true }
+smutje-mcp = { workspace = true }
 smutje-protocol = { workspace = true }
 smutje-providers = { workspace = true }
 smutje-sandbox = { workspace = true }

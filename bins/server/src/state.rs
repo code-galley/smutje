@@ -37,8 +37,8 @@ pub struct AppState {
     pub settings: Arc<Settings>,
     /// The user that Phase 1 development auth maps to.
     pub dev_user: Arc<User>,
-    /// Built-in tool registry.
-    pub tools: Arc<smutje_tools::ToolRegistry>,
+    /// Per-project MCP and LSP tooling.
+    pub tooling: Arc<crate::tooling::ToolingCache>,
     /// Permission prompts routed to controllers.
     pub broker: Arc<ServerPermissionBroker>,
     /// Persistence adapter for the agent loop.
@@ -94,7 +94,7 @@ impl AppState {
         let workspace_root = settings.data_dir.join("projects");
         std::fs::create_dir_all(&workspace_root)?;
         let todos = Arc::new(MemoryTodoStore::default());
-        let tools = Arc::new(smutje_tools::ToolRegistry::builtin());
+        let tooling = Arc::new(crate::tooling::ToolingCache::default());
         let agent_store = Arc::new(ServerAgentStore::new(store.clone(), hub.clone()));
         let broker = Arc::new(ServerPermissionBroker::new(
             store.clone(),
@@ -107,7 +107,7 @@ impl AppState {
             hub,
             settings: Arc::new(settings),
             dev_user: Arc::new(dev_user),
-            tools,
+            tooling,
             broker,
             agent_store,
             todos,

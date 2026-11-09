@@ -6,7 +6,9 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use chrono::Utc;
-use smutje_protocol::{EventId, EventPayload, MessageRole, PermissionDecision, ServerMessage};
+use smutje_protocol::{
+    EventId, EventPayload, MessageRole, Part, PermissionDecision, ServerMessage,
+};
 use tokio::time::timeout;
 
 use crate::{api::ApiClient, url::session_ws_url, ws};
@@ -28,6 +30,12 @@ pub struct AgentE2eOptions {
     pub deny_permissions: bool,
     /// Print every event as compact JSON.
     pub verbose: bool,
+    /// Optional `opencode.json` contents to seed into the project.
+    pub seed_config: Option<String>,
+    /// Seed a minimal `Cargo.toml` for language-server tests.
+    pub seed_cargo: bool,
+    /// Substring expected in some tool result during the turn.
+    pub expect_tool_output: Option<String>,
 }
 
 impl Default for AgentE2eOptions {
@@ -40,6 +48,9 @@ impl Default for AgentE2eOptions {
             expected_text: None,
             deny_permissions: false,
             verbose: false,
+            seed_config: None,
+            seed_cargo: false,
+            expect_tool_output: None,
         }
     }
 }
@@ -61,6 +72,20 @@ pub async fn run(
     api.write_file(project.id, &options.path, &options.content)
         .await
         .context("seeding the project file")?;
+    if let Some(config) = &options.seed_config {
+        api.write_file(project.id, "opencode.json", config)
+            .await
+            .context("seeding opencode.json")?;
+    }
+    if options.seed_cargo {
+        api.write_file(
+            project.id,
+            "Cargo.toml",
+            "[package]\nname = \"lsp-e2e\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+        )
+        .await
+        .context("seeding Cargo.toml")?;
+    }
     let session = api
         .create_session(project.id, Some(&format!("agent-e2e {millis}")))
         .await
@@ -84,6 +109,7 @@ pub async fn run(
     let mut prompts = 0_u32;
     let mut last_text: Option<String> = None;
     let mut idle = false;
+    let mut tool_output = String::new();
 
     let wait = async {
         loop {
@@ -108,15 +134,22 @@ pub async fn run(
                         }
                         EventPayload::MessageCreated { message }
                         | EventPayload::MessageUpdated { message } => {
-                            if message.role != MessageRole::Assistant {
-                                continue;
+                            if message.role == MessageRole::Tool {
+                                for part in &message.parts {
+                                    if let Part::ToolResult { output, .. } = part {
+                                        tool_output.push_str(output);
+                                        tool_output.push('\n');
+                                    }
+                                }
                             }
-                            let text = message.text();
-                            if text.starts_with("Agent error:") {
-                                bail!("agent reported an error: {text}");
-                            }
-                            if !text.trim().is_empty() {
-                                last_text = Some(text);
+                            if message.role == MessageRole::Assistant {
+                                let text = message.text();
+                                if text.starts_with("Agent error:") {
+                                    bail!("agent reported an error: {text}");
+                                }
+                                if !text.trim().is_empty() {
+                                    last_text = Some(text);
+                                }
                             }
                         }
                         EventPayload::SessionUpdated { session }
@@ -160,6 +193,13 @@ pub async fn run(
         prompts > 0 || options.deny_permissions,
         "expected at least one permission prompt"
     );
+
+    if let Some(expected) = &options.expect_tool_output {
+        ensure!(
+            tool_output.contains(expected),
+            "no tool result contained {expected:?}; saw:\n{tool_output}"
+        );
+    }
 
     let file = api
         .read_file(project.id, &options.path)

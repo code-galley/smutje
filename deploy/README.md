@@ -101,6 +101,16 @@ container only when `SMUTJE_SANDBOX_IMAGE` is set, so set it for any deployment
 that exposes the agent to other users. Permission prompts reach controllers as
 events; `SMUTJE_PERMISSION_TIMEOUT` controls auto-deny.
 
+## MCP and language servers
+
+MCP servers and LSP servers run inside the executor, which in the compose
+deployment is the server container. Local MCP commands (for example `npx`) and
+language-server binaries (`rust-analyzer`, `gopls`, ...) must therefore exist in
+that image. The slim runtime image only ships `ca-certificates` and `curl`; add
+the tools you need to `deploy/Containerfile`, or use remote MCP servers and no
+LSP. Configuration lives in each project's `opencode.json` under `mcp` and
+`lsp`, exactly as in OpenCode.
+
 ## End-to-end test
 
 ```sh

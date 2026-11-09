@@ -13,3 +13,16 @@ description = "Language Server Protocol client manager and diagnostics feed."
 
 [lints]
 workspace = true
+
+[dependencies]
+async-trait = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+smutje-config = { workspace = true }
+smutje-tools = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

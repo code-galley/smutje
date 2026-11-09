@@ -133,3 +133,30 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Run the scripted agent acceptance test
         run: bash scripts/agent-e2e.sh
+
+  mcp-e2e:
+    name: mcp e2e
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.95.0"
+      - uses: Swatinem/rust-cache@v2
+      - name: Run the MCP acceptance test
+        run: bash scripts/mcp-e2e.sh
+
+  lsp-e2e:
+    name: lsp e2e
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.95.0"
+          components: rust-analyzer
+      - uses: Swatinem/rust-cache@v2
+      - name: Run the LSP acceptance test (skips without rust-analyzer)
+        run: bash scripts/lsp-e2e.sh

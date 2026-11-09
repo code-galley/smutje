@@ -14,8 +14,8 @@ use smutje_providers::{
 };
 use smutje_sandbox::Sandbox;
 use smutje_tools::{
-    SubagentRunner, TodoStore, ToolContext, ToolDefinition as LocalToolDefinition, ToolOutput,
-    ToolRegistry,
+    DiagnosticsProvider, SubagentRunner, TodoStore, ToolContext,
+    ToolDefinition as LocalToolDefinition, ToolOutput, ToolRegistry,
 };
 use uuid::Uuid;
 
@@ -73,6 +73,8 @@ pub struct AgentRuntime {
     pub todos: Arc<dyn TodoStore>,
     /// Loop settings.
     pub settings: LoopSettings,
+    /// Language-server diagnostics collected after file edits.
+    pub diagnostics: Option<Arc<dyn DiagnosticsProvider>>,
 }
 
 impl std::fmt::Debug for AgentRuntime {
@@ -470,7 +472,13 @@ impl AgentLoop {
                 output,
                 is_error,
                 metadata,
-            }) => Ok(tool_result(call, output, is_error, metadata)),
+            }) => {
+                if !is_error {
+                    self.append_diagnostics(call, output, metadata).await
+                } else {
+                    Ok(tool_result(call, output, true, metadata))
+                }
+            }
             Err(error) => Ok(tool_result(
                 call,
                 format!("tool error: {error}"),
@@ -478,6 +486,50 @@ impl AgentLoop {
                 None,
             )),
         }
+    }
+
+    /// Collects language-server diagnostics for successful file edits and
+    /// appends them to the tool result the model sees.
+    async fn append_diagnostics(
+        &self,
+        call: &ToolCall,
+        mut output: String,
+        metadata: Option<serde_json::Value>,
+    ) -> Result<Part> {
+        if !matches!(call.name.as_str(), "write" | "edit" | "multiedit" | "patch") {
+            return Ok(tool_result(call, output, false, metadata));
+        }
+        let Some(provider) = &self.runtime.diagnostics else {
+            return Ok(tool_result(call, output, false, metadata));
+        };
+        let Some(relative) = call
+            .input
+            .get("path")
+            .or_else(|| call.input.get("filePath"))
+            .and_then(serde_json::Value::as_str)
+        else {
+            return Ok(tool_result(call, output, false, metadata));
+        };
+        let path = safe_relative_path(&self.workspace, relative);
+        let Some(path) = path else {
+            return Ok(tool_result(call, output, false, metadata));
+        };
+        let content = match tokio::fs::read_to_string(&path).await {
+            Ok(content) => content,
+            Err(_) => return Ok(tool_result(call, output, false, metadata)),
+        };
+
+        let diagnostics = provider.diagnostics_for(&path, &content).await;
+        if diagnostics.is_empty() {
+            return Ok(tool_result(call, output, false, metadata));
+        }
+        output.push_str("\n\nLanguage server diagnostics:\n");
+        for diagnostic in &diagnostics {
+            output.push_str(&diagnostic.to_string());
+            output.push('\n');
+        }
+        let metadata = merge_diagnostics(metadata, &diagnostics);
+        Ok(tool_result(call, output, false, metadata))
     }
 
     fn subagent_runner(&self) -> Option<Arc<dyn SubagentRunner>> {
@@ -728,6 +780,36 @@ fn tool_result(
         is_error,
         metadata,
     }
+}
+
+fn safe_relative_path(root: &std::path::Path, relative: &str) -> Option<std::path::PathBuf> {
+    use std::path::Component;
+    let relative = std::path::Path::new(relative);
+    if relative.is_absolute() {
+        return None;
+    }
+    if relative
+        .components()
+        .any(|component| !matches!(component, Component::Normal(_) | Component::CurDir))
+    {
+        return None;
+    }
+    Some(root.join(relative))
+}
+
+fn merge_diagnostics(
+    metadata: Option<serde_json::Value>,
+    diagnostics: &[smutje_tools::FileDiagnostic],
+) -> Option<serde_json::Value> {
+    let mut object = match metadata {
+        Some(serde_json::Value::Object(map)) => map,
+        _ => serde_json::Map::new(),
+    };
+    object.insert(
+        "diagnostics".to_string(),
+        serde_json::to_value(diagnostics).unwrap_or_default(),
+    );
+    Some(serde_json::Value::Object(object))
 }
 
 fn new_part_id() -> PartId {

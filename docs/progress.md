@@ -54,15 +54,6 @@ Verified on 2026-11-09:
   reported `e2e success: ... first_event 1 second_event 2`, and the script tore
   the stack down with `down -v`. This satisfies the Phase 1 acceptance check.
 
-## Open follow-ups
-
-- SQLite support for `crates/storage` (schema translation, second migration set,
-  sqlx pool abstraction) — deferred from Phase 1, tracked for Phase 5.
-- Web client assets and the AGPL source link are added with the egui client in
-  Phase 6; the deployment README already documents the requirement.
-- Real authentication, device registry, and permissions replace the Phase 1
-  development token and fixed user in Phases 2–5.
-
 ## Phase 2 — Agent Loop, Tools, Permissions, Providers
 
 - [x] Streaming agent loop: context assembly, model call, token/reasoning
@@ -133,3 +124,66 @@ Verified on 2026-11-09:
   `agent`/`model` fields yet.
 - Permission memory is process-local and session-scoped; project-wide
   persistence arrives with the auth/project model.
+## Phase 3 — MCP and LSP
+
+- [x] MCP client with stdio (spawn + newline JSON-RPC) and streamable HTTP
+      (JSON or SSE responses, `Mcp-Session-Id`) transports.
+- [x] `mcp` config parsing from OpenCode config (`local` command arrays and
+      `remote` URLs/headers), disabled servers skipped, failures isolated.
+- [x] MCP `initialize`/`initialized`, paginated `tools/list`, `tools/call`,
+      result/error mapping, server-request replies, timeouts.
+- [x] Tool namespacing `mcp__<server>__<tool>`, JSON-schema adapters merged into
+      the tool registry, subject to the permission engine (default ask).
+- [x] LSP manager: lazy start of configured/default servers, PATH probing,
+      initialize/didOpen/didChange, publishDiagnostics collection, hover,
+      definition, references, shutdown.
+- [x] Default servers: rust-analyzer, typescript-language-server, pyright,
+      gopls, clangd; overrides/additions/disable via OpenCode `lsp` config.
+- [x] Diagnostics appended to every successful write/edit/multiedit/patch tool
+      result; `lsp_hover`, `lsp_definition`, `lsp_references` agent tools.
+- [x] Per-project tooling cache so MCP and LSP processes are reused across
+      turns; MCP/LSP only run in native executors.
+
+**Acceptance (Phase 3):** the agent edits a Rust file, receives rust-analyzer
+diagnostics, fixes the error; an MCP tool from config is callable with
+permission prompts.
+
+Verified on 2026-11-09:
+
+- `cargo test --workspace` — 209 tests, 0 failed (protocol 16, providers 45,
+  config 13, sandbox 13, tools 18, agent 16, storage 13, server 17, devcli 7,
+  mcp 33, lsp 18).
+- `scripts/mcp-e2e.sh` — pass: namespaced `mcp__mock__echo` called through a
+  permission prompt, `echo: hello mcp` observed in the tool result.
+- `scripts/lsp-e2e.sh` — pass: a write to `src/lib.rs` produced a tool result
+  containing `Language server diagnostics` from real rust-analyzer.
+- `cargo test -p smutje-lsp --test rust_analyzer` — pass with rust-analyzer
+  installed (1.35s), clean skip when absent.
+- `cargo deny check` — advisories, bans, licenses, sources ok.
+
+### Deviations and gaps
+
+- Remote MCP OAuth discovery/authorization is **not implemented**; remote
+  servers use static headers/bearer tokens from config. This is the main Phase 3
+  gap.
+- Diagnostics are collected synchronously after each edit with a configurable
+  timeout (default 8s), which can add latency; a push-based UI feed is deferred.
+- Tooling (MCP connections, LSP servers) is cached per project for the server
+  process lifetime; editing `opencode.json` requires a restart to take effect.
+- The LSP live test and e2e skip cleanly when `rust-analyzer` is unavailable.
+
+## Open follow-ups
+
+- SQLite support for `crates/storage` (schema translation, second migration set,
+  sqlx pool abstraction) — deferred from Phase 1, tracked for Phase 5.
+- Web client assets and the AGPL source link are added with the egui client in
+  Phase 6; the deployment README already documents the requirement.
+- Real authentication, device registry, and permissions replace the Phase 1
+  development token and fixed user in Phases 2–5.
+- Remote MCP OAuth (discovery, dynamic registration, refresh) is deferred until
+  the identity flow exists; static headers/tokens work today.
+- Tooling cache invalidation when `opencode.json` changes or a project is
+  deleted is a follow-up.
+- Native Bedrock/Vertex adapters and `models.dev` metadata remain the Phase 2
+  provider gaps.
+

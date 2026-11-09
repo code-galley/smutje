@@ -2780,10 +2780,45 @@ version = "0.1.0"
 [[package]]
 name = "smutje-lsp"
 version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "serde",
+ "serde_json",
+ "smutje-config",
+ "smutje-tools",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tracing",
+]
 
 [[package]]
 name = "smutje-mcp"
 version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "futures-util",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "smutje-config",
+ "smutje-tools",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "smutje-mock-mcp"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "serde",
+ "serde_json",
+ "smutje-mcp",
+ "tokio",
+]
 
 [[package]]
 name = "smutje-plugins"
@@ -2840,6 +2875,8 @@ dependencies = [
  "serde_json",
  "smutje-agent",
  "smutje-config",
+ "smutje-lsp",
+ "smutje-mcp",
  "smutje-protocol",
  "smutje-providers",
  "smutje-sandbox",

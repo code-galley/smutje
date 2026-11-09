@@ -1,0 +1,19 @@
+{
+  "models": [
+    { "id": "mock-model", "name": "Mock model", "context_window": 32000 }
+  ],
+  "turns": [
+    [
+      {
+        "type": "tool_call",
+        "id": "call-write-bad",
+        "name": "write",
+        "input": {
+          "path": "src/lib.rs",
+          "content": "pub fn f() -> i32 { \"no\" }\n"
+        }
+      }
+    ],
+    [{ "type": "text", "text": "done" }]
+  ]
+}

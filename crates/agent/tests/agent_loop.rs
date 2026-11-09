@@ -263,6 +263,7 @@ async fn agent_reads_edits_and_asks_for_permission() {
             default_model: Some("mock/mock-model".into()),
             ..LoopSettings::default()
         },
+        diagnostics: None,
     };
 
     let result = AgentLoop::new(runtime, session, "test-project", root)
@@ -345,6 +346,7 @@ async fn denying_permission_leaves_the_file_untouched() {
             default_model: Some("mock/mock-model".into()),
             ..LoopSettings::default()
         },
+        diagnostics: None,
     };
 
     let result = AgentLoop::new(runtime, session, "test-project", root)
@@ -430,6 +432,7 @@ async fn compaction_triggers_for_a_small_context_window() {
             compaction_threshold: 0.5,
             ..LoopSettings::default()
         },
+        diagnostics: None,
     };
     let result = AgentLoop::new(runtime, session, "test-project", root)
         .run()
@@ -442,4 +445,90 @@ async fn compaction_triggers_for_a_small_context_window() {
             .iter()
             .any(|event| matches!(event.payload, EventPayload::SessionCompacted { .. }))
     );
+}
+
+struct FakeDiagnostics {
+    calls: AtomicUsize,
+}
+
+#[async_trait]
+impl smutje_tools::DiagnosticsProvider for FakeDiagnostics {
+    async fn diagnostics_for(
+        &self,
+        path: &std::path::Path,
+        _content: &str,
+    ) -> Vec<smutje_tools::FileDiagnostic> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        vec![smutje_tools::FileDiagnostic {
+            path: path.to_path_buf(),
+            line: 1,
+            column: 1,
+            severity: smutje_tools::DiagnosticSeverity::Error,
+            message: "mismatched types".into(),
+            source: Some("rust-analyzer".into()),
+            code: Some("E0308".into()),
+        }]
+    }
+}
+
+#[tokio::test]
+async fn edit_diagnostics_are_appended_to_the_tool_result() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    std::fs::write(root.join("hello.txt"), "hello\n").unwrap();
+
+    let session = Session {
+        id: SessionId::from_uuid(Uuid::new_v4()),
+        project_id: ProjectId::from_uuid(Uuid::new_v4()),
+        title: "diagnostics".into(),
+        status: SessionStatus::Idle,
+        executor_device_id: None,
+        agent: Some("build".into()),
+        model: Some("mock/mock-model".into()),
+        created_at: Utc::now(),
+        updated_at: Utc::now(),
+    };
+    let store = Arc::new(MemoryStore::new(session.clone()));
+    store.seed_user_message("Please update hello.txt.").await;
+
+    let broker = Arc::new(RecordingBroker::new(PermissionDecision::AllowOnce));
+    let diagnostics = Arc::new(FakeDiagnostics {
+        calls: AtomicUsize::new(0),
+    });
+    let mut registry = ProviderRegistry::new();
+    registry.register(Arc::new(mock_provider()));
+
+    let runtime = AgentRuntime {
+        providers: Arc::new(registry),
+        tools: Arc::new(ToolRegistry::builtin()),
+        permissions: Arc::new(PermissionEngine::new(permissions(), broker)),
+        store: store.clone(),
+        sandbox: Arc::new(LocalSandbox::new(root)),
+        config: Arc::new(config_for(root)),
+        todos: Arc::new(MemoryTodoStore::default()),
+        settings: LoopSettings {
+            default_model: Some("mock/mock-model".into()),
+            ..LoopSettings::default()
+        },
+        diagnostics: Some(diagnostics.clone()),
+    };
+
+    let result = AgentLoop::new(runtime, session, "test-project", root)
+        .run()
+        .await
+        .unwrap();
+    assert_eq!(result.text, "done");
+    assert!(diagnostics.calls.load(Ordering::SeqCst) >= 1);
+
+    let messages = store.messages.lock().await;
+    let write_result = messages
+        .iter()
+        .flat_map(|message| &message.parts)
+        .find_map(|part| match part {
+            Part::ToolResult { tool, output, .. } if tool == "write" => Some(output),
+            _ => None,
+        })
+        .expect("write tool result");
+    assert!(write_result.contains("Language server diagnostics"));
+    assert!(write_result.contains("mismatched types"));
 }

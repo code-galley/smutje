@@ -6,6 +6,7 @@
 //! root and may never escape it, including through symlinks.
 
 mod bash;
+mod diagnostics;
 mod edit;
 mod glob_tool;
 mod grep;
@@ -32,6 +33,7 @@ use serde::{Deserialize, Serialize};
 use smutje_protocol::SessionId;
 
 pub use bash::BashTool;
+pub use diagnostics::{DiagnosticSeverity, DiagnosticsProvider, FileDiagnostic};
 pub use edit::EditTool;
 pub use glob_tool::GlobTool;
 pub use grep::GrepTool;

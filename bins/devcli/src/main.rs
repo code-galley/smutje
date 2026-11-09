@@ -113,6 +113,15 @@ enum Command {
         /// Print every session event as JSON.
         #[arg(long)]
         verbose: bool,
+        /// JSON file seeded as the project's `opencode.json`.
+        #[arg(long)]
+        config_file: Option<std::path::PathBuf>,
+        /// Seed a minimal `Cargo.toml` for language-server tests.
+        #[arg(long)]
+        cargo: bool,
+        /// Substring expected in some tool result (for MCP/LSP checks).
+        #[arg(long)]
+        expect_tool_output: Option<String>,
     },
 }
 
@@ -156,12 +165,23 @@ async fn main() -> Result<()> {
             expected_text,
             deny,
             verbose,
+            config_file,
+            cargo,
+            expect_tool_output,
         } => {
             let mut options = AgentE2eOptions {
                 deny_permissions: deny,
                 verbose,
+                seed_cargo: cargo,
+                expect_tool_output,
                 ..AgentE2eOptions::default()
             };
+            if let Some(path) = config_file {
+                options.seed_config = Some(
+                    std::fs::read_to_string(&path)
+                        .with_context(|| format!("reading {}", path.display()))?,
+                );
+            }
             if let Some(value) = path {
                 options.path = value;
             }

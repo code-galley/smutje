@@ -16,6 +16,7 @@ pub mod mock;
 pub mod providers_setup;
 pub mod routes;
 pub mod state;
+pub mod tooling;
 pub mod turn;
 
 pub use app::build_app;

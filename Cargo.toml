@@ -22,6 +22,7 @@ members = [
   "bins/server",
   "bins/client",
   "bins/devcli",
+  "bins/mock-mcp",
 ]
 default-members = ["bins/server", "bins/devcli"]
 

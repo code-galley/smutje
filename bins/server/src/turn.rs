@@ -90,6 +90,13 @@ async fn run_turn(state: &AppState, session_id: SessionId) -> Result<()> {
         );
     }
 
+    let tooling = state
+        .tooling
+        .get_or_init(project.id, &workspace, &config)
+        .await;
+    let tool_registry = tooling.tool_registry();
+    let diagnostics = tooling.diagnostics();
+
     let sandbox = make_sandbox(state, project.id, &workspace).await;
     let permissions = Arc::new(PermissionEngine::new(
         config.config.permission.clone(),
@@ -98,7 +105,7 @@ async fn run_turn(state: &AppState, session_id: SessionId) -> Result<()> {
 
     let runtime = AgentRuntime {
         providers: Arc::new(registry),
-        tools: state.tools.clone(),
+        tools: Arc::new(tool_registry),
         permissions,
         store: state.agent_store.clone(),
         sandbox,
@@ -108,6 +115,7 @@ async fn run_turn(state: &AppState, session_id: SessionId) -> Result<()> {
             default_model: state.settings.default_model.clone(),
             ..LoopSettings::default()
         },
+        diagnostics,
     };
 
     let agent = AgentLoop::new(runtime, session, project.name, workspace);

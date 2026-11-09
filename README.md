@@ -16,7 +16,7 @@ status in [`docs/progress.md`](docs/progress.md).
 
 ## Status
 
-Phases 1 and 2 are implemented.
+Phases 1–3 are implemented.
 
 Phase 1 (workspace, protocol, core server):
 
@@ -46,9 +46,18 @@ Phase 2 (agent loop, tools, permissions, providers):
   plus a scripted mock provider for tests. API keys are encrypted at rest.
 - Local and Podman/Docker sandbox backends.
 
-MCP/LSP, jj sync, real auth, clients, editor/terminal, and mobile arrive in
-Phases 3–10. Known Phase 2 gaps (native Bedrock/Vertex, models.dev metadata,
-mandatory sandbox default) are listed in [`docs/progress.md`](docs/progress.md).
+Phase 3 (MCP and LSP):
+
+- MCP client over stdio and streamable HTTP, OpenCode `mcp` config, namespaced
+  tools merged into the agent's registry, permission prompts for tool calls.
+- LSP manager with lazy server start and OpenCode-compatible `lsp` config;
+  rust-analyzer/typescript/pyright/gopls/clangd defaults; diagnostics after
+  edits plus `lsp_hover`, `lsp_definition`, and `lsp_references` tools.
+- A minimal Rust MCP server and scripted acceptance tests for both integrations.
+
+jj sync, real auth, clients, editor/terminal, and mobile arrive in Phases 4–10.
+Known gaps (native Bedrock/Vertex, models.dev metadata, MCP OAuth, mandatory
+sandbox default) are listed in [`docs/progress.md`](docs/progress.md).
 
 ## Using the agent
 
@@ -111,6 +120,29 @@ prompts, and verifies the edit:
 bash scripts/agent-e2e.sh
 ```
 
+MCP and language servers are configured in the project's `opencode.json`:
+
+```json
+{
+  "mcp": {
+    "filesystem": {
+      "type": "local",
+      "command": ["npx", "-y", "@modelcontextprotocol/server-filesystem", "."]
+    }
+  },
+  "lsp": {
+    "rust-analyzer": { "diagnosticsTimeoutMs": 20000 }
+  }
+}
+```
+
+Their acceptance checks run without external services:
+
+```sh
+bash scripts/mcp-e2e.sh   # local stdio MCP server through a permission prompt
+bash scripts/lsp-e2e.sh   # real rust-analyzer diagnostics after an edit
+```
+
 `scripts/e2e.sh` runs the compose deployment end to end.
 
 ## Local development
@@ -151,10 +183,10 @@ On macOS with Rancher Desktop the testcontainers-based integration tests need
 ```
 crates/   protocol, config, providers, agent, tools, mcp, lsp, sync, auth,
           storage, sandbox, editor, terminal, debug, plugins, forge
-bins/     server, client, devcli
+bins/     server, client, devcli, mock-mcp (test helper)
 deploy/   Containerfile, compose files, Traefik and Quadlet examples
 docs/     spec.md, decisions.md, progress.md, releasing.md
-scripts/  e2e.sh, agent-e2e.sh
+scripts/  e2e.sh, agent-e2e.sh, mcp-e2e.sh, lsp-e2e.sh
 tests/    fixtures (scripted mock provider)
 ```
 

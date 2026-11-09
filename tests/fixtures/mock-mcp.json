@@ -1,0 +1,17 @@
+{
+  "models": [
+    { "id": "mock-model", "name": "Mock model", "context_window": 32000 }
+  ],
+  "turns": [
+    [
+      { "type": "text", "text": "Calling the MCP echo tool.\n" },
+      {
+        "type": "tool_call",
+        "id": "call-mcp",
+        "name": "mcp__mock__echo",
+        "input": { "text": "hello mcp" }
+      }
+    ],
+    [{ "type": "text", "text": "done" }]
+  ]
+}

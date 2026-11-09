@@ -221,3 +221,56 @@ the archived `unsafe-libyaml` (RUSTSEC-2024-0449). The advisory is ignored
 because only local, user-authored agent/command files are parsed, never remote
 input; the parser is confined to `crates/config`. Replacing it with a safe-Rust
 YAML parser is a cleanup item.
+
+## 2026-11-09 — Phase 3: MCP transports, namespacing, and auth
+
+MCP servers are configured from OpenCode's `mcp` object (kept in
+`Config.extra`). Local servers spawn a child process and speak newline-delimited
+JSON-RPC over stdio; remote servers POST JSON-RPC to a streamable-HTTP endpoint
+and accept either a JSON body or an SSE stream, carrying `Mcp-Session-Id`
+forward. Requests time out, failures are isolated per server, and server-initiated
+requests are answered (`ping` with an empty result, everything else with
+`-32601`) so a misbehaving server cannot hang the client.
+
+Tool names are namespaced as `mcp__<server>__<tool>` (lowercase, punctuation
+replaced with `_`) to avoid collisions with built-ins and between servers. The
+adapter maps protocol failures to a tool-level error result so the model sees
+the failure instead of the turn aborting; the permission engine sees the
+namespaced name and defaults to `ask`.
+
+**Gap:** remote MCP OAuth discovery, dynamic client registration, and token
+refresh are not implemented. Configured headers/static bearer tokens cover
+self-hosted and API-key servers; OAuth needs the Phase 4/5 identity flow to be
+useful.
+
+## 2026-11-09 — Phase 3: LSP lifecycle and diagnostics
+
+Language servers start lazily on the first request for a file whose extension
+matches a configured/default server, and only when the executable is found on
+PATH. The manager sends `initialize` (root URI = project workspace), `initialized`,
+`didOpen` for the first version, and full-text `didChange` afterwards. Servers
+are kept for the process lifetime in a per-project cache, matching how editors
+keep them warm; editing `opencode.json` currently requires a server restart.
+
+Diagnostics are push notifications, so after an edit the manager polls its
+diagnostic map for up to `diagnosticsTimeoutMs` (default 8s) until a non-empty
+set for the current version arrives. `FileDiagnostic` lives in `smutje-tools`
+(with a `DiagnosticsProvider` trait), which lets the agent append diagnostics
+without depending on the LSP crate; the LSP crate implements the trait and also
+ships the `lsp_hover`/`lsp_definition`/`lsp_references` tools. The trade-off is
+that edits block on the first diagnostic publish (rust-analyzer can take a
+couple of seconds on a cold cache); a future streaming diagnostics feed will
+remove that latency for the UI while keeping the tool-result snapshot.
+
+The default server list is conservative and PATH-probed: rust-analyzer,
+typescript-language-server, pyright-langserver, gopls, and clangd. Unknown
+config entries can add servers; `enabled: false` removes them.
+
+## 2026-11-09 — Phase 3: tooling cache
+
+MCP clients and LSP managers are cached per project in the server's
+`ToolingCache`, so connections survive across turns and sessions of the same
+project. Turn construction builds a fresh `ToolRegistry` around the cached
+clients (`builtin + MCP adapters + LSP tools`), which keeps per-agent tool
+filtering and permission prompts intact while avoiding process churn. Cache
+invalidation on config change/project deletion is a follow-up.
