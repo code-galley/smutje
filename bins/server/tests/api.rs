@@ -558,3 +558,51 @@ async fn static_web_assets_are_served_with_spa_fallback() {
     let bytes = response.into_body().collect().await.unwrap().to_bytes();
     assert!(String::from_utf8_lossy(&bytes).contains("smutje web"));
 }
+
+#[tokio::test]
+async fn provider_credentials_accept_an_empty_api_key() {
+    let Some(harness) = harness().await else {
+        return;
+    };
+    let app = &harness.app;
+
+    let (status, body) = call(
+        app,
+        Method::PUT,
+        "/api/v1/providers/local/credentials",
+        Some(TOKEN),
+        Some(json!({ "api_key": "", "base_url": "http://127.0.0.1:11434/v1" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["has_api_key"], false);
+    assert_eq!(body["base_url"], "http://127.0.0.1:11434/v1");
+
+    let (status, _) = call(
+        app,
+        Method::PUT,
+        "/api/v1/providers/local2/credentials",
+        Some(TOKEN),
+        Some(json!({ "api_key": "" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (status, _) = call(
+        app,
+        Method::DELETE,
+        "/api/v1/providers/local/credentials",
+        Some(TOKEN),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let _ = call(
+        app,
+        Method::DELETE,
+        "/api/v1/providers/local2/credentials",
+        Some(TOKEN),
+        None,
+    )
+    .await;
+}

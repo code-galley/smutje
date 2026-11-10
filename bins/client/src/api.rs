@@ -527,11 +527,30 @@ impl Api {
         provider: &str,
         request: &UpdateProviderCredentialRequest,
     ) -> ApiResult<ProviderCredentialStatus> {
+        // The protocol request omits `None` on the wire. Send an explicit JSON
+        // null for an empty key instead of an empty secret, while omitting the
+        // base URL when it was not provided.
+        let mut body = serde_json::Map::new();
+        body.insert(
+            "api_key".to_owned(),
+            request
+                .api_key
+                .as_ref()
+                .map_or(serde_json::Value::Null, |key| {
+                    serde_json::Value::String(key.clone())
+                }),
+        );
+        if let Some(base_url) = &request.base_url {
+            body.insert(
+                "base_url".to_owned(),
+                serde_json::Value::String(base_url.clone()),
+            );
+        }
         let response = self
             .auth(
                 self.http
                     .put(self.path(&format!("/api/v1/providers/{provider}/credentials")))
-                    .json(request),
+                    .json(&serde_json::Value::Object(body)),
             )
             .send()
             .await

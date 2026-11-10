@@ -89,16 +89,6 @@ pub async fn put_credentials(
     Json(request): Json<UpdateProviderCredentialRequest>,
 ) -> Result<Json<ProviderCredentialStatus>, ApiError> {
     validate_provider_id(&provider_id)?;
-    if request
-        .api_key
-        .as_deref()
-        .is_none_or(|key| key.trim().is_empty())
-        && request.base_url.is_none()
-    {
-        return Err(ApiError::BadRequest(
-            "provide an api_key or a base_url".into(),
-        ));
-    }
     let api_key = request
         .api_key
         .as_deref()

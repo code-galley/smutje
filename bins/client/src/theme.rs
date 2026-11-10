@@ -62,6 +62,8 @@ pub enum ThemeChoice {
     Light,
     /// Cream, white, navy, and rust from the Smutje artboard.
     Artboard,
+    /// The artboard palette at night: deep navy, cream ink, brighter rust.
+    ArtboardDark,
     /// Follow the operating system.
     System,
 }
@@ -74,6 +76,7 @@ impl ThemeChoice {
             Self::Dark => "Dark",
             Self::Light => "Light",
             Self::Artboard => "Artboard",
+            Self::ArtboardDark => "Artboard Dark",
             Self::System => "System",
         }
     }
@@ -82,7 +85,7 @@ impl ThemeChoice {
     #[must_use]
     pub const fn preference(self) -> ThemePreference {
         match self {
-            Self::Dark => ThemePreference::Dark,
+            Self::Dark | Self::ArtboardDark => ThemePreference::Dark,
             Self::Light | Self::Artboard => ThemePreference::Light,
             Self::System => ThemePreference::System,
         }
@@ -139,7 +142,14 @@ pub struct Colors {
 #[must_use]
 pub fn colors(ctx: &egui::Context) -> Colors {
     match ctx.theme() {
-        Theme::Dark => dark(),
+        Theme::Dark => {
+            // Artboard Dark reuses egui's dark preference with its own palette.
+            if ctx.style_of(Theme::Dark).visuals.panel_fill == artboard_dark().surface {
+                artboard_dark()
+            } else {
+                dark()
+            }
+        }
         Theme::Light => {
             // The artboard theme reuses egui's light preference but swaps in its
             // own palette, so recover it from the light visuals we installed.
@@ -224,6 +234,33 @@ pub const fn artboard() -> Colors {
     }
 }
 
+/// Smutje artboard at night: deep navy paper, lighter navy surfaces, cream ink.
+///
+/// The rust accent is brightened so it stays readable on navy, and the diff,
+/// warning, error, and info colours are tuned to keep their glyphs and labels
+/// legible without relying on hue alone.
+#[must_use]
+pub const fn artboard_dark() -> Colors {
+    Colors {
+        bg: Color32::from_rgb(0x0e, 0x18, 0x2e),
+        surface: Color32::from_rgb(0x1b, 0x2a, 0x4a),
+        surface_alt: Color32::from_rgb(0x22, 0x34, 0x5a),
+        border: Color32::from_rgb(0x3b, 0x4d, 0x73),
+        text: BRAND_CREAM,
+        muted: BRAND_BLUE_GREY,
+        accent: Color32::from_rgb(0xe0, 0x7a, 0x4f),
+        accent_weak: Color32::from_rgb(0x4a, 0x30, 0x27),
+        warn: Color32::from_rgb(0xe6, 0xb4, 0x50),
+        danger: Color32::from_rgb(0xff, 0x8a, 0x80),
+        info: Color32::from_rgb(0x8a, 0xb4, 0xf8),
+        add: Color32::from_rgb(0x8f, 0xe3, 0xa8),
+        del: Color32::from_rgb(0xff, 0x9b, 0x93),
+        add_bg: Color32::from_rgb(0x16, 0x35, 0x1f),
+        del_bg: Color32::from_rgb(0x3a, 0x1a, 0x1e),
+        user_bg: Color32::from_rgb(0x24, 0x36, 0x5c),
+    }
+}
+
 /// Installs a monospace-first font stack.
 ///
 /// egui ships Hack (monospace) and Ubuntu Light (proportional). Putting Hack
@@ -248,7 +285,12 @@ pub fn apply(ctx: &egui::Context, choice: ThemeChoice, font_size: f32) {
     ctx.set_theme(choice.preference());
 
     let mut dark_visuals = Visuals::dark();
-    style_visuals(&mut dark_visuals, &dark(), true);
+    let dark_palette = if choice == ThemeChoice::ArtboardDark {
+        artboard_dark()
+    } else {
+        dark()
+    };
+    style_visuals(&mut dark_visuals, &dark_palette, true);
     ctx.set_visuals_of(Theme::Dark, dark_visuals);
 
     let mut light_visuals = Visuals::light();

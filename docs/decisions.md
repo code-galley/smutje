@@ -501,3 +501,23 @@ The default is now the platform data directory
 empty `SMUTJE_DATA_DIR` is treated as unset. Initialisation errors now name the
 directory and tell the operator to set `SMUTJE_DATA_DIR` to a writable path.
 Compose still passes `/data` explicitly and mounts a volume there.
+
+## 2026-11-10 — UX follow-ups: Artboard Dark, Enter to send, optional keys
+
+`Artboard Dark` is a fifth theme choice using the brand palette inverted:
+deep navy background, lighter navy surfaces, cream text, a brightened rust
+accent, and separate add/delete/warning colours that keep the +/− glyphs and
+labels. It uses egui's dark preference while Dark/Light/Artboard/System are
+unchanged.
+
+The session composer sends on plain Enter; Shift+Enter inserts a newline and
+Ctrl/Cmd+Enter remains a send shortcut. The newline egui inserts for Enter is
+trimmed before sending, and Enter is left to egui while an IME composition is
+active.
+
+Provider credentials now allow a missing API key: the credential row's secret is
+nullable (migration 0004), `PUT /providers/{id}/credentials` accepts an empty
+key, and an explicit base URL with no key registers a no-auth OpenAI-compatible
+provider (Ollama-style). The client sends `api_key: null`, explains that keys are
+optional for local/no-auth providers, and keeps the existing delete flow for
+removing a credential.

@@ -538,18 +538,18 @@ impl ProviderCredentialRepository for PgStore {
                 .await?;
             }
             None => {
-                let result = sqlx::query(
-                    "UPDATE provider_credentials SET base_url = COALESCE($3, base_url), updated_at = now() \
-                     WHERE user_id = $1 AND provider_id = $2",
+                sqlx::query(
+                    "INSERT INTO provider_credentials (user_id, provider_id, secret_ciphertext, base_url) \
+                     VALUES ($1, $2, NULL, $3) \
+                     ON CONFLICT (user_id, provider_id) DO UPDATE SET \
+                         base_url = COALESCE(EXCLUDED.base_url, provider_credentials.base_url), \
+                         updated_at = now()",
                 )
                 .bind(user.as_uuid())
                 .bind(provider_id)
                 .bind(base_url)
                 .execute(&self.pool)
                 .await?;
-                if result.rows_affected() == 0 {
-                    return Err(StorageError::NotFound("provider credential"));
-                }
             }
         }
         Ok(())
@@ -572,9 +572,13 @@ impl ProviderCredentialRepository for PgStore {
         let Some(row) = row else {
             return Ok(None);
         };
-        let blob: Vec<u8> = row.try_get("secret_ciphertext")?;
+        let blob: Option<Vec<u8>> = row.try_get("secret_ciphertext")?;
+        let api_key = blob
+            .map(|blob| cipher.decrypt(&blob))
+            .transpose()?
+            .filter(|key| !key.is_empty());
         Ok(Some(StoredCredential {
-            api_key: Some(cipher.decrypt(&blob)?),
+            api_key,
             base_url: row.try_get("base_url")?,
         }))
     }

@@ -753,3 +753,50 @@ async fn auth_states_are_single_use_and_expire() {
         live
     );
 }
+
+#[tokio::test]
+async fn provider_credentials_allow_a_missing_api_key() {
+    use smutje_storage::{ProviderCredentialRepository, SecretCipher};
+
+    let Some(harness) = harness().await else {
+        return;
+    };
+    let store = &harness.store;
+    let user = seed_user(store).await;
+    let cipher = SecretCipher::from_passphrase("test-encryption-key");
+
+    store
+        .upsert_provider_credential(
+            user,
+            "ollama",
+            &cipher,
+            None,
+            Some("http://127.0.0.1:11434/v1"),
+        )
+        .await
+        .unwrap();
+    let credential = store
+        .get_provider_credential(user, "ollama", &cipher)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(credential.api_key.is_none());
+    assert_eq!(
+        credential.base_url.as_deref(),
+        Some("http://127.0.0.1:11434/v1")
+    );
+
+    let summaries = store.list_provider_credentials(user).await.unwrap();
+    let summary = summaries
+        .iter()
+        .find(|summary| summary.provider_id == "ollama")
+        .unwrap();
+    assert!(!summary.has_api_key);
+
+    assert!(
+        store
+            .delete_provider_credential(user, "ollama")
+            .await
+            .unwrap()
+    );
+}

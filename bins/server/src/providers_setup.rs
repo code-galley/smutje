@@ -160,7 +160,26 @@ fn provider_from_id(
             base_url.unwrap_or_else(|| "http://127.0.0.1:11434/v1".to_string()),
         )));
     }
-    let key = api_key?;
+    let Some(key) = api_key else {
+        // Local/no-auth OpenAI-compatible endpoints may be configured with an
+        // empty key and an explicit base URL. Anthropic requires a key.
+        if id == "anthropic" {
+            return None;
+        }
+        let base_url = base_url?;
+        return Some(Arc::new(
+            openai_compatible(
+                id,
+                id,
+                base_url,
+                None,
+                AuthStyle::None,
+                models,
+                BTreeMap::new(),
+            )
+            .ok()?,
+        ));
+    };
     let provider: Arc<dyn Provider> = match id {
         "openai" => Arc::new(match base_url {
             Some(base_url) => openai_compatible(

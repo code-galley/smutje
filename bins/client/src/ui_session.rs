@@ -369,13 +369,30 @@ impl ClientApp {
                     .color(colors.warn),
                 );
             }
-            if !narrow {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    components::keycap(ui, "Ctrl/Cmd+Enter", colors);
-                });
-            }
         });
         ui.add_space(space::XS);
+
+        let ime_active = ui.input(|input| {
+            input.events.iter().any(|event| match event {
+                egui::Event::Ime(egui::ImeEvent::Preedit { text, .. }) => !text.is_empty(),
+                egui::Event::Ime(egui::ImeEvent::Commit(_))
+                | egui::Event::Ime(egui::ImeEvent::DeleteSurrounding { .. }) => true,
+                _ => false,
+            })
+        });
+        let plain_enter = !ime_active
+            && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
+        if plain_enter {
+            if self.composer.ends_with('\n') {
+                self.composer.pop();
+                if self.composer.ends_with('\r') {
+                    self.composer.pop();
+                }
+            }
+            if !self.composer.trim().is_empty() && self.send_pending.is_none() {
+                self.send_requested = true;
+            }
+        }
 
         let response = ui.add(
             TextEdit::multiline(&mut self.composer)
@@ -389,6 +406,15 @@ impl ClientApp {
         if self.focus_composer {
             response.request_focus();
             self.focus_composer = false;
+        }
+
+        ui.add_space(space::XXS);
+        if narrow {
+            components::hint(ui, "Enter sends · Shift+Enter newline", colors);
+        } else {
+            ui.horizontal(|ui| {
+                components::keycap(ui, "Enter to send · Shift+Enter for newline", colors);
+            });
         }
 
         if self.send_requested {

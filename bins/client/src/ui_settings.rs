@@ -569,14 +569,14 @@ impl ClientApp {
                 .default_open(false)
                 .show(ui, |ui| {
                     ui.add_space(space::XS);
-                    components::section(ui, "API key", colors);
+                    components::section(ui, "API key (optional)", colors);
                     ui.horizontal(|ui| {
                         ui.add_sized(
                             [(ui.available_width() - 100.0).max(120.0), 26.0],
                             TextEdit::singleline(&mut form.api_key)
                                 .password(!form.show_key)
                                 .font(TextStyle::Monospace)
-                                .hint_text("leave empty to keep the saved key"),
+                                .hint_text("optional for local / no-auth providers"),
                         );
                         ui.checkbox(&mut form.show_key, "Show");
                     });
@@ -589,14 +589,12 @@ impl ClientApp {
                     );
                     components::hint(
                         ui,
-                        "Saved keys are never shown again; leaving the field empty keeps the current key.",
+                        "Keys are never shown again. An empty key with a base URL stores no secret; saving an empty key keeps an existing key.",
                         colors,
                     );
                     ui.add_space(space::XS);
                     ui.horizontal(|ui| {
-                        let can_save = !pending
-                            && (!form.api_key.trim().is_empty()
-                                || !form.base_url.trim().is_empty());
+                        let can_save = !pending;
                         if ui
                             .add_enabled(
                                 can_save,
@@ -671,6 +669,7 @@ impl ClientApp {
                 ThemeChoice::Dark,
                 ThemeChoice::Light,
                 ThemeChoice::Artboard,
+                ThemeChoice::ArtboardDark,
                 ThemeChoice::System,
             ] {
                 let active = self.persisted.theme == choice;
