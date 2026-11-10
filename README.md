@@ -16,8 +16,9 @@ OpenCode assets: config, agents, commands, providers, permissions, MCP, LSP, and
 plugins.
 
 The full specification is in [`docs/spec.md`](docs/spec.md). Decisions and
-assumptions are tracked in [`docs/decisions.md`](docs/decisions.md), and phase
-status in [`docs/progress.md`](docs/progress.md).
+assumptions are tracked in [`docs/decisions.md`](docs/decisions.md), phase
+status in [`docs/progress.md`](docs/progress.md), and a current-state handoff
+for another model or contributor in [`docs/state.md`](docs/state.md).
 
 ## Status
 
@@ -311,7 +312,7 @@ crates/   protocol, config, providers, agent, tools, mcp, lsp, sync, auth,
           storage, sandbox, editor, terminal, debug, plugins, forge
 bins/     server, client, devcli, mock-mcp, mock-auth (test helpers)
 deploy/   Containerfile, compose files, Traefik and Quadlet examples
-docs/     spec.md, decisions.md, progress.md, releasing.md
+docs/     spec.md, decisions.md, progress.md, state.md, releasing.md
 scripts/  e2e.sh, agent-e2e.sh, mcp-e2e.sh, lsp-e2e.sh, sync-e2e.sh,
           auth-e2e.sh, web-e2e.sh, editor-e2e.sh
 tests/    fixtures (scripted mock provider)
