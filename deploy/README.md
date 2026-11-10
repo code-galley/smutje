@@ -145,6 +145,16 @@ Set `SMUTJE_PUBLIC_URL` to the same public HTTPS origin so web login redirects
 and the AT Protocol client metadata resolve correctly. For a separately hosted
 dev build, add its origin to `SMUTJE_CORS_ORIGINS`.
 
+## Terminals and the editor
+
+Project terminals are PTYs spawned through the sandbox: with
+`SMUTJE_SANDBOX_IMAGE` set the shell runs inside the project container via the
+runtime's `exec -it`; otherwise it runs locally in the working copy with the
+development warning. The server image needs a shell (Debian slim has `sh`), and
+container terminals need the mounted runtime socket described above. Editor
+completion/formatting/diagnostics use the same language servers as the agent, so
+`rust-analyzer`/`gopls`/etc. must be present in the executor image.
+
 ## End-to-end test
 
 ```sh

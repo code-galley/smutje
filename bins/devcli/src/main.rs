@@ -9,6 +9,7 @@ mod agent_e2e;
 mod api;
 mod e2e;
 mod events;
+mod terminal_e2e;
 mod url;
 mod ws;
 
@@ -153,6 +154,12 @@ enum Command {
         #[arg(long)]
         project: ProjectId,
     },
+    /// Creates a terminal in a project and verifies command output.
+    TerminalE2e {
+        /// Existing project; a new one is created when omitted.
+        #[arg(long)]
+        project: Option<ProjectId>,
+    },
     /// Runs an agent turn against a seeded file and verifies the result.
     AgentE2e {
         /// Project-relative file to seed.
@@ -277,6 +284,10 @@ async fn main() -> Result<()> {
             let api = ApiClient::new(base, token)?;
             api.sync_undo(project).await?;
             println!("undone");
+        }
+        Command::TerminalE2e { project } => {
+            let api = ApiClient::new(base.clone(), token.clone())?;
+            terminal_e2e::run(&api, &base, &token, project).await?;
         }
         Command::AgentE2e {
             path,

@@ -81,6 +81,10 @@ pub struct ClientApp {
     pub permission_pending: HashMap<String, Promise<(String, ApiResult<()>)>>,
     /// Composer contents.
     pub composer: String,
+    /// Editable file tabs and language-service state.
+    pub editor: crate::state::EditorState,
+    /// Terminal panel state.
+    pub terminal: crate::state::TerminalState,
     /// Request keyboard focus for the composer next frame.
     pub focus_composer: bool,
     /// Set by the send shortcut.
@@ -163,6 +167,8 @@ impl ClientApp {
             send_pending: None,
             permission_pending: HashMap::new(),
             composer: String::new(),
+            editor: crate::state::EditorState::new(),
+            terminal: crate::state::TerminalState::new(),
             focus_composer: false,
             send_requested: false,
             pending_send_text: None,
@@ -299,9 +305,12 @@ impl ClientApp {
         self.close_session();
         self.files.reset();
         self.sync.reset();
+        self.editor.reset();
+        self.terminal.reset();
         self.sessions.clear();
         self.load_sessions(project);
         self.load_tree_root(ctx, project);
+        self.load_terminals(project);
     }
 
     /// Selects a session and opens its event stream.
@@ -400,9 +409,10 @@ impl ClientApp {
             return;
         }
 
-        let palette = ctx.input_mut(|input| {
-            input.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, Key::K))
-        });
+        let palette = !self.editor_text_focused(ctx)
+            && ctx.input_mut(|input| {
+                input.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, Key::K))
+            });
         if palette {
             if self.palette.open {
                 self.palette.open = false;
@@ -440,6 +450,8 @@ impl ClientApp {
         self.poll_session(ctx);
         self.poll_context(ctx);
         self.poll_settings(ctx);
+        self.poll_editor(ctx);
+        self.poll_terminal(ctx);
 
         let outcome = self.live.poll(
             ctx,
@@ -474,6 +486,7 @@ impl ClientApp {
                 self.load_sync_diff(project);
             }
         }
+        self.note_live_diffs();
 
         if self.has_pending() {
             ctx.request_repaint_after(std::time::Duration::from_millis(120));
@@ -489,8 +502,26 @@ impl ClientApp {
             || self.send_pending.is_some()
             || self.new_project.pending.is_some()
             || self.new_session.pending.is_some()
+            || !self.editor.pending_read.is_empty()
+            || !self.editor.disk_pending.is_empty()
+            || self.editor.pending_save.is_some()
+            || !self.editor.pending_diagnostics.is_empty()
+            || self.editor.pending_completion.is_some()
+            || self.editor.pending_hover.is_some()
+            || self.editor.pending_locations.is_some()
+            || self.editor.pending_rename.is_some()
+            || self.editor.pending_format.is_some()
+            || self.terminal.list_pending.is_some()
+            || self.terminal.create_pending.is_some()
+            || !self.terminal.delete_pending.is_empty()
+            || self.terminal.tabs.values().any(|tab| {
+                matches!(
+                    tab.link,
+                    crate::state::TerminalLinkState::Connecting
+                        | crate::state::TerminalLinkState::Retrying
+                )
+            })
             || self.files.root_pending.is_some()
-            || self.files.file_pending.is_some()
             || !self.files.dir_pending.is_empty()
             || self.sync.status_pending.is_some()
             || self.sync.diff_pending.is_some()

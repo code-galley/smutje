@@ -81,6 +81,19 @@ pub trait Sandbox: Send + Sync {
 
     /// Runs a single command with the request's timeout and output limits.
     async fn exec(&self, request: ExecRequest) -> Result<ExecOutput, SandboxError>;
+
+    /// Command vector for an interactive shell in this sandbox.
+    ///
+    /// The server passes this to the terminal crate's PTY wrapper; the
+    /// sandbox itself never spawns a PTY. The default is `sh` on Unix and
+    /// `cmd` on Windows.
+    fn interactive_command(&self) -> Vec<String> {
+        if cfg!(windows) {
+            vec!["cmd".to_owned()]
+        } else {
+            vec!["sh".to_owned()]
+        }
+    }
 }
 
 /// How a sandbox should be created.

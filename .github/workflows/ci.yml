@@ -213,3 +213,17 @@ jobs:
           trunk --version
       - name: Build and serve the wasm client
         run: bash scripts/web-e2e.sh
+
+  editor-e2e:
+    name: editor + terminal e2e
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.95.0"
+          components: rust-analyzer
+      - uses: Swatinem/rust-cache@v2
+      - name: Run LSP and terminal acceptance
+        run: bash scripts/editor-e2e.sh

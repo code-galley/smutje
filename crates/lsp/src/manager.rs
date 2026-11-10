@@ -45,6 +45,43 @@ pub struct Location {
     pub column: u32,
 }
 
+/// One completion item returned by a language server.
+///
+/// Positions supplied to the completion request are 0-based.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LspCompletion {
+    /// Display label for the item.
+    pub label: String,
+    /// LSP completion item kind (for example 3 for a function).
+    pub kind: Option<u32>,
+    /// Short detail string shown next to the label.
+    pub detail: Option<String>,
+    /// Documentation string, flattened from either a string or a markup object.
+    pub documentation: Option<String>,
+    /// Text inserted when the item is accepted.
+    pub insert_text: String,
+}
+
+/// A text edit targeting a file.
+///
+/// `path` is relative to the manager root for rename edits, and equal to the
+/// caller-supplied path for formatting edits. Ranges are 0-based.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LspTextEdit {
+    /// Target file.
+    pub path: String,
+    /// 0-based start line.
+    pub start_line: u32,
+    /// 0-based start character.
+    pub start_character: u32,
+    /// 0-based end line.
+    pub end_line: u32,
+    /// 0-based end character.
+    pub end_character: u32,
+    /// Replacement text.
+    pub new_text: String,
+}
+
 /// Errors raised by LSP requests and server lifecycle operations.
 #[derive(Debug, thiserror::Error)]
 pub enum LspError {
@@ -179,6 +216,89 @@ impl LspManager {
         Ok(parse_locations(&result))
     }
 
+    /// Returns completion items at a 0-based line and character.
+    ///
+    /// The supplied `content` is synchronized with the server before the
+    /// request. Servers that do not advertise completion support yield an empty
+    /// result.
+    pub async fn completion(
+        &self,
+        path: &Path,
+        content: &str,
+        line: u32,
+        character: u32,
+    ) -> Result<Vec<LspCompletion>, LspError> {
+        let path = self.resolve_file(path);
+        let server = self.prepare_with_content(&path, content).await?;
+        if !server.supports("completionProvider").await {
+            return Ok(Vec::new());
+        }
+
+        let params = json!({
+            "textDocument": { "uri": path_to_uri(&path) },
+            "position": { "line": line, "character": character },
+            "context": { "triggerKind": 1 }
+        });
+        let result = server.request("textDocument/completion", params).await?;
+        parse_completions(&result)
+    }
+
+    /// Renames the symbol at a 0-based line and character.
+    ///
+    /// The supplied `content` is synchronized with the server before the
+    /// request. Workspace edits are flattened to [`LspTextEdit`] values whose
+    /// paths are relative to the manager root; edits outside the root are
+    /// skipped. Servers without rename support yield an empty result.
+    pub async fn rename(
+        &self,
+        path: &Path,
+        content: &str,
+        line: u32,
+        character: u32,
+        new_name: &str,
+    ) -> Result<Vec<LspTextEdit>, LspError> {
+        let path = self.resolve_file(path);
+        let server = self.prepare_with_content(&path, content).await?;
+        if !server.supports("renameProvider").await {
+            return Ok(Vec::new());
+        }
+
+        let params = json!({
+            "textDocument": { "uri": path_to_uri(&path) },
+            "position": { "line": line, "character": character },
+            "newName": new_name
+        });
+        let result = server.request("textDocument/rename", params).await?;
+        parse_workspace_edit(&result, &self.root)
+    }
+
+    /// Formats a whole document.
+    ///
+    /// The supplied `content` is synchronized with the server before the
+    /// request. Returned edits carry the caller-supplied `path`. Servers
+    /// without formatting support yield an empty result.
+    pub async fn format(
+        &self,
+        path: &Path,
+        content: &str,
+        tab_size: u32,
+        insert_spaces: bool,
+    ) -> Result<Vec<LspTextEdit>, LspError> {
+        let display_path = path.to_string_lossy().replace('\\', "/");
+        let path = self.resolve_file(path);
+        let server = self.prepare_with_content(&path, content).await?;
+        if !server.supports("documentFormattingProvider").await {
+            return Ok(Vec::new());
+        }
+
+        let params = json!({
+            "textDocument": { "uri": path_to_uri(&path) },
+            "options": { "tabSize": tab_size, "insertSpaces": insert_spaces }
+        });
+        let result = server.request("textDocument/formatting", params).await?;
+        parse_formatting(&result, &display_path)
+    }
+
     /// Stops every running language server.
     pub async fn shutdown(&self) {
         let running: Vec<Arc<LspServer>> = {
@@ -282,6 +402,16 @@ impl LspManager {
         Ok(server)
     }
 
+    async fn prepare_with_content(
+        &self,
+        path: &Path,
+        content: &str,
+    ) -> Result<Arc<LspServer>, LspError> {
+        let server = self.ensure_server(path).await?;
+        server.sync_document(path, content).await?;
+        Ok(server)
+    }
+
     async fn ensure_server(&self, path: &Path) -> Result<Arc<LspServer>, LspError> {
         let config = self.config_for(path).ok_or(LspError::NoServer)?.clone();
 
@@ -354,6 +484,13 @@ impl LspServer {
             .await
     }
 
+    async fn supports(&self, capability: &str) -> bool {
+        let capabilities = self.shared.capabilities.read().await;
+        capabilities
+            .get(capability)
+            .is_some_and(|value| !value.is_null() && value != &Value::Bool(false))
+    }
+
     async fn initialize(&self, root: &Path, config: &LspServerConfig) -> Result<(), LspError> {
         let root_uri = path_to_uri(root);
         let mut params = json!({
@@ -403,6 +540,7 @@ impl LspServer {
             .await?;
         let capabilities = result.get("capabilities").cloned().unwrap_or(Value::Null);
         tracing::debug!(server = %self.id(), %capabilities, "language server initialized");
+        *self.shared.capabilities.write().await = capabilities;
 
         self.shared
             .send_notification("initialized", json!({}))
@@ -492,6 +630,7 @@ struct ServerShared {
     next_id: AtomicI64,
     pending: Mutex<HashMap<i64, oneshot::Sender<Result<Value, PendingError>>>>,
     diagnostics: RwLock<HashMap<PathBuf, DiagnosticEntry>>,
+    capabilities: RwLock<Value>,
 }
 
 #[derive(Debug, Clone)]
@@ -628,6 +767,7 @@ async fn start_server(
         next_id: AtomicI64::new(1),
         pending: Mutex::new(HashMap::new()),
         diagnostics: RwLock::new(HashMap::new()),
+        capabilities: RwLock::new(Value::Null),
     });
 
     let reader_shared = Arc::clone(&shared);
@@ -951,6 +1091,187 @@ fn parse_location(value: &Value) -> Option<Location> {
     Some(Location { path, line, column })
 }
 
+const MAX_COMPLETION_ITEMS: usize = 300;
+
+fn parse_completions(value: &Value) -> Result<Vec<LspCompletion>, LspError> {
+    let items = match value {
+        Value::Null => return Ok(Vec::new()),
+        Value::Array(items) => items,
+        Value::Object(object) => object
+            .get("items")
+            .and_then(Value::as_array)
+            .ok_or_else(|| LspError::Protocol("completion list is missing `items`".to_owned()))?,
+        _ => {
+            return Err(LspError::Protocol(
+                "completion result must be an array or a completion list".to_owned(),
+            ));
+        }
+    };
+
+    items
+        .iter()
+        .take(MAX_COMPLETION_ITEMS)
+        .map(parse_completion)
+        .collect()
+}
+
+fn parse_completion(value: &Value) -> Result<LspCompletion, LspError> {
+    let label = value
+        .get("label")
+        .and_then(Value::as_str)
+        .ok_or_else(|| LspError::Protocol("completion item is missing `label`".to_owned()))?
+        .to_owned();
+
+    let kind = value
+        .get("kind")
+        .and_then(Value::as_u64)
+        .and_then(|kind| u32::try_from(kind).ok());
+    let detail = value
+        .get("detail")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    let documentation = value.get("documentation").and_then(parse_markup);
+    let insert_text = value
+        .get("textEdit")
+        .and_then(|edit| edit.get("newText"))
+        .and_then(Value::as_str)
+        .or_else(|| value.get("insertText").and_then(Value::as_str))
+        .unwrap_or(&label)
+        .to_owned();
+
+    Ok(LspCompletion {
+        label,
+        kind,
+        detail,
+        documentation,
+        insert_text,
+    })
+}
+
+/// Flattens a `MarkupContent` object or a plain string.
+fn parse_markup(value: &Value) -> Option<String> {
+    match value {
+        Value::String(text) => Some(text.clone()),
+        Value::Object(object) => object
+            .get("value")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+        _ => None,
+    }
+}
+
+fn parse_workspace_edit(value: &Value, root: &Path) -> Result<Vec<LspTextEdit>, LspError> {
+    if value.is_null() {
+        return Ok(Vec::new());
+    }
+    let Some(object) = value.as_object() else {
+        return Err(LspError::Protocol(
+            "workspace edit must be an object".to_owned(),
+        ));
+    };
+
+    let mut edits = Vec::new();
+
+    if let Some(changes) = object.get("changes") {
+        let changes = changes
+            .as_object()
+            .ok_or_else(|| LspError::Protocol("`changes` must be an object".to_owned()))?;
+        for (uri, raw_edits) in changes {
+            let Some(path) = relative_edit_path(uri, root) else {
+                continue;
+            };
+            let raw_edits = raw_edits
+                .as_array()
+                .ok_or_else(|| LspError::Protocol("`changes` values must be arrays".to_owned()))?;
+            for raw in raw_edits {
+                edits.push(parse_text_edit(raw, &path)?);
+            }
+        }
+    }
+
+    if let Some(document_changes) = object.get("documentChanges") {
+        let document_changes = document_changes
+            .as_array()
+            .ok_or_else(|| LspError::Protocol("`documentChanges` must be an array".to_owned()))?;
+        for change in document_changes {
+            // Resource operations (create/rename/delete) carry no `textDocument`.
+            let Some(text_document) = change.get("textDocument") else {
+                continue;
+            };
+            let uri = text_document
+                .get("uri")
+                .and_then(Value::as_str)
+                .ok_or_else(|| {
+                    LspError::Protocol("document change is missing `textDocument.uri`".to_owned())
+                })?;
+            let Some(path) = relative_edit_path(uri, root) else {
+                continue;
+            };
+            let raw_edits = change
+                .get("edits")
+                .and_then(Value::as_array)
+                .ok_or_else(|| {
+                    LspError::Protocol("document change is missing an `edits` array".to_owned())
+                })?;
+            for raw in raw_edits {
+                edits.push(parse_text_edit(raw, &path)?);
+            }
+        }
+    }
+
+    Ok(edits)
+}
+
+fn relative_edit_path(uri: &str, root: &Path) -> Option<String> {
+    let path = uri_to_path(uri)?;
+    let relative = path.strip_prefix(root).ok()?;
+    Some(relative.to_string_lossy().replace('\\', "/"))
+}
+
+fn parse_formatting(value: &Value, path: &str) -> Result<Vec<LspTextEdit>, LspError> {
+    match value {
+        Value::Null => Ok(Vec::new()),
+        Value::Array(items) => items.iter().map(|raw| parse_text_edit(raw, path)).collect(),
+        _ => Err(LspError::Protocol(
+            "formatting result must be an array or null".to_owned(),
+        )),
+    }
+}
+
+fn parse_text_edit(value: &Value, path: &str) -> Result<LspTextEdit, LspError> {
+    let range = value
+        .get("range")
+        .ok_or_else(|| LspError::Protocol("text edit is missing `range`".to_owned()))?;
+    let start = range
+        .get("start")
+        .ok_or_else(|| LspError::Protocol("text edit is missing `range.start`".to_owned()))?;
+    let end = range
+        .get("end")
+        .ok_or_else(|| LspError::Protocol("text edit is missing `range.end`".to_owned()))?;
+    let new_text = value
+        .get("newText")
+        .and_then(Value::as_str)
+        .ok_or_else(|| LspError::Protocol("text edit is missing `newText`".to_owned()))?
+        .to_owned();
+
+    Ok(LspTextEdit {
+        path: path.to_owned(),
+        start_line: position_field(start, "line")?,
+        start_character: position_field(start, "character")?,
+        end_line: position_field(end, "line")?,
+        end_character: position_field(end, "character")?,
+        new_text,
+    })
+}
+
+fn position_field(value: &Value, field: &str) -> Result<u32, LspError> {
+    value
+        .get(field)
+        .and_then(Value::as_u64)
+        .and_then(|position| u32::try_from(position).ok())
+        .ok_or_else(|| LspError::Protocol(format!("position is missing `{field}`")))
+}
+
 fn position_params(path: &Path, line: u32, character: u32) -> Value {
     json!({
         "textDocument": { "uri": path_to_uri(path) },
@@ -1100,5 +1421,194 @@ mod tests {
     fn finds_executables_on_path() {
         assert!(find_executable("").is_none());
         assert!(find_executable("definitely-not-a-real-lsp-binary").is_none());
+    }
+
+    #[test]
+    fn parses_completion_array_and_list() {
+        let items = parse_completions(&json!([
+            {
+                "label": "len",
+                "kind": 2,
+                "detail": "fn len(&self)",
+                "documentation": "Return the length",
+                "insertText": "len()"
+            },
+            {
+                "label": "push_str",
+                "textEdit": { "newText": "push_str", "range": {} }
+            },
+            {
+                "label": "as_str",
+                "documentation": { "kind": "markdown", "value": "Borrow as `&str`" }
+            }
+        ]))
+        .unwrap();
+
+        assert_eq!(items.len(), 3);
+        assert_eq!(
+            items[0],
+            LspCompletion {
+                label: "len".to_owned(),
+                kind: Some(2),
+                detail: Some("fn len(&self)".to_owned()),
+                documentation: Some("Return the length".to_owned()),
+                insert_text: "len()".to_owned(),
+            }
+        );
+        // `textEdit.newText` wins over the label.
+        assert_eq!(items[1].insert_text, "push_str");
+        assert_eq!(items[1].documentation, None);
+        // Missing insert text falls back to the label.
+        assert_eq!(items[2].insert_text, "as_str");
+        assert_eq!(items[2].documentation.as_deref(), Some("Borrow as `&str`"));
+
+        let list = parse_completions(&json!({
+            "isIncomplete": false,
+            "items": [{ "label": "only" }]
+        }))
+        .unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].label, "only");
+        assert_eq!(list[0].insert_text, "only");
+        assert_eq!(list[0].kind, None);
+    }
+
+    #[test]
+    fn caps_completions_and_rejects_missing_label() {
+        let items: Vec<Value> = (0..(MAX_COMPLETION_ITEMS + 5))
+            .map(|index| json!({ "label": format!("item{index}") }))
+            .collect();
+        let parsed = parse_completions(&Value::Array(items)).unwrap();
+        assert_eq!(parsed.len(), MAX_COMPLETION_ITEMS);
+
+        let error = parse_completions(&json!([{ "detail": "no label" }])).unwrap_err();
+        assert!(matches!(error, LspError::Protocol(_)));
+        let error = parse_completions(&json!({ "isIncomplete": true })).unwrap_err();
+        assert!(matches!(error, LspError::Protocol(_)));
+    }
+
+    #[test]
+    fn parses_workspace_edit_changes_and_filters_outside_root() {
+        let root = Path::new("/tmp/root");
+        let edits = parse_workspace_edit(
+            &json!({
+                "changes": {
+                    "file:///tmp/root/src/lib.rs": [
+                        {
+                            "range": {
+                                "start": { "line": 1, "character": 2 },
+                                "end": { "line": 1, "character": 5 }
+                            },
+                            "newText": "renamed"
+                        }
+                    ],
+                    "file:///tmp/elsewhere/other.rs": [
+                        {
+                            "range": {
+                                "start": { "line": 0, "character": 0 },
+                                "end": { "line": 0, "character": 1 }
+                            },
+                            "newText": "x"
+                        }
+                    ]
+                }
+            }),
+            root,
+        )
+        .unwrap();
+
+        assert_eq!(
+            edits,
+            vec![LspTextEdit {
+                path: "src/lib.rs".to_owned(),
+                start_line: 1,
+                start_character: 2,
+                end_line: 1,
+                end_character: 5,
+                new_text: "renamed".to_owned(),
+            }]
+        );
+    }
+
+    #[test]
+    fn parses_document_changes_and_ignores_resource_operations() {
+        let root = Path::new("/tmp/root");
+        let edits = parse_workspace_edit(
+            &json!({
+                "documentChanges": [
+                    {
+                        "textDocument": { "uri": "file:///tmp/root/a.rs", "version": 3 },
+                        "edits": [
+                            {
+                                "range": {
+                                    "start": { "line": 0, "character": 0 },
+                                    "end": { "line": 0, "character": 1 }
+                                },
+                                "newText": "A"
+                            }
+                        ]
+                    },
+                    {
+                        "kind": "create",
+                        "uri": "file:///tmp/root/new.rs"
+                    },
+                    {
+                        "textDocument": { "uri": "file:///tmp/outside/b.rs" },
+                        "edits": [
+                            {
+                                "range": {
+                                    "start": { "line": 0, "character": 0 },
+                                    "end": { "line": 0, "character": 1 }
+                                },
+                                "newText": "B"
+                            }
+                        ]
+                    }
+                ]
+            }),
+            root,
+        )
+        .unwrap();
+
+        assert_eq!(edits.len(), 1);
+        assert_eq!(edits[0].path, "a.rs");
+        assert_eq!(edits[0].new_text, "A");
+    }
+
+    #[test]
+    fn formatting_handles_null_and_arrays() {
+        let path = "src/lib.rs";
+
+        assert!(parse_formatting(&Value::Null, path).unwrap().is_empty());
+
+        let edits = parse_formatting(
+            &json!([
+                {
+                    "range": {
+                        "start": { "line": 0, "character": 0 },
+                        "end": { "line": 0, "character": 3 }
+                    },
+                    "newText": "fn"
+                }
+            ]),
+            path,
+        )
+        .unwrap();
+        assert_eq!(
+            edits,
+            vec![LspTextEdit {
+                path: path.to_owned(),
+                start_line: 0,
+                start_character: 0,
+                end_line: 0,
+                end_character: 3,
+                new_text: "fn".to_owned(),
+            }]
+        );
+
+        let error = parse_formatting(&json!([{ "newText": "x" }]), path).unwrap_err();
+        assert!(matches!(error, LspError::Protocol(_)));
+        let error = parse_formatting(&json!({}), path).unwrap_err();
+        assert!(matches!(error, LspError::Protocol(_)));
     }
 }

@@ -56,6 +56,8 @@ impl ClientApp {
                     MobileTab::Sessions => self.sidebar(ui),
                     MobileTab::Chat => self.central(ui),
                     MobileTab::Files => self.files_panel(ui),
+                    MobileTab::Editor => self.editor_panel(ui),
+                    MobileTab::Terminal => self.terminal_panel(ui),
                     MobileTab::Diff => self.diff_panel(ui),
                     MobileTab::Sync => self.sync_panel(ui),
                 });
@@ -76,6 +78,19 @@ impl ClientApp {
                     .frame(side_panel_frame(&colors))
                     .show(ui, |ui| self.context_panel(ui));
             }
+            if self.terminal.open {
+                Panel::bottom("smutje-terminal-panel")
+                    .default_size(280.0)
+                    .size_range(120.0..=520.0)
+                    .resizable(true)
+                    .frame(
+                        Frame::new()
+                            .fill(colors.surface)
+                            .stroke(egui::Stroke::new(1.0, colors.border))
+                            .inner_margin(theme::margin(space::SM)),
+                    )
+                    .show(ui, |ui| self.terminal_panel(ui));
+            }
             CentralPanel::default_margins()
                 .frame(
                     Frame::new()
@@ -95,6 +110,7 @@ impl ClientApp {
         let mut refresh = false;
         let mut toggle_left = false;
         let mut toggle_right = false;
+        let mut toggle_terminal = false;
 
         ui.horizontal(|ui| {
             ui.label(
@@ -168,6 +184,13 @@ impl ClientApp {
                     {
                         toggle_right = true;
                     }
+                    if ui
+                        .button(RichText::new("TERM").small())
+                        .on_hover_text("Toggle the terminal panel")
+                        .clicked()
+                    {
+                        toggle_terminal = true;
+                    }
                 }
                 if ui
                     .button(RichText::new("K").small())
@@ -200,6 +223,15 @@ impl ClientApp {
         }
         if toggle_right {
             self.right_open = !self.right_open;
+        }
+        if toggle_terminal {
+            self.terminal.open = !self.terminal.open;
+            if self.terminal.open
+                && self.terminal.terminals.is_empty()
+                && let Some(project) = self.selected_project
+            {
+                self.load_terminals(project);
+            }
         }
     }
 
@@ -506,51 +538,68 @@ impl ClientApp {
             MobileTab::Sessions,
             MobileTab::Chat,
             MobileTab::Files,
+            MobileTab::Editor,
+            MobileTab::Terminal,
             MobileTab::Diff,
             MobileTab::Sync,
         ];
-        let gap = space::SM;
-        let width = (ui.available_width() - gap * 4.0) / 5.0;
-        ui.horizontal(|ui| {
-            for tab in tabs {
-                let active = self.mobile_tab == tab;
-                let button =
-                    egui::Button::new(RichText::new(tab.label()).small().color(if active {
-                        colors.bg
-                    } else {
-                        colors.text
-                    }))
-                    .fill(if active {
-                        colors.accent
-                    } else {
-                        colors.surface_alt
-                    })
-                    .stroke(egui::Stroke::new(1.0, colors.border))
-                    .corner_radius(3)
-                    .min_size(egui::vec2(width.max(40.0), 44.0));
-                if ui.add(button).clicked() {
-                    self.mobile_tab = tab;
-                    match tab {
-                        MobileTab::Files => {
-                            if let Some(project) = self.selected_project {
-                                self.load_tree_root(ui.ctx(), project);
+        let width = 64.0;
+        egui::ScrollArea::horizontal()
+            .id_salt("smutje-mobile-tabs-scroll")
+            .auto_shrink([false, true])
+            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    for tab in tabs {
+                        let active = self.mobile_tab == tab;
+                        let button = egui::Button::new(
+                            RichText::new(tab.label()).small().color(if active {
+                                colors.bg
+                            } else {
+                                colors.text
+                            }),
+                        )
+                        .fill(if active {
+                            colors.accent
+                        } else {
+                            colors.surface_alt
+                        })
+                        .stroke(egui::Stroke::new(1.0, colors.border))
+                        .corner_radius(3)
+                        .min_size(egui::vec2(width, 44.0));
+                        if ui.add(button).clicked() {
+                            self.mobile_tab = tab;
+                            match tab {
+                                MobileTab::Files => {
+                                    if let Some(project) = self.selected_project {
+                                        self.load_tree_root(ui.ctx(), project);
+                                    }
+                                }
+                                MobileTab::Diff => {
+                                    if let Some(project) = self.selected_project {
+                                        self.load_sync_diff(project);
+                                    }
+                                }
+                                MobileTab::Sync => {
+                                    if let Some(project) = self.selected_project {
+                                        self.load_sync(project);
+                                    }
+                                }
+                                MobileTab::Editor => {}
+                                MobileTab::Terminal => {
+                                    if self.terminal.terminals.is_empty()
+                                        && self.terminal.list_pending.is_none()
+                                        && let Some(project) = self.selected_project
+                                    {
+                                        self.load_terminals(project);
+                                    }
+                                }
+                                MobileTab::Sessions | MobileTab::Chat => {}
                             }
                         }
-                        MobileTab::Diff => {
-                            if let Some(project) = self.selected_project {
-                                self.load_sync_diff(project);
-                            }
-                        }
-                        MobileTab::Sync => {
-                            if let Some(project) = self.selected_project {
-                                self.load_sync(project);
-                            }
-                        }
-                        MobileTab::Sessions | MobileTab::Chat => {}
                     }
-                }
-            }
-        });
+                });
+            });
     }
 
     fn central(&mut self, ui: &mut Ui) {
@@ -913,6 +962,8 @@ impl ClientApp {
             self.sessions.clear();
             self.files.reset();
             self.sync.reset();
+            self.editor.reset();
+            self.terminal.reset();
         }
 
         match self.selected_project {

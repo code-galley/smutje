@@ -12,6 +12,6 @@ mod tools;
 mod uri;
 
 pub use config::LspServerConfig;
-pub use manager::{Location, LspError, LspManager};
+pub use manager::{Location, LspCompletion, LspError, LspManager, LspTextEdit};
 pub use tools::language_tools;
 pub use uri::{path_to_uri, uri_to_path};

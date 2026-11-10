@@ -1,0 +1,42 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# Docker Compose deployment for Smutje: server + Postgres.
+#
+# Run from the repository root so the .env file is easy to point at:
+#   cp .env.example .env
+#   docker compose --env-file .env -f deploy/docker-compose.yml up -d --build
+#
+# The build context is the repository root (".."), and the image is built from
+# deploy/Containerfile.
+
+name: smutje
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: smutje-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-smutje}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-smutje}
+      POSTGRES_DB: ${POSTGRES_DB:-smutje}
+    volumes:
+      - smutje-postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
+    networks:
+      - smutje
+    ports:
+      - 5432:5432
+
+volumes:
+  smutje-postgres-data:
+    name: smutje-postgres-data
+
+networks:
+  smutje:
+    name: smutje

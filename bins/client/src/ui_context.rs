@@ -21,7 +21,12 @@ impl ClientApp {
         let mut chosen = self.right_tab;
 
         ui.horizontal(|ui| {
-            for tab in [ContextTab::Files, ContextTab::Diff, ContextTab::Sync] {
+            for tab in [
+                ContextTab::Files,
+                ContextTab::Editor,
+                ContextTab::Diff,
+                ContextTab::Sync,
+            ] {
                 let active = self.right_tab == tab;
                 let button = egui::Button::new(
                     RichText::new(tab.label())
@@ -58,6 +63,7 @@ impl ClientApp {
                         self.load_tree_root(&ctx, project);
                     }
                 }
+                ContextTab::Editor => {}
                 ContextTab::Diff => {
                     if let Some(project) = self.selected_project {
                         self.load_sync_diff(project);
@@ -73,6 +79,7 @@ impl ClientApp {
 
         match self.right_tab {
             ContextTab::Files => self.files_panel(ui),
+            ContextTab::Editor => self.editor_panel(ui),
             ContextTab::Diff => self.diff_panel(ui),
             ContextTab::Sync => self.sync_panel(ui),
         }
@@ -114,21 +121,11 @@ impl ClientApp {
         }
     }
 
-    /// Loads a file into the read-only viewer.
-    pub fn load_file(&mut self, project: ProjectId, path: &str) {
+    /// Opens a file in the editor.
+    pub fn load_file(&mut self, _project: ProjectId, path: &str) {
         self.files.selected = Some(path.to_owned());
-        self.files.file = None;
         self.files.error = None;
-        let api = self.api.clone();
-        let requested = path.to_owned();
-        if let Some(promise) = task::spawn(async move {
-            let result = api.read_file(project, &requested).await;
-            (project, requested, result)
-        }) {
-            self.files.file_pending = Some(promise);
-        } else {
-            self.toast_error("Async runtime unavailable");
-        }
+        self.open_editor_path(path.to_owned());
     }
 
     /// Fetches jj status for a project.
@@ -239,21 +236,6 @@ impl ClientApp {
                 }
                 Err(promise) => {
                     self.files.dir_pending.insert(key, promise);
-                }
-            }
-        }
-
-        if let Some((project, path, result)) = task::take_ready(&mut self.files.file_pending)
-            && self.selected_project == Some(project)
-            && self.files.selected.as_deref() == Some(path.as_str())
-        {
-            match result {
-                Ok(file) => {
-                    self.files.file = Some(file);
-                    self.files.error = None;
-                }
-                Err(error) => {
-                    self.files.error = Some(error.to_string());
                 }
             }
         }
@@ -382,54 +364,22 @@ impl ClientApp {
         ui.add_space(space::SM);
         ui.separator();
         ui.add_space(space::XS);
-
-        let Some(path) = self.files.selected.clone() else {
-            components::hint(
-                ui,
-                "Select a file to view it here. The viewer is read-only; edits go through the agent.",
-                &colors,
-            );
-            return;
-        };
-
-        ui.horizontal(|ui| {
-            ui.add(
-                Label::new(RichText::new(&path).monospace().strong().color(colors.text)).truncate(),
-            );
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.small_button("copy").clicked() {
-                    ui.ctx().copy_text(path.clone());
-                }
-                if let Some(file) = &self.files.file {
-                    ui.label(
-                        RichText::new(format!(
-                            "{} lines · {}",
-                            file.content.lines().count(),
-                            components::format_bytes(file.content.len() as u64)
-                        ))
-                        .small()
-                        .color(colors.muted),
-                    );
-                }
-            });
-        });
-        ui.add_space(space::XS);
-
-        if self.files.file_pending.is_some() {
+        components::hint(
+            ui,
+            "Select a file to open it in the editor. Edits are saved through the server.",
+            &colors,
+        );
+        if let Some(path) = self.files.selected.clone() {
+            ui.add_space(space::XS);
             ui.horizontal(|ui| {
-                ui.spinner();
-                components::hint(ui, "Loading file", &colors);
+                ui.add(
+                    Label::new(RichText::new(&path).monospace().strong().color(colors.text))
+                        .truncate(),
+                );
+                if ui.small_button("Open editor").clicked() {
+                    self.open_editor_path(path);
+                }
             });
-            return;
-        }
-
-        if let Some(file) = &self.files.file {
-            ScrollArea::vertical()
-                .id_salt("file-viewer")
-                .auto_shrink([false, false])
-                .show(ui, |ui| {
-                    components::render_code(ui, &file.path, &file.content, &colors);
-                });
         }
     }
 
@@ -529,6 +479,7 @@ impl ClientApp {
             components::error_banner(ui, &colors, error);
         }
 
+        let mut hunk_actions: Vec<(String, Vec<(usize, bool)>)> = Vec::new();
         ScrollArea::vertical()
             .id_salt("diff-panel")
             .auto_shrink([false, false])
@@ -600,10 +551,46 @@ impl ClientApp {
                                     &colors,
                                 );
                             });
+                            let current = self
+                                .editor
+                                .store
+                                .get(std::path::Path::new(&live.path))
+                                .map(|document| document.buffer.text());
+                            let disk = self
+                                .editor
+                                .tabs
+                                .get(&live.path)
+                                .and_then(|tab| tab.disk_text.clone());
+                            ui.add_space(space::XS);
+                            components::section(ui, "Hunks", &colors);
+                            match (current, disk) {
+                                (Some(current), Some(disk)) => {
+                                    let actions = crate::ui_editor::live_diff_hunks_ui(
+                                        ui, &live.path, &current, &disk, &colors,
+                                    );
+                                    if !actions.is_empty() {
+                                        hunk_actions.push((live.path.clone(), actions));
+                                    }
+                                }
+                                (Some(_), None) => {
+                                    components::hint(ui, "Loading the disk version...", &colors);
+                                }
+                                _ => {
+                                    components::hint(
+                                        ui,
+                                        "Open this file in the editor to accept hunks.",
+                                        &colors,
+                                    );
+                                }
+                            }
                         });
                     ui.add_space(space::SM);
                 }
             });
+
+        for (path, actions) in hunk_actions {
+            crate::ui_editor::apply_hunk_actions(self, &path, &actions);
+        }
     }
 
     fn sync_file_ui(&self, ui: &mut Ui, file: &SyncFileDiff, colors: &Colors) {

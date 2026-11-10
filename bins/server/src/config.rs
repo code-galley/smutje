@@ -117,8 +117,9 @@ impl Settings {
         }
 
         let data_dir = env_or("SMUTJE_DATA_DIR", file.data_dir)
+            .filter(|value| !value.trim().is_empty())
             .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from("./data"));
+            .unwrap_or_else(default_data_dir);
         let default_model = env_or("SMUTJE_MODEL", file.default_model).filter(|m| !m.is_empty());
         let mock_script = env_or("SMUTJE_MOCK_SCRIPT", file.mock_script)
             .filter(|value| !value.is_empty())
@@ -238,6 +239,12 @@ impl Settings {
             allowed_redirects: Vec::new(),
         }
     }
+}
+
+fn default_data_dir() -> PathBuf {
+    dirs::data_local_dir()
+        .map(|dir| dir.join("smutje"))
+        .unwrap_or_else(|| std::env::temp_dir().join("smutje"))
 }
 
 fn env_flag(key: &str, fallback: Option<bool>) -> Option<bool> {

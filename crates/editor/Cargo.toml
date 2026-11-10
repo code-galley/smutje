@@ -13,3 +13,22 @@ description = "Zed-like editor core: rope buffer, tree-sitter, LSP bridge, and k
 
 [lints]
 workspace = true
+
+[features]
+default = []
+# Native-only syntax highlighting. Never enabled for the wasm32 build.
+tree-sitter = ["dep:tree-sitter", "dep:tree-sitter-rust"]
+
+[dependencies]
+diffy = { workspace = true }
+fuzzy-matcher = { workspace = true }
+ropey = { workspace = true }
+smutje-protocol = { workspace = true }
+thiserror = { workspace = true }
+# tree-sitter-rust 0.24 ships an ABI-15 grammar; the tree-sitter 0.25 runtime
+# accepts it (0.24 only accepts ABI 13..=14, which fails with LanguageError).
+tree-sitter = { workspace = true, optional = true }
+tree-sitter-rust = { workspace = true, optional = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

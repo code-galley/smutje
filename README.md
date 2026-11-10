@@ -21,7 +21,7 @@ status in [`docs/progress.md`](docs/progress.md).
 
 ## Status
 
-Phases 1–6 are implemented.
+Phases 1–7 are implemented.
 
 Phase 1 (workspace, protocol, core server):
 
@@ -92,7 +92,20 @@ Phase 6 (egui desktop and web clients):
   at `/` with SPA fallback and optional CORS for a separate dev origin.
 - Git URL project import through jj (when sync is enabled).
 
-Editor/terminal, debugger, handoff, and mobile arrive in Phases 7–10. Known gaps
+Phase 7 (editor and terminal):
+
+- Wasm-safe editor core (rope buffer, undo/redo, selections, diff hunks, fuzzy
+  matching, Vim subset, tree-sitter Rust highlighting native / deterministic
+  fallback on wasm) and terminal core (vt100 screen, scrollback ring, PTY).
+- Server LSP endpoints for completion, hover, definition, references, rename,
+  format, and diagnostics; project terminal registry with PTY streaming over a
+  dedicated WebSocket.
+- Client editor tabs with save/dirty state, completion popups, diagnostics,
+  rename/format, fuzzy finder, Vim mode, send-selection-to-agent, agent-edit
+  reload and per-hunk accept/reject, plus a multi-terminal panel with colors,
+  input, resize, and send-output-to-agent.
+
+Debugger, handoff, and mobile arrive in Phases 8–10. Known gaps
 (OIDC ID-token verification, live Bluesky automation, desktop executor
 embedding, uploads, text shaping, native Bedrock/Vertex, models.dev metadata,
 MCP OAuth, mandatory sandbox default, jj CLI instead of jj-lib) are listed in
@@ -244,6 +257,12 @@ Build the browser client and serve it from the Rust server:
 SMUTJE_WEB_DIR=bins/client/dist cargo run -p smutje-server
 ```
 
+Editor and terminal acceptance (requires rust-analyzer):
+
+```sh
+bash scripts/editor-e2e.sh   # diagnostics, completion, format, PTY command
+```
+
 `scripts/web-e2e.sh` builds and serves the wasm client and checks the SPA entry
 point and fallback. `scripts/e2e.sh` runs the compose deployment end to end.
 
@@ -259,6 +278,11 @@ docker run --rm -d --name smutje-db \
 
 cargo run -p smutje-server
 ```
+
+Local runs store project workspaces under the platform data directory
+(`~/Library/Application Support/smutje` on macOS, `~/.local/share/smutje` on
+Linux) unless `SMUTJE_DATA_DIR` is set; the compose files default to `/data`.
+An empty `SMUTJE_DATA_DIR` falls back to the platform path.
 
 Configuration comes from environment variables (`SMUTJE_LISTEN`,
 `DATABASE_URL`, `SMUTJE_DEV_TOKEN`, `SMUTJE_DEV_USER`, `SMUTJE_EVENT_BUFFER`,
@@ -289,7 +313,7 @@ bins/     server, client, devcli, mock-mcp, mock-auth (test helpers)
 deploy/   Containerfile, compose files, Traefik and Quadlet examples
 docs/     spec.md, decisions.md, progress.md, releasing.md
 scripts/  e2e.sh, agent-e2e.sh, mcp-e2e.sh, lsp-e2e.sh, sync-e2e.sh,
-          auth-e2e.sh, web-e2e.sh
+          auth-e2e.sh, web-e2e.sh, editor-e2e.sh
 tests/    fixtures (scripted mock provider)
 ```
 

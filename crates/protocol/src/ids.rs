@@ -25,6 +25,12 @@ macro_rules! uuid_id {
             pub const fn as_uuid(self) -> Uuid {
                 self.0
             }
+
+            /// The nil UUID, useful as a placeholder.
+            #[must_use]
+            pub const fn nil() -> Self {
+                Self(Uuid::nil())
+            }
         }
 
         impl From<Uuid> for $name {
@@ -84,6 +90,10 @@ uuid_id! {
 uuid_id! {
     /// Identifier of a single message part.
     PartId
+}
+uuid_id! {
+    /// Identifier of an interactive terminal session.
+    TerminalId
 }
 
 /// Monotonically increasing identifier of an entry in the server event log.

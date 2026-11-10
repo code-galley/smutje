@@ -439,3 +439,65 @@ Light, and System) with cream backgrounds, white surfaces, navy text, and rust
 accents; secondary text is darkened so it stays readable. Diff/error/selection
 colours keep non-colour signals (+/− glyphs, labels) and Dark/Light are
 unchanged. The emblem is sized square with linear filtering to avoid distortion.
+
+## 2026-11-10 — Phase 7: editor core and highlighting
+
+`crates/editor` is UI-agnostic and wasm-safe: ropey buffers with change
+reporting and undo/redo, selection/multi-cursor sets, diffy-based hunks,
+fuzzy matching, a keymap plus a small Vim normal/insert implementation, and a
+tab store. Syntax highlighting uses a deterministic token classifier by default
+(works on wasm) and a tree-sitter Rust highlighter behind the native
+`tree-sitter` feature. The tree-sitter runtime is pinned to 0.25 because
+`tree-sitter-rust` 0.24 emits ABI 15, which the 0.24 runtime rejects; the
+grammar crate has no runtime dependency of its own.
+
+The client keeps a `String` mirror for the egui text widget and applies a
+minimal replacement to the rope buffer when the mirror changes. egui's undo is
+suppressed in favour of `Buffer` undo/redo; multiple disjoint edits in one frame
+collapse into one replacement, and visual-line alignment for wrapped lines is
+best-effort. This trade-off avoids writing a custom text-edit widget in this
+phase; the buffer remains the source of truth for save, dirty state, hunks, and
+external reloads.
+
+## 2026-11-10 — Phase 7: terminal architecture
+
+Server-side terminals are PTYs spawned through the sandbox abstraction:
+`Sandbox::interactive_command()` returns the argv (local `sh`, or
+`podman/docker exec -i -t -w <workspace> <container> sh`), and
+`crates/terminal` wraps it with `portable-pty`. The executor keeps a per-project
+registry with a 1 MiB drop-oldest raw output buffer (absolute byte offsets) and
+a broadcast channel; a controller WebSocket receives terminal info, optional
+scrollback replay, live base64 output, and exit frames, and sends base64 input,
+resize, and close. Terminal sockets do not repeat the generic event-stream
+hello; they are a separate, session-oriented protocol.
+
+`crates/terminal` also exposes a wasm-safe vt100 screen used by both the server
+and the browser client. The client reconnects with `after=0` and rebuilds the
+screen from replay, and renders only the viewport in this phase (scrollback
+scrolling, bold weights, and perfect wide-glyph alignment are follow-ups).
+
+## 2026-11-10 — Phase 7: LSP endpoints and editor semantics
+
+The editor talks to language servers only through the executor's
+`/api/v1/projects/{id}/lsp/*` endpoints. Protocol positions are 0-based (LSP
+convention); the existing `LspManager` hover/definition/references API is
+1-based, so the server converts explicitly. Diagnostics are converted from the
+tool-oriented 1-based `FileDiagnostic` into editor ranges. Completion, rename,
+and formatting return capability-aware empty results when a server does not
+advertise them.
+
+Agent edits arrive as `file_diff` events. Open buffers are never overwritten
+silently: a stale banner offers Reload or Keep mine, and the Diff tab computes
+hunks between the buffer and disk so each hunk can be accepted into the buffer
+or left alone. Rejecting a hunk keeps it visible; it does not rewrite the file.
+
+## 2026-11-10 — Data directory defaults and read-only launch environments
+
+The server originally defaulted `SMUTJE_DATA_DIR` to `./data`, which fails when
+the binary is launched from a read-only working directory (observed with an
+external launcher) or when a container-oriented `.env` sets `/data` on macOS.
+The default is now the platform data directory
+(`dirs::data_local_dir()/smutje`, falling back to a temp directory), and an
+empty `SMUTJE_DATA_DIR` is treated as unset. Initialisation errors now name the
+directory and tell the operator to set `SMUTJE_DATA_DIR` to a writable path.
+Compose still passes `/data` explicitly and mounts a volume there.

@@ -192,6 +192,19 @@ impl Sandbox for ContainerSandbox {
 
         run_command(command, request.timeout, request.max_output_bytes).await
     }
+
+    fn interactive_command(&self) -> Vec<String> {
+        vec![
+            self.config.runtime.binary().to_owned(),
+            "exec".to_owned(),
+            "-i".to_owned(),
+            "-t".to_owned(),
+            "-w".to_owned(),
+            self.config.workspace_path.display().to_string(),
+            self.config.container_name.clone(),
+            "sh".to_owned(),
+        ]
+    }
 }
 
 /// Arguments for `runtime run` that create the sandbox container.
@@ -278,6 +291,27 @@ mod tests {
             .position(|arg| arg == "smutje/base:latest")
             .unwrap();
         assert!(memory < image);
+    }
+
+    #[test]
+    fn interactive_command_execs_into_the_container() {
+        let sandbox = ContainerSandbox {
+            id: "podman:test".into(),
+            config: config(),
+        };
+        assert_eq!(
+            sandbox.interactive_command(),
+            vec![
+                "podman",
+                "exec",
+                "-i",
+                "-t",
+                "-w",
+                "/workspace",
+                "smutje-test",
+                "sh",
+            ]
+        );
     }
 
     #[test]

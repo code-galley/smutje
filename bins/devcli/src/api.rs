@@ -148,6 +148,42 @@ impl ApiClient {
         Ok(())
     }
 
+    /// `POST /api/v1/projects/{id}/terminals`
+    pub async fn create_terminal(
+        &self,
+        project_id: ProjectId,
+        cols: u16,
+        rows: u16,
+    ) -> Result<smutje_protocol::TerminalInfo> {
+        let body = smutje_protocol::CreateTerminalRequest {
+            session_id: None,
+            title: Some("devcli".to_string()),
+            cols,
+            rows,
+        };
+        let text = self
+            .send(
+                self.http
+                    .post(self.endpoint(&format!("/api/v1/projects/{project_id}/terminals")))
+                    .json(&body),
+            )
+            .await?;
+        serde_json::from_str(&text).context("decoding terminal response")
+    }
+
+    /// `DELETE /api/v1/projects/{id}/terminals/{terminal_id}`
+    pub async fn delete_terminal(
+        &self,
+        project_id: ProjectId,
+        terminal_id: smutje_protocol::TerminalId,
+    ) -> Result<()> {
+        self.send(self.http.delete(self.endpoint(&format!(
+            "/api/v1/projects/{project_id}/terminals/{terminal_id}"
+        ))))
+        .await?;
+        Ok(())
+    }
+
     /// `GET /api/v1/projects/{id}/sync`
     pub async fn sync_status(&self, project_id: ProjectId) -> Result<serde_json::Value> {
         let text = self

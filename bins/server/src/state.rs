@@ -48,6 +48,8 @@ pub struct AppState {
     pub auth_client: Arc<AuthClient>,
     /// Token, device, and login-state service.
     pub auth_svc: Arc<AuthService>,
+    /// Interactive terminal sessions.
+    pub terminals: Arc<crate::terminals::TerminalRegistry>,
     /// Permission prompts routed to controllers.
     pub broker: Arc<ServerPermissionBroker>,
     /// Persistence adapter for the agent loop.
@@ -109,7 +111,12 @@ impl AppState {
             None => None,
         };
         let workspace_root = settings.data_dir.join("projects");
-        std::fs::create_dir_all(&workspace_root)?;
+        std::fs::create_dir_all(&workspace_root).with_context(|| {
+            format!(
+                "creating data directory {} (set SMUTJE_DATA_DIR to a writable path)",
+                workspace_root.display()
+            )
+        })?;
         let todos = Arc::new(MemoryTodoStore::default());
         let tooling = Arc::new(crate::tooling::ToolingCache::default());
         let sync = if settings.sync_enabled {
@@ -142,6 +149,7 @@ impl AppState {
             sync,
             auth_client,
             auth_svc,
+            terminals: Arc::new(crate::terminals::TerminalRegistry::default()),
             broker,
             agent_store,
             todos,

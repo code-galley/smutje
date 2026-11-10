@@ -147,7 +147,7 @@ pub async fn tree(
     }))
 }
 
-fn safe_join(root: &FsPath, relative: &str) -> Result<PathBuf, ApiError> {
+pub(crate) fn safe_join(root: &FsPath, relative: &str) -> Result<PathBuf, ApiError> {
     if relative.trim().is_empty() {
         return Err(ApiError::BadRequest("path must not be empty".into()));
     }

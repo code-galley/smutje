@@ -350,6 +350,70 @@ Verified on 2026-11-10:
 - Advanced text shaping (ligatures/CJK/RTL) and the cosmic-text/parley decision
   remain open; the client uses egui's default text renderer for now.
 
+## Phase 7 — Editor and Terminal
+
+- [x] `crates/editor`: rope buffer with undo/redo and change reporting,
+      selections/multi-cursor sets, unified-diff hunks with accept, fuzzy
+      matching, keymap + Vim normal/insert subset, open-tab store, deterministic
+      line highlighter and a feature-gated tree-sitter Rust highlighter; default
+      build is wasm-safe.
+- [x] `crates/terminal`: wasm-safe vt100 screen (colours/attrs/cursor/title),
+      drop-oldest scrollback ring buffer with byte offsets, base64 codec, and a
+      native `portable-pty` wrapper (write/resize/kill/exit) target-gated out of
+      wasm. Sandbox gained `interactive_command()` (local `sh`, container
+      `podman/docker exec -it -w … sh`) so PTYs stay behind the sandbox
+      abstraction.
+- [x] LSP extensions: completion, rename, and formatting with capability
+      tracking and pure conversion parsers; live rust-analyzer completion and
+      formatting tests.
+- [x] Server: editor endpoints for completion/hover/definition/references/
+      rename/format/diagnostics, owned and path-jailed; terminal registry with
+      project-scoped create/list/delete, PTY output broadcast, scrollback replay,
+      and a terminal WebSocket carrying input/resize/close and output/exit.
+- [x] Client editor: per-file tabs, dirty/save/close, line numbers, current-line
+      highlight, syntax highlighting (tree-sitter native, fallback on wasm),
+      completion popup, hover, definition/references, rename, format, diagnostics
+      gutter/problems, fuzzy file finder, Vim toggle, send-selection-to-agent,
+      agent-edit stale Reload/Keep bar, and per-hunk Accept/Reject in the diff tab.
+- [x] Client terminal: desktop bottom panel and narrow tab, multiple terminals,
+      WS streaming and replay, VT rendering with colours/attrs/cursor, keyboard
+      and paste input, debounced resize, create/list/delete, send-output-to-agent.
+- [x] Settings toggles for Vim mode, format on save, diagnostics, completion,
+      and terminal font size; responsive tabs with 44 px touch targets.
+- [x] `scripts/editor-e2e.sh` and CI job.
+
+**Acceptance (Phase 7):** on the web client, open a file from a
+desktop-executed project, edit it with rust-analyzer completions, run
+`cargo test` in a sandbox terminal, and see agent edits live.
+
+Verified on 2026-11-10:
+
+- `cargo test --workspace` — 368 tests, 0 failed (backend 346, client 22).
+- `scripts/editor-e2e.sh` — pass: rust-analyzer diagnostics for a broken Rust
+  file, completion after `s.` returning String methods, formatting edits, and a
+  PTY command (`echo $((6*7))` -> `42`) over the terminal WebSocket.
+- `trunk build` (wasm) and `scripts/web-e2e.sh` — pass with the editor/terminal
+  bundle served by the Rust server.
+- `cargo fmt`, `clippy -D warnings`, wasm32 client build, `cargo deny` — green.
+
+### Deviations and gaps
+
+- The visual end-to-end run (web editor + completion popup + terminal + live
+  agent edits side by side) was not possible headlessly; server-side LSP and PTY
+  behavior is covered by `editor-e2e.sh`, and the client compiles/serves.
+- Editor UI: the text widget keeps a `String` mirror and applies minimal
+  replacements to the rope; egui's own undo is bypassed in favour of
+  `Buffer` undo/redo. Disjoint edits in one frame collapse into one replacement.
+  Line numbers are logical (wrapped visual lines can drift), there is no
+  horizontal scrolling, and completion inserts without replacing the typed
+  prefix. Split panes and project-wide search are not implemented.
+- Vim supports Normal/Insert only; Visual mode is not wired.
+- Terminal is viewport-only (no scrollback scrolling), bold is approximated,
+  wide/CJK glyph alignment is best-effort, and container PTY execution is
+  untested beyond command construction (local PTY is covered).
+- Project switching discards unsaved editor buffers without a prompt.
+- Per-hunk Reject keeps the hunk listed; it only leaves the buffer untouched.
+
 ## Open follow-ups
 
 - SQLite support for `crates/storage` (schema translation, second migration set,

@@ -67,6 +67,8 @@ impl ClientApp {
             self.close_session();
             self.files.reset();
             self.sync.reset();
+            self.editor.reset();
+            self.terminal.reset();
         }
 
         self.login.error = None;
@@ -154,6 +156,8 @@ impl ClientApp {
         self.close_session();
         self.files.reset();
         self.sync.reset();
+        self.editor.reset();
+        self.terminal.reset();
 
         self.me = Some(MeResponse {
             user: session.user,
@@ -202,6 +206,8 @@ impl ClientApp {
         self.close_session();
         self.files.reset();
         self.sync.reset();
+        self.editor.reset();
+        self.terminal.reset();
         self.settings_data = SettingsState::default();
         self.dialog = Dialog::None;
         self.login.token_input.clear();

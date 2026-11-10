@@ -12,20 +12,24 @@
 
 pub mod api;
 pub mod auth;
+pub mod editor;
 pub mod event;
 pub mod ids;
 pub mod model;
 pub mod provider;
 pub mod sync;
+pub mod terminal;
 pub mod wire;
 
 pub use api::*;
 pub use auth::*;
+pub use editor::*;
 pub use event::{Event, EventPayload, PermissionDecision, PermissionPrompt};
-pub use ids::{DeviceId, EventId, MessageId, PartId, ProjectId, SessionId, UserId};
+pub use ids::{DeviceId, EventId, MessageId, PartId, ProjectId, SessionId, TerminalId, UserId};
 pub use model::*;
 pub use provider::*;
 pub use sync::*;
+pub use terminal::*;
 pub use wire::*;
 
 /// Version of the wire protocol implemented by this crate.

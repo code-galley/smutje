@@ -9,7 +9,6 @@ use smutje_agent::{
 };
 use smutje_config::ConfigLoader;
 use smutje_protocol::{EventPayload, Part, PartId, Session, SessionId, SessionStatus};
-use smutje_sandbox::{ContainerConfig, ContainerRuntime, ContainerSandbox, LocalSandbox, Sandbox};
 use uuid::Uuid;
 
 use smutje_storage::{ProjectRepository, SessionRepository};
@@ -105,7 +104,7 @@ async fn run_turn(state: &AppState, session_id: SessionId) -> Result<()> {
         }
     }
 
-    let sandbox = make_sandbox(state, project.id, &workspace).await;
+    let sandbox = crate::sandbox_setup::for_project(state, project.id, &workspace).await;
     let permissions = Arc::new(PermissionEngine::new(
         config.config.permission.clone(),
         state.broker.clone(),
@@ -163,51 +162,6 @@ async fn run_turn(state: &AppState, session_id: SessionId) -> Result<()> {
         }
     }
     Ok(())
-}
-
-async fn make_sandbox(
-    state: &AppState,
-    project_id: smutje_protocol::ProjectId,
-    workspace: &std::path::Path,
-) -> Arc<dyn Sandbox> {
-    let Some(image) = state.settings.sandbox_image.clone() else {
-        tracing::warn!(
-            project = %project_id,
-            "SMUTJE_SANDBOX_IMAGE is unset; running tools in the working copy without a \
-             container sandbox (development mode)"
-        );
-        return Arc::new(LocalSandbox::new(workspace));
-    };
-    let runtime = detect_runtime().await;
-    let config = ContainerConfig::new(runtime, image, format!("smutje-{project_id}"), workspace);
-    match ContainerSandbox::start(config).await {
-        Ok(sandbox) => Arc::new(sandbox),
-        Err(error) => {
-            tracing::warn!(
-                project = %project_id,
-                %error,
-                "container sandbox unavailable; falling back to the local working copy"
-            );
-            Arc::new(LocalSandbox::new(workspace))
-        }
-    }
-}
-
-async fn detect_runtime() -> ContainerRuntime {
-    for (runtime, binary) in [
-        (ContainerRuntime::Podman, "podman"),
-        (ContainerRuntime::Docker, "docker"),
-    ] {
-        if tokio::process::Command::new(binary)
-            .arg("--version")
-            .output()
-            .await
-            .is_ok_and(|output| output.status.success())
-        {
-            return runtime;
-        }
-    }
-    ContainerRuntime::Podman
 }
 
 async fn append_reply(state: &AppState, session_id: SessionId, text: String) {

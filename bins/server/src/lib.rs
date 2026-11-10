@@ -16,8 +16,10 @@ pub mod error;
 pub mod mock;
 pub mod providers_setup;
 pub mod routes;
+pub mod sandbox_setup;
 pub mod state;
 pub mod sync_service;
+pub mod terminals;
 pub mod tooling;
 pub mod turn;
 

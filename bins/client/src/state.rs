@@ -2,14 +2,19 @@
 //! Serializable preferences and in-memory UI state.
 
 use std::collections::{HashMap, HashSet};
+use std::ops::Range;
 
+use ewebsock::{WsReceiver, WsSender};
 use poll_promise::Promise;
 use serde::{Deserialize, Serialize};
+use smutje_editor::{EditorStore, LineHighlights, VimEditor};
 use smutje_protocol::{
-    AuthSessionResponse, Device, DeviceId, FileTree, LoginProviderInfo, LoginStartResponse,
-    ModelInfo, Project, ProjectId, ProviderCredentialStatus, ProviderSummary, ReadFileResponse,
-    Session, SessionId, SyncCheckpointResponse, SyncDiffResponse, SyncStatus,
+    AuthSessionResponse, CodeLocation, CompletionItem, Device, DeviceId, EditorDiagnostic,
+    FileTree, LoginProviderInfo, LoginStartResponse, ModelInfo, Project, ProjectId,
+    ProviderCredentialStatus, ProviderSummary, ReadFileResponse, Session, SessionId,
+    SyncCheckpointResponse, SyncDiffResponse, SyncStatus, TerminalId, TerminalInfo,
 };
+use smutje_terminal::TerminalScreen;
 
 use crate::{api::ApiResult, platform, theme::ThemeChoice};
 
@@ -36,6 +41,16 @@ pub struct Persisted {
     pub show_reasoning: bool,
     /// Whether unchanged diff context is collapsed.
     pub compact_diffs: bool,
+    /// Whether Vim key handling is enabled.
+    pub vim_mode: bool,
+    /// Whether files are formatted before saving.
+    pub format_on_save: bool,
+    /// Whether editor diagnostics are requested.
+    pub diagnostics_enabled: bool,
+    /// Whether completion is requested.
+    pub completion_enabled: bool,
+    /// Terminal font size in points.
+    pub terminal_font_size: f32,
     /// Last selected project.
     pub selected_project: Option<ProjectId>,
     /// Last selected session.
@@ -53,6 +68,11 @@ impl Default for Persisted {
             font_size: 13.0,
             show_reasoning: true,
             compact_diffs: true,
+            vim_mode: false,
+            format_on_save: false,
+            diagnostics_enabled: true,
+            completion_enabled: true,
+            terminal_font_size: 12.0,
             selected_project: None,
             selected_session: None,
         }
@@ -114,9 +134,11 @@ pub enum Dialog {
 /// Right context panel tab.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ContextTab {
-    /// File tree and viewer.
+    /// File tree and editor.
     #[default]
     Files,
+    /// Editable file tabs.
+    Editor,
     /// Working-copy and live diffs.
     Diff,
     /// jj change log.
@@ -129,6 +151,7 @@ impl ContextTab {
     pub const fn label(self) -> &'static str {
         match self {
             Self::Files => "FILES",
+            Self::Editor => "EDITOR",
             Self::Diff => "DIFF",
             Self::Sync => "JJ",
         }
@@ -145,6 +168,10 @@ pub enum MobileTab {
     Chat,
     /// File tree.
     Files,
+    /// Editable files.
+    Editor,
+    /// Terminal.
+    Terminal,
     /// Diff view.
     Diff,
     /// jj log.
@@ -159,6 +186,8 @@ impl MobileTab {
             Self::Sessions => "Sessions",
             Self::Chat => "Chat",
             Self::Files => "Files",
+            Self::Editor => "Editor",
+            Self::Terminal => "Terminal",
             Self::Diff => "Diff",
             Self::Sync => "jj",
         }
@@ -254,10 +283,6 @@ pub struct FilesState {
     pub expanded: HashSet<String>,
     /// Selected file path.
     pub selected: Option<String>,
-    /// Loaded file contents.
-    pub file: Option<ReadFileResponse>,
-    /// File request in flight.
-    pub file_pending: Option<Promise<(ProjectId, String, ApiResult<ReadFileResponse>)>>,
     /// Last file/tree error.
     pub error: Option<String>,
 }
@@ -424,5 +449,375 @@ impl PaletteState {
         self.query.clear();
         self.selected = 0;
         self.focus = true;
+    }
+}
+
+/// Per-tab editor view data, kept next to the rope buffer in `EditorStore`.
+pub struct EditorTabState {
+    /// Project-relative path.
+    pub path: String,
+    /// Mirror string bound to the egui `TextEdit`.
+    pub text: String,
+    /// Diagnostics for this file.
+    pub diagnostics: Vec<EditorDiagnostic>,
+    /// Whether the agent changed this file on disk.
+    pub stale: bool,
+    /// Last disk contents, used for stale reloads and hunk accept/reject.
+    pub disk_text: Option<String>,
+    /// Character offset to focus after the next frame.
+    pub pending_cursor: Option<usize>,
+    /// Selected character range from the last frame.
+    pub selection: Option<Range<usize>>,
+    /// Last known caret character offset.
+    pub caret: usize,
+    /// Last known caret screen position, used to anchor popups.
+    pub caret_pos: egui::Pos2,
+    /// Time of the last edit, for diagnostics debounce.
+    pub last_edit_at: f64,
+    /// Whether diagnostics should be requested for the current text.
+    pub diagnostics_due: bool,
+    /// Cached syntax spans.
+    pub highlights: Vec<LineHighlights>,
+    /// Buffer version that produced `highlights`.
+    pub highlights_version: u64,
+}
+
+impl EditorTabState {
+    /// Creates tab state for a freshly loaded document.
+    #[must_use]
+    pub fn new(path: String, text: String) -> Self {
+        Self {
+            path,
+            text,
+            diagnostics: Vec::new(),
+            stale: false,
+            disk_text: None,
+            pending_cursor: None,
+            selection: None,
+            caret: 0,
+            caret_pos: egui::Pos2::ZERO,
+            last_edit_at: -1.0,
+            diagnostics_due: true,
+            highlights: Vec::new(),
+            highlights_version: u64::MAX,
+        }
+    }
+}
+
+/// A location popup kind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LocationKind {
+    /// Go-to-definition results.
+    Definition,
+    /// Find-references results.
+    References,
+}
+
+impl LocationKind {
+    /// Popup title.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Definition => "Definitions",
+            Self::References => "References",
+        }
+    }
+}
+
+/// Completion popup anchored at the caret.
+pub struct CompletionPopup {
+    /// File the completion belongs to.
+    pub path: String,
+    /// Candidates.
+    pub items: Vec<CompletionItem>,
+    /// Selected row.
+    pub selected: usize,
+    /// Screen anchor.
+    pub anchor: egui::Pos2,
+}
+
+/// Definition/reference popup.
+pub struct LocationsPopup {
+    /// File the request came from.
+    pub path: String,
+    /// Kind of locations.
+    pub kind: LocationKind,
+    /// Results.
+    pub locations: Vec<CodeLocation>,
+}
+
+/// Hover popup anchored at the caret.
+pub struct HoverPopup {
+    /// File the hover belongs to.
+    pub path: String,
+    /// Rendered hover text.
+    pub text: String,
+    /// Screen anchor.
+    pub anchor: egui::Pos2,
+}
+
+/// In-flight completion request.
+pub type CompletionTask = Promise<(
+    String,
+    usize,
+    egui::Pos2,
+    ApiResult<smutje_protocol::CompletionResponse>,
+)>;
+
+/// Editor state: open buffers, transient popups, and in-flight requests.
+pub struct EditorState {
+    /// Rope-backed open documents.
+    pub store: EditorStore,
+    /// Per-path UI state.
+    pub tabs: HashMap<String, EditorTabState>,
+    /// File finder visibility.
+    pub finder_open: bool,
+    /// File finder query.
+    pub finder_query: String,
+    /// File finder selection.
+    pub finder_selected: usize,
+    /// Flattened project paths used by the finder.
+    pub finder_paths: Vec<String>,
+    /// Completion popup.
+    pub completion: Option<CompletionPopup>,
+    /// Definition/reference popup.
+    pub locations: Option<LocationsPopup>,
+    /// Hover popup.
+    pub hover: Option<HoverPopup>,
+    /// Rename dialog target.
+    pub rename_path: Option<String>,
+    /// Rename dialog value.
+    pub rename_value: String,
+    /// Dirty close confirmation.
+    pub close_confirm: Option<String>,
+    /// Status/error line shown above the editor.
+    pub message: Option<String>,
+    /// Vim key state.
+    pub vim: VimEditor,
+    /// File reads for newly opened tabs.
+    pub pending_read: HashMap<String, Promise<(String, ApiResult<ReadFileResponse>)>>,
+    /// Save in flight, with the saved path.
+    pub pending_save: Option<Promise<(String, ApiResult<smutje_protocol::WriteFileResponse>)>>,
+    /// Diagnostics in flight, with path and buffer version.
+    pub pending_diagnostics:
+        HashMap<String, Promise<(String, u64, ApiResult<smutje_protocol::DiagnosticsResponse>)>>,
+    /// Completion request in flight.
+    pub pending_completion: Option<CompletionTask>,
+    /// Hover request in flight.
+    pub pending_hover: Option<
+        Promise<(
+            String,
+            egui::Pos2,
+            ApiResult<smutje_protocol::HoverResponse>,
+        )>,
+    >,
+    /// Definition/reference request in flight.
+    pub pending_locations: Option<
+        Promise<(
+            String,
+            LocationKind,
+            ApiResult<smutje_protocol::LocationsResponse>,
+        )>,
+    >,
+    /// Rename workspace edit in flight.
+    pub pending_rename:
+        Option<Promise<(String, ApiResult<smutje_protocol::WorkspaceEditResponse>)>>,
+    /// Format response in flight, with path and whether to save afterwards.
+    pub pending_format: Option<Promise<(String, bool, ApiResult<smutje_protocol::FormatResponse>)>>,
+    /// Edits waiting for a file to finish loading.
+    pub pending_edits: HashMap<String, Vec<smutje_protocol::TextEdit>>,
+    /// Disk contents read for stale files and hunks.
+    pub disk_pending: HashMap<String, Promise<(String, ApiResult<ReadFileResponse>)>>,
+    /// Files waiting for a disk reload after an agent edit.
+    pub reload_pending: HashSet<String>,
+    /// Location to focus after an asynchronously loaded file opens.
+    pub pending_open_at: Option<(String, usize)>,
+    /// Last live diff patch seen per path, to detect agent edits.
+    pub seen_patches: HashMap<String, String>,
+    /// Native tree-sitter highlighters, one per open tab.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub highlighters: HashMap<String, smutje_editor::TreeSitterHighlighter>,
+}
+
+impl Default for EditorState {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl EditorState {
+    /// Creates an empty editor state.
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            store: EditorStore::new(),
+            tabs: HashMap::new(),
+            finder_open: false,
+            finder_query: String::new(),
+            finder_selected: 0,
+            finder_paths: Vec::new(),
+            completion: None,
+            locations: None,
+            hover: None,
+            rename_path: None,
+            rename_value: String::new(),
+            close_confirm: None,
+            message: None,
+            vim: VimEditor::new(),
+            pending_read: HashMap::new(),
+            pending_save: None,
+            pending_diagnostics: HashMap::new(),
+            pending_completion: None,
+            pending_hover: None,
+            pending_locations: None,
+            pending_rename: None,
+            pending_format: None,
+            pending_edits: HashMap::new(),
+            disk_pending: HashMap::new(),
+            reload_pending: HashSet::new(),
+            pending_open_at: None,
+            seen_patches: HashMap::new(),
+            #[cfg(not(target_arch = "wasm32"))]
+            highlighters: HashMap::new(),
+        }
+    }
+
+    /// Clears every open tab and pending request.
+    pub fn reset(&mut self) {
+        *self = Self::new();
+    }
+}
+
+/// State of one terminal socket.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TerminalLinkState {
+    /// No socket yet.
+    #[default]
+    Idle,
+    /// Connecting.
+    Connecting,
+    /// Socket open.
+    Open,
+    /// Waiting to reconnect.
+    Retrying,
+    /// Shell exited or socket closed.
+    Closed,
+    /// Fatal error.
+    Failed,
+}
+
+impl TerminalLinkState {
+    /// Short label for the panel.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Idle => "idle",
+            Self::Connecting => "connecting",
+            Self::Open => "live",
+            Self::Retrying => "reconnecting",
+            Self::Closed => "closed",
+            Self::Failed => "failed",
+        }
+    }
+}
+
+/// Per-terminal socket and screen state.
+pub struct TerminalTabState {
+    /// Server metadata.
+    pub info: TerminalInfo,
+    /// VT screen fed by output frames.
+    pub screen: TerminalScreen,
+    /// WebSocket sender.
+    pub sender: Option<WsSender>,
+    /// WebSocket receiver.
+    pub receiver: Option<WsReceiver>,
+    /// Connection state.
+    pub link: TerminalLinkState,
+    /// Last socket error.
+    pub error: Option<String>,
+    /// Retry deadline.
+    pub retry_at: f64,
+    /// Reconnect attempt count.
+    pub attempt: u32,
+    /// Replay cursor for the socket.
+    pub after: u64,
+    /// Current screen size.
+    pub size: (u16, u16),
+    /// Pending debounced resize.
+    pub pending_size: Option<(u16, u16)>,
+    /// Time the pending resize was first seen.
+    pub pending_size_at: f64,
+}
+
+impl TerminalTabState {
+    /// Creates a tab from server metadata.
+    #[must_use]
+    pub fn new(info: TerminalInfo) -> Self {
+        let size = (info.cols.max(1), info.rows.max(1));
+        Self {
+            screen: TerminalScreen::new(size.0, size.1, 2000),
+            info,
+            sender: None,
+            receiver: None,
+            link: TerminalLinkState::Idle,
+            error: None,
+            retry_at: 0.0,
+            attempt: 0,
+            after: 0,
+            size,
+            pending_size: None,
+            pending_size_at: 0.0,
+        }
+    }
+}
+
+/// Terminal panel state.
+pub struct TerminalState {
+    /// Whether the desktop bottom panel is open.
+    pub open: bool,
+    /// Terminals known for the selected project.
+    pub terminals: Vec<TerminalInfo>,
+    /// Per-terminal screen/socket state.
+    pub tabs: HashMap<TerminalId, TerminalTabState>,
+    /// Active terminal.
+    pub active: Option<TerminalId>,
+    /// Terminal list request in flight.
+    pub list_pending: Option<Promise<(ProjectId, ApiResult<Vec<TerminalInfo>>)>>,
+    /// Create request in flight.
+    pub create_pending: Option<Promise<(ProjectId, ApiResult<TerminalInfo>)>>,
+    /// Delete requests in flight.
+    pub delete_pending: HashMap<TerminalId, Promise<(TerminalId, ApiResult<()>)>>,
+    /// Last terminal error.
+    pub message: Option<String>,
+    /// Most recent viewport size, used when creating a terminal.
+    pub last_size: (u16, u16),
+}
+
+impl Default for TerminalState {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl TerminalState {
+    /// Creates an empty terminal state.
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            open: false,
+            terminals: Vec::new(),
+            tabs: HashMap::new(),
+            active: None,
+            list_pending: None,
+            create_pending: None,
+            delete_pending: HashMap::new(),
+            message: None,
+            last_size: (80, 24),
+        }
+    }
+
+    /// Clears terminals and sockets.
+    pub fn reset(&mut self) {
+        *self = Self::new();
     }
 }

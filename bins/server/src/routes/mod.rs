@@ -2,6 +2,7 @@
 //! HTTP handlers.
 
 pub mod auth;
+pub mod editor;
 pub mod events;
 pub mod files;
 pub mod health;
@@ -12,4 +13,5 @@ pub mod projects;
 pub mod providers;
 pub mod sessions;
 pub mod sync;
+pub mod terminal;
 pub mod ws;

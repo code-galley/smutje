@@ -79,6 +79,14 @@ impl Sandbox for LocalSandbox {
 
         run_command(command, request.timeout, request.max_output_bytes).await
     }
+
+    fn interactive_command(&self) -> Vec<String> {
+        if cfg!(windows) {
+            vec!["cmd".to_owned()]
+        } else {
+            vec!["sh".to_owned()]
+        }
+    }
 }
 
 fn inherit(command: &mut Command, key: &str) {
@@ -195,6 +203,15 @@ mod tests {
         let output = sandbox.exec(request).await.unwrap();
         assert_eq!(output.stdout, "abcd");
         assert!(output.truncated);
+    }
+
+    #[test]
+    fn interactive_command_uses_the_platform_shell() {
+        let sandbox = LocalSandbox::new(".");
+        #[cfg(unix)]
+        assert_eq!(sandbox.interactive_command(), vec!["sh"]);
+        #[cfg(windows)]
+        assert_eq!(sandbox.interactive_command(), vec!["cmd"]);
     }
 
     #[test]

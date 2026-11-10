@@ -6,6 +6,7 @@
 mod api;
 mod app;
 mod components;
+mod editor_util;
 mod live;
 mod platform;
 mod reducer;
@@ -13,10 +14,12 @@ mod state;
 mod task;
 mod theme;
 mod ui_context;
+mod ui_editor;
 mod ui_login;
 mod ui_main;
 mod ui_session;
 mod ui_settings;
+mod ui_terminal;
 
 use app::ClientApp;
 

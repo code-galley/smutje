@@ -78,6 +78,46 @@ pub fn build_app(state: AppState) -> Router {
             "/api/v1/projects/{project_id}/sync/diff",
             get(routes::sync::diff),
         )
+        .route(
+            "/api/v1/projects/{project_id}/terminals",
+            get(routes::terminal::list).post(routes::terminal::create),
+        )
+        .route(
+            "/api/v1/projects/{project_id}/terminals/{terminal_id}",
+            axum::routing::delete(routes::terminal::delete),
+        )
+        .route(
+            "/api/v1/projects/{project_id}/terminals/{terminal_id}/ws",
+            get(routes::terminal::websocket),
+        )
+        .route(
+            "/api/v1/projects/{project_id}/lsp/completion",
+            post(routes::editor::completion),
+        )
+        .route(
+            "/api/v1/projects/{project_id}/lsp/hover",
+            post(routes::editor::hover),
+        )
+        .route(
+            "/api/v1/projects/{project_id}/lsp/definition",
+            post(routes::editor::definition),
+        )
+        .route(
+            "/api/v1/projects/{project_id}/lsp/references",
+            post(routes::editor::references),
+        )
+        .route(
+            "/api/v1/projects/{project_id}/lsp/rename",
+            post(routes::editor::rename),
+        )
+        .route(
+            "/api/v1/projects/{project_id}/lsp/format",
+            post(routes::editor::format),
+        )
+        .route(
+            "/api/v1/projects/{project_id}/lsp/diagnostics",
+            post(routes::editor::diagnostics),
+        )
         .route("/api/v1/providers", get(routes::providers::list))
         .route(
             "/api/v1/providers/{provider_id}/credentials",

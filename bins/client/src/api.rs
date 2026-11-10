@@ -9,14 +9,17 @@
 use reqwest::{RequestBuilder, Response, StatusCode};
 use serde::{Serialize, de::DeserializeOwned};
 use smutje_protocol::{
-    AtProtoLoginStartRequest, AuthExchangeRequest, AuthSessionResponse, CreateProjectRequest,
-    CreateSessionRequest, DeviceId, DeviceList, ErrorResponse, FileTree, HealthResponse,
-    ListMessagesQuery, ListSessionsQuery, LoginProviderList, LoginStartResponse, MeResponse,
+    AtProtoLoginStartRequest, AuthExchangeRequest, AuthSessionResponse, CompletionResponse,
+    CreateProjectRequest, CreateSessionRequest, CreateTerminalRequest, DeviceId, DeviceList,
+    DiagnosticsRequest, DiagnosticsResponse, ErrorResponse, FileTree, FormatRequest,
+    FormatResponse, HealthResponse, HoverResponse, ListMessagesQuery, ListSessionsQuery,
+    LocationsResponse, LoginProviderList, LoginStartResponse, LspPositionRequest, MeResponse,
     Message, MessageList, ModelList, OidcLoginStartRequest, PermissionDecision,
     PermissionResponseRequest, PostMessageRequest, PostMessageResponse, Project, ProjectId,
     ProjectList, ProviderCredentialStatus, ProviderList, ProviderSummary, ReadFileResponse,
-    Session, SessionId, SessionList, SyncCheckpointRequest, SyncCheckpointResponse,
-    SyncDiffResponse, SyncStatus, UpdateProviderCredentialRequest,
+    RenameRequest, Session, SessionId, SessionList, SyncCheckpointRequest, SyncCheckpointResponse,
+    SyncDiffResponse, SyncStatus, TerminalId, TerminalInfo, UpdateProviderCredentialRequest,
+    WorkspaceEditResponse, WriteFileRequest, WriteFileResponse,
 };
 
 /// Base URL used when the user has not configured one.
@@ -316,6 +319,140 @@ impl Api {
             .await
             .map_err(network)?;
         decode(response).await
+    }
+
+    /// `PUT /api/v1/projects/{id}/files?path=`
+    pub async fn write_file(
+        &self,
+        project: ProjectId,
+        path: &str,
+        content: &str,
+    ) -> ApiResult<WriteFileResponse> {
+        let response = self
+            .auth(
+                self.http
+                    .put(self.path(&format!("/api/v1/projects/{project}/files")))
+                    .query(&[("path", path)])
+                    .json(&WriteFileRequest {
+                        content: content.to_owned(),
+                    }),
+            )
+            .send()
+            .await
+            .map_err(network)?;
+        decode(response).await
+    }
+
+    /// `POST /api/v1/projects/{id}/lsp/completion`
+    pub async fn lsp_completion(
+        &self,
+        project: ProjectId,
+        request: &LspPositionRequest,
+    ) -> ApiResult<CompletionResponse> {
+        self.post_json(
+            &format!("/api/v1/projects/{project}/lsp/completion"),
+            request,
+        )
+        .await
+    }
+
+    /// `POST /api/v1/projects/{id}/lsp/hover`
+    pub async fn lsp_hover(
+        &self,
+        project: ProjectId,
+        request: &LspPositionRequest,
+    ) -> ApiResult<HoverResponse> {
+        self.post_json(&format!("/api/v1/projects/{project}/lsp/hover"), request)
+            .await
+    }
+
+    /// `POST /api/v1/projects/{id}/lsp/definition`
+    pub async fn lsp_definition(
+        &self,
+        project: ProjectId,
+        request: &LspPositionRequest,
+    ) -> ApiResult<LocationsResponse> {
+        self.post_json(
+            &format!("/api/v1/projects/{project}/lsp/definition"),
+            request,
+        )
+        .await
+    }
+
+    /// `POST /api/v1/projects/{id}/lsp/references`
+    pub async fn lsp_references(
+        &self,
+        project: ProjectId,
+        request: &LspPositionRequest,
+    ) -> ApiResult<LocationsResponse> {
+        self.post_json(
+            &format!("/api/v1/projects/{project}/lsp/references"),
+            request,
+        )
+        .await
+    }
+
+    /// `POST /api/v1/projects/{id}/lsp/rename`
+    pub async fn lsp_rename(
+        &self,
+        project: ProjectId,
+        request: &RenameRequest,
+    ) -> ApiResult<WorkspaceEditResponse> {
+        self.post_json(&format!("/api/v1/projects/{project}/lsp/rename"), request)
+            .await
+    }
+
+    /// `POST /api/v1/projects/{id}/lsp/format`
+    pub async fn lsp_format(
+        &self,
+        project: ProjectId,
+        request: &FormatRequest,
+    ) -> ApiResult<FormatResponse> {
+        self.post_json(&format!("/api/v1/projects/{project}/lsp/format"), request)
+            .await
+    }
+
+    /// `POST /api/v1/projects/{id}/lsp/diagnostics`
+    pub async fn lsp_diagnostics(
+        &self,
+        project: ProjectId,
+        request: &DiagnosticsRequest,
+    ) -> ApiResult<DiagnosticsResponse> {
+        self.post_json(
+            &format!("/api/v1/projects/{project}/lsp/diagnostics"),
+            request,
+        )
+        .await
+    }
+
+    /// `GET /api/v1/projects/{id}/terminals`
+    pub async fn terminals(&self, project: ProjectId) -> ApiResult<Vec<TerminalInfo>> {
+        let response = self
+            .auth(
+                self.http
+                    .get(self.path(&format!("/api/v1/projects/{project}/terminals"))),
+            )
+            .send()
+            .await
+            .map_err(network)?;
+        let list: smutje_protocol::TerminalList = decode(response).await?;
+        Ok(list.items)
+    }
+
+    /// `POST /api/v1/projects/{id}/terminals`
+    pub async fn create_terminal(
+        &self,
+        project: ProjectId,
+        request: &CreateTerminalRequest,
+    ) -> ApiResult<TerminalInfo> {
+        self.post_json(&format!("/api/v1/projects/{project}/terminals"), request)
+            .await
+    }
+
+    /// `DELETE /api/v1/projects/{id}/terminals/{terminal_id}`
+    pub async fn delete_terminal(&self, project: ProjectId, terminal: TerminalId) -> ApiResult<()> {
+        self.delete(&format!("/api/v1/projects/{project}/terminals/{terminal}"))
+            .await
     }
 
     /// `GET /api/v1/projects/{id}/sync`

@@ -716,6 +716,48 @@ impl ClientApp {
         ui.add_space(space::MD);
         ui.separator();
         ui.add_space(space::XS);
+        components::section(ui, "Editor", colors);
+        if ui
+            .checkbox(&mut self.persisted.vim_mode, "Vim mode")
+            .changed()
+        {
+            self.dirty_persist = true;
+        }
+        if ui
+            .checkbox(&mut self.persisted.format_on_save, "Format on save")
+            .changed()
+        {
+            self.dirty_persist = true;
+        }
+        if ui
+            .checkbox(
+                &mut self.persisted.diagnostics_enabled,
+                "Request diagnostics",
+            )
+            .changed()
+        {
+            self.dirty_persist = true;
+        }
+        if ui
+            .checkbox(&mut self.persisted.completion_enabled, "Completion")
+            .changed()
+        {
+            self.dirty_persist = true;
+        }
+        if ui
+            .add(
+                Slider::new(&mut self.persisted.terminal_font_size, 9.0..=20.0)
+                    .step_by(0.5)
+                    .text("terminal font size (px)"),
+            )
+            .changed()
+        {
+            self.dirty_persist = true;
+        }
+
+        ui.add_space(space::MD);
+        ui.separator();
+        ui.add_space(space::XS);
         components::section(ui, "Conversation", colors);
         if ui
             .checkbox(&mut self.persisted.show_reasoning, "Show reasoning parts")
