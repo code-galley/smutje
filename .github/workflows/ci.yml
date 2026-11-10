@@ -195,3 +195,21 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Run the mock OIDC + AT Protocol acceptance test
         run: bash scripts/auth-e2e.sh
+
+  web:
+    name: web client
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.95.0"
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      - name: Install trunk
+        run: |
+          curl -fsSL https://github.com/trunk-rs/trunk/releases/download/v0.22.1/trunk-x86_64-unknown-linux-musl.tar.gz | sudo tar -xz -C /usr/local/bin
+          trunk --version
+      - name: Build and serve the wasm client
+        run: bash scripts/web-e2e.sh

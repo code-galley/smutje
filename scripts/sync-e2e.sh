@@ -147,4 +147,19 @@ echo "==> second executor fetches the resolution"
   [[ "$resolved" == "resolved" ]] || { echo "second executor saw '$resolved', expected 'resolved'" >&2; exit 1; }
 )
 
+echo "==> importing an external Git repository"
+upstream="$client_dir/upstream"
+git init -q "$upstream"
+printf 'imported\n' >"$upstream/README.md"
+(
+  cd "$upstream"
+  git add README.md
+  git -c commit.gpgsign=false -c user.name="Smutje E2E" -c user.email="smutje@example.invalid" commit -qm "initial"
+)
+imported=$("$devcli" create-project --name "imported-$(date +%s)" --git-url "$upstream")
+imported_id=$(printf '%s' "$imported" | json '["id"]')
+tree=$(curl -sS -H "authorization: Bearer $token" "$base_url/api/v1/projects/$imported_id/tree")
+imported_name=$(printf '%s' "$tree" | python3 -c 'import json,sys; entries=json.load(sys.stdin)["entries"]; print([e["name"] for e in entries])')
+[[ "$imported_name" == *"README.md"* ]] || { echo "imported tree missing README.md: $tree" >&2; exit 1; }
+
 echo "==> sync e2e passed"

@@ -1,0 +1,644 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Session event reducer.
+//!
+//! The server streams typed [`EventPayload`] values over the session WebSocket.
+//! This module folds those events into the view state the UI renders. It is
+//! deliberately free of networking and egui types so it can be unit tested
+//! without a server or a window.
+
+use std::collections::BTreeMap;
+
+use chrono::{DateTime, Utc};
+use serde_json::Value;
+use smutje_protocol::{
+    EventId, EventPayload, ExecutorStatus, Message, MessageRole, Part, PartId, PermissionPrompt,
+    Session, SessionStatus, SyncCheckpointResponse, TokenUsage,
+};
+
+/// One item of the agent's todo list, as rendered in the session sidebar.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TodoItem {
+    /// Identifier chosen by the model.
+    pub id: String,
+    /// Human readable task.
+    pub content: String,
+    /// `pending`, `in_progress`, `completed`, or `cancelled`.
+    pub status: String,
+    /// `low`, `medium`, or `high`.
+    pub priority: String,
+}
+
+impl TodoItem {
+    /// Returns a glyph for the todo status.
+    #[must_use]
+    pub fn glyph(&self) -> &'static str {
+        match self.status.as_str() {
+            "completed" => "[x]",
+            "in_progress" => "[~]",
+            "cancelled" => "[-]",
+            _ => "[ ]",
+        }
+    }
+
+    /// Returns whether this item is done or abandoned.
+    #[must_use]
+    pub fn is_closed(&self) -> bool {
+        matches!(self.status.as_str(), "completed" | "cancelled")
+    }
+}
+
+/// A file diff streamed live during an agent turn.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LiveDiff {
+    /// Project-relative path.
+    pub path: String,
+    /// Unified diff text.
+    pub patch: String,
+    /// Added lines.
+    pub additions: u32,
+    /// Removed lines.
+    pub deletions: u32,
+}
+
+/// Marker inserted when older conversation history was compacted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CompactionMarker {
+    /// Summary that replaced the removed messages.
+    pub summary: String,
+    /// Number of messages folded into the summary.
+    pub removed_messages: u32,
+}
+
+/// View state for one open session.
+#[derive(Debug, Clone, Default)]
+pub struct SessionState {
+    /// Session metadata, when known.
+    pub session: Option<Session>,
+    /// Conversation in ascending creation order.
+    pub messages: Vec<Message>,
+    /// Permission prompts that are still unanswered.
+    pub permissions: Vec<PermissionPrompt>,
+    /// Accumulated usage for this session.
+    pub usage: TokenUsage,
+    /// Last event id folded into this state, for resuming the stream.
+    pub last_event_id: Option<EventId>,
+    /// Executor status last reported for this session.
+    pub executor: Option<ExecutorStatus>,
+    /// Compaction markers in arrival order.
+    pub compacted: Vec<CompactionMarker>,
+    /// Todo list derived from the latest todo tool calls/results.
+    pub todos: Vec<TodoItem>,
+    /// Live file diffs keyed by path.
+    pub live_diffs: BTreeMap<String, LiveDiff>,
+    /// Last checkpoint reported by the executor.
+    pub last_checkpoint: Option<SyncCheckpointResponse>,
+    /// Qualified model id from the most recent usage event.
+    pub last_model: Option<String>,
+    /// Number of events applied.
+    pub event_count: u64,
+}
+
+impl SessionState {
+    /// Creates a state for an already known session.
+    #[must_use]
+    pub fn new(session: Session) -> Self {
+        Self {
+            session: Some(session),
+            ..Self::default()
+        }
+    }
+
+    /// Folds one typed event into the state.
+    pub fn apply(&mut self, payload: EventPayload) {
+        self.event_count = self.event_count.saturating_add(1);
+        match payload {
+            EventPayload::MessageCreated { message } => {
+                self.upsert(message, true);
+                self.rebuild_todos();
+            }
+            EventPayload::MessageUpdated { message } => {
+                self.upsert(message, false);
+                self.rebuild_todos();
+            }
+            EventPayload::PartDelta {
+                message_id,
+                part_id,
+                delta,
+            } => {
+                self.apply_delta(message_id, part_id, &delta);
+            }
+            EventPayload::SessionUpdated { session } => {
+                self.session = Some(session);
+            }
+            EventPayload::PermissionAsked { prompt } => {
+                self.permissions
+                    .retain(|p| p.request_id != prompt.request_id);
+                self.permissions.push(prompt);
+            }
+            EventPayload::PermissionResolved { request_id, .. } => {
+                self.permissions.retain(|p| p.request_id != request_id);
+            }
+            EventPayload::ExecutorStatusChanged { status } => {
+                self.executor = Some(status);
+            }
+            EventPayload::Usage { model, usage } => {
+                self.usage = self.usage.saturating_add(usage);
+                self.last_model = Some(model);
+            }
+            EventPayload::SessionCompacted {
+                summary,
+                removed_messages,
+            } => {
+                self.compacted.push(CompactionMarker {
+                    summary,
+                    removed_messages,
+                });
+            }
+            EventPayload::FileDiff {
+                path,
+                patch,
+                additions,
+                deletions,
+            } => {
+                self.live_diffs.insert(
+                    path.clone(),
+                    LiveDiff {
+                        path,
+                        patch,
+                        additions,
+                        deletions,
+                    },
+                );
+            }
+            EventPayload::SyncCheckpoint {
+                change,
+                conflicts,
+                pushed,
+            } => {
+                self.last_checkpoint = Some(SyncCheckpointResponse {
+                    change,
+                    conflicts,
+                    pushed,
+                });
+            }
+        }
+    }
+
+    /// Applies a JSON payload, ignoring types this client does not know.
+    ///
+    /// Unknown event types are expected when a newer server talks to an older
+    /// client; the stream cursor still advances, only the view is unchanged.
+    pub fn apply_payload_json(&mut self, value: &Value) {
+        if let Ok(payload) = serde_json::from_value::<EventPayload>(value.clone()) {
+            self.apply(payload);
+        }
+    }
+
+    /// Merges messages loaded over REST into the live state.
+    pub fn apply_history(&mut self, messages: Vec<Message>) {
+        for message in messages {
+            self.upsert(message, true);
+        }
+        self.rebuild_todos();
+    }
+
+    /// Returns the session status, defaulting to active when unknown.
+    #[must_use]
+    pub fn status(&self) -> SessionStatus {
+        self.session
+            .as_ref()
+            .map_or(SessionStatus::Active, |session| session.status)
+    }
+
+    /// Total billed tokens for the session meter.
+    #[must_use]
+    pub fn total_tokens(&self) -> u64 {
+        self.usage.total_tokens()
+    }
+
+    /// Returns the newest streaming text for a live "typing" indicator.
+    #[must_use]
+    pub fn is_streaming(&self) -> bool {
+        let Some(last) = self.messages.last() else {
+            return false;
+        };
+        last.role == MessageRole::Assistant
+            && last.parts.iter().all(|part| match part {
+                Part::Text { text, .. } => text.is_empty(),
+                Part::Reasoning { .. } => true,
+                _ => false,
+            })
+            && self.status() == SessionStatus::Active
+    }
+
+    fn apply_delta(
+        &mut self,
+        message_id: smutje_protocol::MessageId,
+        part_id: PartId,
+        delta: &str,
+    ) {
+        let Some(session_id) = self.session.as_ref().map(|session| session.id) else {
+            return;
+        };
+        let created_at = self
+            .session
+            .as_ref()
+            .map_or_else(DateTime::default, |session| session.updated_at);
+
+        let position = match self.messages.iter().position(|m| m.id == message_id) {
+            Some(position) => position,
+            None => {
+                // A delta can overtake the `message_created` event after a
+                // reconnect. Keep the text in a placeholder so nothing is lost;
+                // the real message merges these parts when it arrives.
+                self.messages.push(Message {
+                    id: message_id,
+                    session_id,
+                    role: MessageRole::Assistant,
+                    parts: Vec::new(),
+                    author: None,
+                    created_at,
+                });
+                self.messages.len() - 1
+            }
+        };
+
+        let Some(message) = self.messages.get_mut(position) else {
+            return;
+        };
+        if let Some(part) = message.parts.iter_mut().find(|part| part.id() == part_id) {
+            match part {
+                Part::Text { text, .. } | Part::Reasoning { text, .. } => text.push_str(delta),
+                _ => {
+                    // Only text-like parts stream incrementally.
+                }
+            }
+            return;
+        }
+
+        // The delta stream does not say whether a new part is text or
+        // reasoning. Text is the safer default; `message_updated` replaces the
+        // parts with the authoritative typed version once streaming ends.
+        message.parts.push(Part::Text {
+            id: part_id,
+            text: delta.to_owned(),
+        });
+    }
+
+    fn upsert(&mut self, message: Message, merge_parts: bool) {
+        if let Some(existing) = self.messages.iter_mut().find(|m| m.id == message.id) {
+            if merge_parts {
+                let mut parts = message.parts;
+                let known: Vec<PartId> = parts.iter().map(Part::id).collect();
+                for part in &existing.parts {
+                    if !known.contains(&part.id()) {
+                        parts.push(part.clone());
+                    }
+                }
+                existing.parts = parts;
+                existing.role = message.role;
+                existing.author = message.author;
+            } else {
+                *existing = message;
+            }
+        } else {
+            self.messages.push(message);
+        }
+        self.messages.sort_by_key(|message| message.created_at);
+    }
+
+    fn rebuild_todos(&mut self) {
+        let mut todos = Vec::new();
+        for message in &self.messages {
+            for part in &message.parts {
+                match part {
+                    Part::ToolCall { tool, input, .. } if tool == "todowrite" => {
+                        if let Some(items) = todos_from_write(input) {
+                            todos = items;
+                        }
+                    }
+                    Part::ToolResult {
+                        tool,
+                        output,
+                        is_error: false,
+                        ..
+                    } if tool == "todoread" => {
+                        if let Some(items) = todos_from_read(output) {
+                            todos = items;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        self.todos = todos;
+    }
+}
+
+/// Parses the `todowrite` tool input into renderable todos.
+#[must_use]
+pub fn todos_from_write(input: &Value) -> Option<Vec<TodoItem>> {
+    let array = input.get("todos")?.as_array()?;
+    Some(
+        array
+            .iter()
+            .filter_map(|item| {
+                Some(TodoItem {
+                    id: item.get("id")?.as_str()?.to_owned(),
+                    content: item.get("content")?.as_str()?.to_owned(),
+                    status: item
+                        .get("status")
+                        .and_then(Value::as_str)
+                        .unwrap_or("pending")
+                        .to_owned(),
+                    priority: item
+                        .get("priority")
+                        .and_then(Value::as_str)
+                        .unwrap_or("medium")
+                        .to_owned(),
+                })
+            })
+            .collect(),
+    )
+}
+
+/// Parses the text produced by the `todoread` tool.
+#[must_use]
+pub fn todos_from_read(output: &str) -> Option<Vec<TodoItem>> {
+    let trimmed = output.trim();
+    if trimmed.is_empty() || trimmed == "No todos." {
+        return Some(Vec::new());
+    }
+
+    let mut items = Vec::new();
+    for line in output.lines() {
+        let line = line.trim();
+        let Some(rest) = line.strip_prefix('[') else {
+            continue;
+        };
+        let Some((status, rest)) = rest.split_once("] (") else {
+            continue;
+        };
+        let Some((priority, rest)) = rest.split_once(") ") else {
+            continue;
+        };
+        let Some((id, content)) = rest.split_once(": ") else {
+            continue;
+        };
+        items.push(TodoItem {
+            id: id.trim().to_owned(),
+            content: content.trim().to_owned(),
+            status: status.trim().to_owned(),
+            priority: priority.trim().to_owned(),
+        });
+    }
+
+    if items.is_empty() { None } else { Some(items) }
+}
+
+/// Formats a timestamp for the dense session list.
+#[must_use]
+pub fn short_time(timestamp: DateTime<Utc>) -> String {
+    timestamp.format("%m-%d %H:%M").to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use chrono::{TimeZone, Utc};
+    use serde_json::json;
+    use smutje_protocol::{
+        PermissionDecision, ProjectId, SessionId, SyncChange, SyncConflict, TokenUsage,
+    };
+    use uuid::Uuid;
+
+    use super::*;
+
+    fn ts() -> DateTime<Utc> {
+        Utc.with_ymd_and_hms(2026, 11, 10, 12, 0, 0)
+            .single()
+            .unwrap()
+    }
+
+    fn session() -> Session {
+        Session {
+            id: SessionId::from_uuid(Uuid::from_u128(1)),
+            project_id: ProjectId::from_uuid(Uuid::from_u128(2)),
+            title: "Test".into(),
+            status: SessionStatus::Idle,
+            executor_device_id: None,
+            agent: Some("build".into()),
+            model: Some("test/model".into()),
+            created_at: ts(),
+            updated_at: ts(),
+        }
+    }
+
+    fn state() -> SessionState {
+        SessionState::new(session())
+    }
+
+    fn text_message(id: u128, text: &str) -> Message {
+        Message {
+            id: smutje_protocol::MessageId::from_uuid(Uuid::from_u128(id)),
+            session_id: SessionId::from_uuid(Uuid::from_u128(1)),
+            role: MessageRole::User,
+            parts: vec![Part::Text {
+                id: PartId::from_uuid(Uuid::from_u128(id + 100)),
+                text: text.into(),
+            }],
+            author: None,
+            created_at: ts(),
+        }
+    }
+
+    #[test]
+    fn message_created_and_updated_are_applied() {
+        let mut state = state();
+        let message = text_message(10, "hello");
+        state.apply(EventPayload::MessageCreated {
+            message: message.clone(),
+        });
+        assert_eq!(state.messages.len(), 1);
+        assert_eq!(state.messages[0].text(), "hello");
+
+        let mut updated = message;
+        updated.parts = vec![Part::Text {
+            id: PartId::from_uuid(Uuid::from_u128(110)),
+            text: "hello world".into(),
+        }];
+        state.apply(EventPayload::MessageUpdated { message: updated });
+        assert_eq!(state.messages.len(), 1);
+        assert_eq!(state.messages[0].text(), "hello world");
+    }
+
+    #[test]
+    fn out_of_order_part_deltas_are_kept() {
+        let mut state = state();
+        let message_id = smutje_protocol::MessageId::from_uuid(Uuid::from_u128(20));
+        let part_id = PartId::from_uuid(Uuid::from_u128(21));
+        state.apply(EventPayload::PartDelta {
+            message_id,
+            part_id,
+            delta: "hel".into(),
+        });
+        state.apply(EventPayload::PartDelta {
+            message_id,
+            part_id,
+            delta: "lo".into(),
+        });
+        assert_eq!(state.messages.len(), 1);
+        assert_eq!(state.messages[0].text(), "hello");
+
+        // The create arrives late and does not clobber the streamed text.
+        state.apply(EventPayload::MessageCreated {
+            message: Message {
+                id: message_id,
+                session_id: SessionId::from_uuid(Uuid::from_u128(1)),
+                role: MessageRole::Assistant,
+                parts: Vec::new(),
+                author: None,
+                created_at: ts(),
+            },
+        });
+        assert_eq!(state.messages.len(), 1);
+        assert_eq!(state.messages[0].text(), "hello");
+
+        // A later authoritative update replaces the placeholder.
+        state.apply(EventPayload::MessageUpdated {
+            message: Message {
+                id: message_id,
+                session_id: SessionId::from_uuid(Uuid::from_u128(1)),
+                role: MessageRole::Assistant,
+                parts: vec![Part::Text {
+                    id: part_id,
+                    text: "hello!".into(),
+                }],
+                author: None,
+                created_at: ts(),
+            },
+        });
+        assert_eq!(state.messages[0].text(), "hello!");
+    }
+
+    #[test]
+    fn permissions_are_added_and_removed() {
+        let mut state = state();
+        let prompt = PermissionPrompt {
+            request_id: "req-1".into(),
+            tool: "bash".into(),
+            description: "run tests".into(),
+            choices: vec![PermissionDecision::AllowOnce, PermissionDecision::DenyOnce],
+            any_editor: true,
+        };
+        state.apply(EventPayload::PermissionAsked {
+            prompt: prompt.clone(),
+        });
+        state.apply(EventPayload::PermissionAsked { prompt });
+        assert_eq!(state.permissions.len(), 1);
+
+        state.apply(EventPayload::PermissionResolved {
+            request_id: "req-1".into(),
+            decision: PermissionDecision::AllowOnce,
+            decided_by: None,
+        });
+        assert!(state.permissions.is_empty());
+    }
+
+    #[test]
+    fn usage_accumulates() {
+        let mut state = state();
+        state.apply(EventPayload::Usage {
+            model: "test/model".into(),
+            usage: TokenUsage {
+                input_tokens: 10,
+                output_tokens: 5,
+                cost_usd: Some(0.01),
+            },
+        });
+        state.apply(EventPayload::Usage {
+            model: "test/model".into(),
+            usage: TokenUsage {
+                input_tokens: 3,
+                output_tokens: 2,
+                cost_usd: Some(0.02),
+            },
+        });
+        assert_eq!(state.usage.input_tokens, 13);
+        assert_eq!(state.usage.output_tokens, 7);
+        assert_eq!(state.usage.cost_usd, Some(0.03));
+        assert_eq!(state.total_tokens(), 20);
+        assert_eq!(state.last_model.as_deref(), Some("test/model"));
+    }
+
+    #[test]
+    fn checkpoint_updates_are_applied() {
+        let mut state = state();
+        let change = SyncChange {
+            change_id: "abc123".into(),
+            commit_id: "def456".into(),
+            description: "Agent turn".into(),
+            author_name: "agent".into(),
+            author_email: "agent@example.com".into(),
+            timestamp: ts(),
+            bookmarks: vec!["main".into()],
+            conflicted: true,
+        };
+        state.apply(EventPayload::SyncCheckpoint {
+            change: change.clone(),
+            conflicts: vec![SyncConflict {
+                path: "src/lib.rs".into(),
+                detail: "2-sided conflict".into(),
+            }],
+            pushed: true,
+        });
+
+        let checkpoint = state.last_checkpoint.as_ref().expect("checkpoint");
+        assert!(checkpoint.pushed);
+        assert_eq!(checkpoint.change.change_id, "abc123");
+        assert_eq!(checkpoint.conflicts.len(), 1);
+    }
+
+    #[test]
+    fn unknown_events_are_ignored() {
+        let mut state = state();
+        state.apply_payload_json(&json!({ "type": "a_future_event", "value": 1 }));
+        assert!(state.messages.is_empty());
+        assert_eq!(state.event_count, 0);
+
+        state.apply_payload_json(&json!({
+            "type": "usage",
+            "model": "test/model",
+            "usage": { "input_tokens": 1, "output_tokens": 2 }
+        }));
+        assert_eq!(state.total_tokens(), 3);
+    }
+
+    #[test]
+    fn todos_are_derived_from_tool_parts() {
+        let mut state = state();
+        let input = json!({
+            "todos": [
+                { "id": "1", "content": "read code", "status": "completed", "priority": "high" },
+                { "id": "2", "content": "write code", "status": "in_progress", "priority": "medium" }
+            ]
+        });
+        state.apply(EventPayload::MessageCreated {
+            message: Message {
+                id: smutje_protocol::MessageId::from_uuid(Uuid::from_u128(30)),
+                session_id: SessionId::from_uuid(Uuid::from_u128(1)),
+                role: MessageRole::Assistant,
+                parts: vec![Part::ToolCall {
+                    id: PartId::from_uuid(Uuid::from_u128(31)),
+                    call_id: "call-1".into(),
+                    tool: "todowrite".into(),
+                    input,
+                }],
+                author: None,
+                created_at: ts(),
+            },
+        });
+        assert_eq!(state.todos.len(), 2);
+        assert_eq!(state.todos[1].glyph(), "[~]");
+        assert!(state.todos[0].is_closed());
+    }
+}

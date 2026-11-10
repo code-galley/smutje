@@ -374,3 +374,52 @@ another account, the accounts are merged only when the source has exactly one
 identity and no projects (the empty account is deleted). Otherwise the link is
 rejected with 409 so data is never silently merged. Allowlists (AT DID/handle
 domain, OIDC email/domain) are checked before any account is created or linked.
+
+## 2026-11-10 — Phase 6: client architecture
+
+The client is one eframe/egui binary compiled natively and to wasm32. A small
+reducer owns all session state and applies protocol events; UI code only reads
+that state and dispatches actions, which keeps streaming, permission, diff, and
+usage behaviour unit-testable without a window. HTTP goes through `reqwest`
+(native rustls, browser fetch) wrapped in `poll-promise`, and live events use
+`ewebsock` on both targets. The UI never blocks on I/O; promises are polled from
+the eframe update loop.
+
+The client is controller-only in this phase. The spec also asks the desktop
+build to embed the executor runtime; that is deferred because the executor
+lifecycle (sandbox, LSP/MCP, jj sync, handoff) is still server-hosted. The status
+bar makes the role explicit (`CTRL-ONLY`, `NO EXECUTOR`/`SERVER EXEC`).
+
+## 2026-11-10 — Phase 6: web login, hosting, and CORS
+
+The browser client is served by the Rust server from `SMUTJE_WEB_DIR` with SPA
+fallback, so the web app and API share an origin. A separately hosted dev build
+can use `SMUTJE_CORS_ORIGINS` (comma-separated, `*` allowed for local dev).
+
+Provider login normally ends at the server callback, which returns JSON. For
+the browser, the client passes `app_redirect`; the server allows only prefixes
+listed in `SMUTJE_ALLOWED_REDIRECTS` or under `SMUTJE_PUBLIC_URL` (plus
+localhost), stores the completed session behind a single-use encrypted code, and
+redirects with `?login_code=...`. `POST /api/v1/auth/exchange` redeems it. This
+avoids putting tokens in the URL or requiring a custom scheme. Native clients
+open the system browser and accept a pasted token in this phase; a loopback
+redirect listener is a follow-up.
+
+Static hosting uses `ServeDir` with `ServeFile(index.html)` as the fallback, so
+unknown non-API paths return the SPA. Project import accepts a Git URL when
+project sync is enabled: the server clones with jj, seeds the authoritative bare
+remote with the imported bookmark *before* repointing `origin` (fetching an
+empty remote first would drop the only reference to the cloned history), then
+checkpoints normally.
+
+## 2026-11-10 — Phase 6: rendering and highlighting
+
+The file viewer uses a small deterministic highlighter (keywords, strings,
+numbers, comments) instead of syntect/tree-sitter. Syntect's native regex path
+adds a large dependency and binary-size and wasm risk, and the spec's advanced
+shaping decision (cosmic-text vs parley) is still open. The UI is monospace-first
+by design, so this keeps the wasm artifact reliable; richer highlighting can be
+swapped behind the viewer without touching state or networking.
+
+Ligature/CJK/RTL shaping, Nerd Font fallback bundles, and the shaping-engine
+evaluation remain open items from "Look and Feel".

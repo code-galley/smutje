@@ -1,11 +1,16 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Router assembly.
 
+use axum::http::HeaderValue;
 use axum::{
     Router, middleware,
     routing::{get, post, put},
 };
-use tower_http::trace::TraceLayer;
+use tower_http::{
+    cors::{Any, CorsLayer},
+    services::{ServeDir, ServeFile},
+    trace::TraceLayer,
+};
 
 use crate::{auth, routes, state::AppState};
 
@@ -44,6 +49,10 @@ pub fn build_app(state: AppState) -> Router {
         .route(
             "/api/v1/projects/{project_id}/files",
             get(routes::files::read).put(routes::files::write),
+        )
+        .route(
+            "/api/v1/projects/{project_id}/tree",
+            get(routes::files::tree),
         )
         .route(
             "/api/v1/projects/{project_id}/sync",
@@ -95,7 +104,8 @@ pub fn build_app(state: AppState) -> Router {
             auth::require_token,
         ));
 
-    Router::new()
+    let static_state = state.clone();
+    let app = Router::new()
         .route("/healthz", get(routes::health::live))
         .route("/readyz", get(routes::health::ready))
         .route("/api/v1/meta", get(routes::meta::get))
@@ -117,11 +127,39 @@ pub fn build_app(state: AppState) -> Router {
             get(routes::auth::oidc_callback),
         )
         .route("/api/v1/auth/refresh", post(routes::auth::refresh))
+        .route("/api/v1/auth/exchange", post(routes::auth::exchange))
         .route(
             "/oauth/client-metadata.json",
             get(routes::auth::client_metadata),
         )
         .merge(protected)
         .layer(TraceLayer::new_for_http())
-        .with_state(state)
+        .with_state(state);
+
+    let app = if static_state.settings.cors_origins.is_empty() {
+        app
+    } else {
+        app.layer(cors_layer(&static_state.settings.cors_origins))
+    };
+
+    match &static_state.settings.web_dir {
+        Some(web) if web.join("index.html").exists() => {
+            let index = web.join("index.html");
+            app.fallback_service(ServeDir::new(web).fallback(ServeFile::new(index)))
+        }
+        _ => app,
+    }
+}
+
+fn cors_layer(origins: &[String]) -> CorsLayer {
+    let layer = CorsLayer::new().allow_methods(Any).allow_headers(Any);
+    if origins.iter().any(|origin| origin == "*") {
+        layer.allow_origin(Any)
+    } else {
+        let allowed: Vec<HeaderValue> = origins
+            .iter()
+            .filter_map(|origin| origin.parse().ok())
+            .collect();
+        layer.allow_origin(allowed)
+    }
 }

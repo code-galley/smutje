@@ -246,6 +246,41 @@ impl JjRepo {
     }
 
     /// `jj git fetch --remote <remote>`.
+    /// Points an existing remote at a new URL.
+    pub async fn set_remote_url(&self, name: &str, url: &str) -> Result<(), SyncError> {
+        self.jj(&["git", "remote", "set-url", name, url]).await?;
+        Ok(())
+    }
+
+    /// Pushes the configured bookmark to a named remote, allowing creation.
+    pub async fn push_remote(&self, remote: &str) -> Result<(), SyncError> {
+        self.jj(&[
+            "git",
+            "push",
+            "--remote",
+            remote,
+            "--bookmark",
+            self.config.bookmark.as_str(),
+            "--allow-new",
+        ])
+        .await?;
+        Ok(())
+    }
+
+    /// Adds a remote, replacing its URL when it already exists.
+    pub async fn ensure_remote(&self, name: &str, url: &str) -> Result<(), SyncError> {
+        let remotes = self.jj(&["git", "remote", "list"]).await?;
+        let exists = remotes
+            .lines()
+            .any(|line| line.split_whitespace().next() == Some(name));
+        if exists {
+            self.set_remote_url(name, url).await
+        } else {
+            self.jj(&["git", "remote", "add", name, url]).await?;
+            Ok(())
+        }
+    }
+
     pub async fn fetch(&self) -> Result<(), SyncError> {
         self.jj(&["git", "fetch", "--remote", self.config.remote.as_str()])
             .await?;

@@ -15,6 +15,9 @@ use crate::{
 pub struct CreateProjectRequest {
     /// Project name.
     pub name: String,
+    /// Optional Git URL to clone into the project workspace.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub git_url: Option<String>,
     /// Optional description.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
@@ -236,6 +239,30 @@ pub struct ReadFileResponse {
     pub path: String,
     /// Full file contents.
     pub content: String,
+}
+
+/// One entry in a project file tree.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileEntry {
+    /// Project-relative path.
+    pub path: String,
+    /// File or directory name.
+    pub name: String,
+    /// Whether this is a directory.
+    pub is_dir: bool,
+    /// Size in bytes (0 for directories).
+    #[serde(default)]
+    pub size: u64,
+}
+
+/// Response of `GET /api/v1/projects/{id}/tree`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileTree {
+    /// Directory that was listed (empty for the root).
+    pub path: String,
+    /// Entries sorted directories first.
+    #[serde(default)]
+    pub entries: Vec<FileEntry>,
 }
 
 /// Path helper kept here so client and server agree on the session route.

@@ -39,6 +39,9 @@ pub struct AtProtoLoginStartRequest {
     /// Device information.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub device: Option<DeviceInfo>,
+    /// Web app URL to redirect to after login with a one-time code.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app_redirect: Option<String>,
 }
 
 /// Request body for OIDC login and link starts.
@@ -47,6 +50,9 @@ pub struct OidcLoginStartRequest {
     /// Device information.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub device: Option<DeviceInfo>,
+    /// Web app URL to redirect to after login with a one-time code.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app_redirect: Option<String>,
 }
 
 /// Response of a login/link start endpoint.
@@ -119,6 +125,13 @@ pub struct MeResponse {
 pub struct DeviceList {
     /// Active devices.
     pub items: Vec<Device>,
+}
+
+/// Request body for `POST /api/v1/auth/exchange`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AuthExchangeRequest {
+    /// One-time code appended to the app redirect URL.
+    pub code: String,
 }
 
 /// Response of `GET /api/v1/auth/providers`.

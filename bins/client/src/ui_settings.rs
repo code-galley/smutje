@@ -1,0 +1,835 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Settings dialog: account, providers, appearance, and connection.
+
+use egui::{ComboBox, Frame, Label, RichText, ScrollArea, Slider, TextEdit, TextStyle, Ui, Window};
+use smutje_protocol::{DeviceId, ModelInfo, ProviderSummary, UpdateProviderCredentialRequest};
+
+use crate::{
+    app::ClientApp,
+    components,
+    reducer::short_time,
+    state::{CredentialForm, Dialog, SettingsCategory},
+    task, theme,
+    theme::{Colors, ThemeChoice},
+};
+
+impl ClientApp {
+    /// Opens settings and refreshes its data.
+    pub fn open_settings(&mut self) {
+        self.dialog = Dialog::Settings;
+        self.settings_data.category = SettingsCategory::Account;
+        self.login.server_input = self.persisted.server_url.clone();
+        self.login.token_input = self.persisted.token.clone();
+        self.login.device_name = self.persisted.device_name.clone();
+        self.load_devices();
+        self.load_providers();
+        self.load_models();
+    }
+
+    /// Fetches the device registry.
+    pub fn load_devices(&mut self) {
+        let api = self.api.clone();
+        self.settings_data.devices_pending = task::spawn(async move { api.devices().await });
+    }
+
+    /// Fetches provider summaries.
+    pub fn load_providers(&mut self) {
+        let api = self.api.clone();
+        self.settings_data.providers_pending = task::spawn(async move { api.providers().await });
+    }
+
+    /// Fetches model metadata.
+    pub fn load_models(&mut self) {
+        let api = self.api.clone();
+        self.settings_data.models_pending = task::spawn(async move { api.models().await });
+    }
+
+    /// Polls settings-related promises.
+    pub fn poll_settings(&mut self, _ctx: &egui::Context) {
+        if let Some(result) = task::take_ready(&mut self.settings_data.devices_pending) {
+            match result {
+                Ok(devices) => self.settings_data.devices = Some(devices),
+                Err(error) => {
+                    self.note_error(&error);
+                    self.toast_error(format!("Could not load devices: {error}"));
+                }
+            }
+        }
+
+        if let Some(result) = task::take_ready(&mut self.settings_data.providers_pending) {
+            match result {
+                Ok(providers) => self.settings_data.providers = Some(providers),
+                Err(error) => {
+                    self.note_error(&error);
+                    self.toast_error(format!("Could not load providers: {error}"));
+                }
+            }
+        }
+
+        if let Some(result) = task::take_ready(&mut self.settings_data.models_pending) {
+            match result {
+                Ok(models) => self.settings_data.models = Some(models),
+                Err(error) => {
+                    self.note_error(&error);
+                    self.toast_error(format!("Could not load models: {error}"));
+                }
+            }
+        }
+
+        let ready: Vec<DeviceId> = self
+            .settings_data
+            .revoke_pending
+            .iter()
+            .filter(|(_, promise)| promise.poll().is_ready())
+            .map(|(device, _)| *device)
+            .collect();
+        for device in ready {
+            let Some(promise) = self.settings_data.revoke_pending.remove(&device) else {
+                continue;
+            };
+            match promise.try_take() {
+                Ok(Ok(())) => {
+                    self.toast_success("Device revoked");
+                    self.load_devices();
+                }
+                Ok(Err(error)) => {
+                    self.toast_error(format!("Could not revoke device: {error}"));
+                }
+                Err(promise) => {
+                    self.settings_data.revoke_pending.insert(device, promise);
+                }
+            }
+        }
+
+        let ready: Vec<String> = self
+            .settings_data
+            .credential_pending
+            .iter()
+            .filter(|(_, promise)| promise.poll().is_ready())
+            .map(|(provider, _)| provider.clone())
+            .collect();
+        for provider in ready {
+            let Some(promise) = self.settings_data.credential_pending.remove(&provider) else {
+                continue;
+            };
+            match promise.try_take() {
+                Ok(Ok(status)) => {
+                    if let Some(form) = self.settings_data.credential.get_mut(&provider) {
+                        form.api_key.clear();
+                    }
+                    self.toast_success(Self::credential_status_label(&status));
+                    self.load_providers();
+                    self.load_models();
+                }
+                Ok(Err(error)) => {
+                    self.note_error(&error);
+                    self.toast_error(format!("Could not save credentials: {error}"));
+                }
+                Err(promise) => {
+                    self.settings_data
+                        .credential_pending
+                        .insert(provider, promise);
+                }
+            }
+        }
+
+        let ready: Vec<String> = self
+            .settings_data
+            .delete_pending
+            .iter()
+            .filter(|(_, promise)| promise.poll().is_ready())
+            .map(|(provider, _)| provider.clone())
+            .collect();
+        for provider in ready {
+            let Some(promise) = self.settings_data.delete_pending.remove(&provider) else {
+                continue;
+            };
+            match promise.try_take() {
+                Ok(Ok(())) => {
+                    self.settings_data.credential.remove(&provider);
+                    self.toast_success("Provider credentials deleted");
+                    self.load_providers();
+                    self.load_models();
+                }
+                Ok(Err(error)) => {
+                    self.toast_error(format!("Could not delete credentials: {error}"));
+                }
+                Err(promise) => {
+                    self.settings_data.delete_pending.insert(provider, promise);
+                }
+            }
+        }
+    }
+
+    /// Draws the settings window.
+    pub fn settings_ui(&mut self, ctx: &egui::Context) {
+        let colors = theme::colors(ctx);
+        let viewport = ctx.viewport_rect();
+        let width = 800.0_f32.min(viewport.width() - 24.0).max(280.0);
+        let height = 600.0_f32.min(viewport.height() - 60.0).max(320.0);
+        let narrow = viewport.width() < 640.0;
+        let mut close = false;
+
+        Window::new("Settings")
+            .collapsible(false)
+            .resizable(true)
+            .default_size(egui::vec2(width, height))
+            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+            .show(ctx, |ui| {
+                ui.set_min_width((width - 24.0).max(240.0));
+                if narrow {
+                    ui.horizontal(|ui| {
+                        ComboBox::from_id_salt("settings-category")
+                            .selected_text(
+                                RichText::new(self.settings_data.category.label()).small(),
+                            )
+                            .width((ui.available_width() - 70.0).max(120.0))
+                            .show_ui(ui, |ui| {
+                                for category in [
+                                    SettingsCategory::Account,
+                                    SettingsCategory::Providers,
+                                    SettingsCategory::Appearance,
+                                    SettingsCategory::Connection,
+                                ] {
+                                    ui.selectable_value(
+                                        &mut self.settings_data.category,
+                                        category,
+                                        category.label(),
+                                    );
+                                }
+                            });
+                        if ui.button("Close").clicked() {
+                            close = true;
+                        }
+                    });
+                    ui.separator();
+                } else {
+                    egui::Panel::left("settings-categories")
+                        .default_size(172.0)
+                        .resizable(false)
+                        .frame(Frame::new().inner_margin(4))
+                        .show(ui, |ui| {
+                            components::section(ui, "Settings", &colors);
+                            ui.add(
+                                TextEdit::singleline(&mut self.settings_data.search)
+                                    .desired_width(f32::INFINITY)
+                                    .hint_text("filter"),
+                            );
+                            ui.add_space(4.0);
+                            for category in [
+                                SettingsCategory::Account,
+                                SettingsCategory::Providers,
+                                SettingsCategory::Appearance,
+                                SettingsCategory::Connection,
+                            ] {
+                                if !category_matches(category.label(), &self.settings_data.search) {
+                                    continue;
+                                }
+                                let active = self.settings_data.category == category;
+                                let button = egui::Button::new(
+                                    RichText::new(category.label()).small().color(if active {
+                                        colors.accent
+                                    } else {
+                                        colors.text
+                                    }),
+                                )
+                                .fill(if active {
+                                    colors.accent_weak
+                                } else {
+                                    egui::Color32::TRANSPARENT
+                                })
+                                .frame(active)
+                                .min_size(egui::vec2(ui.available_width(), 26.0));
+                                if ui.add(button).clicked() {
+                                    self.settings_data.category = category;
+                                }
+                            }
+                            ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
+                                if ui.button("Close").clicked() {
+                                    close = true;
+                                }
+                                components::hint(
+                                    ui,
+                                    "Preferences are stored on this device.",
+                                    &colors,
+                                );
+                            });
+                        });
+                }
+
+                ScrollArea::vertical()
+                    .id_salt("settings-content")
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| match self.settings_data.category {
+                        SettingsCategory::Account => self.settings_account_ui(ui, &colors),
+                        SettingsCategory::Providers => {
+                            self.settings_providers_ui(ui, &colors);
+                        }
+                        SettingsCategory::Appearance => {
+                            self.settings_appearance_ui(ui, &colors);
+                        }
+                        SettingsCategory::Connection => {
+                            self.settings_connection_ui(ui, &colors);
+                        }
+                    });
+            });
+
+        if close {
+            self.dialog = Dialog::None;
+        }
+    }
+
+    fn settings_account_ui(&mut self, ui: &mut Ui, colors: &Colors) {
+        components::section(ui, "Account", colors);
+        if let Some(me) = &self.me {
+            ui.label(
+                RichText::new(&me.user.display_name)
+                    .monospace()
+                    .strong()
+                    .color(colors.text),
+            );
+            ui.label(
+                RichText::new(format!("user {}", me.user.id))
+                    .small()
+                    .color(colors.muted),
+            );
+            ui.add_space(6.0);
+            components::section(ui, "Identities", colors);
+            if me.identities.is_empty() {
+                components::hint(ui, "No linked identities.", colors);
+            }
+            for identity in &me.identities {
+                ui.label(
+                    RichText::new(format!(
+                        "{} · {}",
+                        identity.provider,
+                        identity
+                            .handle
+                            .clone()
+                            .or_else(|| identity.email.clone())
+                            .unwrap_or_else(|| identity.subject.clone())
+                    ))
+                    .small()
+                    .color(colors.text),
+                );
+            }
+        } else {
+            components::hint(ui, "No account loaded.", colors);
+        }
+
+        ui.add_space(12.0);
+        ui.horizontal(|ui| {
+            components::section(ui, "Devices", colors);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.small_button("↻").clicked() {
+                    self.load_devices();
+                }
+            });
+        });
+
+        let devices = self.settings_data.devices.clone();
+        let Some(devices) = devices else {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                components::hint(ui, "Loading devices", colors);
+            });
+            return;
+        };
+        if devices.is_empty() {
+            components::hint(ui, "No registered devices.", colors);
+            return;
+        }
+
+        let mut revoke: Option<DeviceId> = None;
+        for device in devices {
+            Frame::new()
+                .fill(colors.surface)
+                .stroke(egui::Stroke::new(1.0, colors.border))
+                .corner_radius(4)
+                .inner_margin(6)
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.vertical(|ui| {
+                            ui.label(RichText::new(&device.name).monospace().color(colors.text));
+                            ui.label(
+                                RichText::new(format!(
+                                    "{} · {} · last seen {}",
+                                    components::platform_name(device.platform),
+                                    if device.capabilities.can_execute {
+                                        "can execute"
+                                    } else {
+                                        "controller"
+                                    },
+                                    device
+                                        .last_seen_at
+                                        .map(short_time)
+                                        .unwrap_or_else(|| "never".to_owned())
+                                ))
+                                .small()
+                                .color(colors.muted),
+                            );
+                        });
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if self.settings_data.revoke_confirm == Some(device.id) {
+                                if ui
+                                    .add(components::danger_button("Confirm revoke", colors))
+                                    .clicked()
+                                {
+                                    revoke = Some(device.id);
+                                }
+                                if ui.button("Cancel").clicked() {
+                                    self.settings_data.revoke_confirm = None;
+                                }
+                            } else if ui
+                                .add(components::danger_button("Revoke", colors))
+                                .clicked()
+                            {
+                                self.settings_data.revoke_confirm = Some(device.id);
+                            }
+                            if self.settings_data.revoke_pending.contains_key(&device.id) {
+                                ui.spinner();
+                            }
+                        });
+                    });
+                });
+            ui.add_space(4.0);
+        }
+
+        if let Some(device) = revoke {
+            self.settings_data.revoke_confirm = None;
+            let api = self.api.clone();
+            if let Some(promise) = task::spawn(async move { api.revoke_device(device).await }) {
+                self.settings_data.revoke_pending.insert(device, promise);
+            } else {
+                self.toast_error("Async runtime unavailable");
+            }
+        }
+    }
+
+    fn settings_providers_ui(&mut self, ui: &mut Ui, colors: &Colors) {
+        components::section(ui, "Providers", colors);
+        let providers = self.settings_data.providers.clone();
+
+        let mut save: Option<(String, CredentialForm)> = None;
+        let mut delete: Option<String> = None;
+        match providers {
+            None => {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    components::hint(ui, "Loading providers", colors);
+                });
+            }
+            Some(providers) => {
+                if providers.is_empty() {
+                    components::hint(ui, "No providers configured on the server.", colors);
+                }
+                for provider in &providers {
+                    self.provider_card(ui, provider, colors, &mut save, &mut delete);
+                }
+            }
+        }
+
+        ui.add_space(10.0);
+        components::section(ui, "Models", colors);
+        let models = self.models().map(<[ModelInfo]>::to_vec);
+        match models {
+            None => {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    components::hint(ui, "Loading models", colors);
+                });
+            }
+            Some(models) if models.is_empty() => {
+                components::hint(
+                    ui,
+                    "No models reported. Add a provider key or base URL above.",
+                    colors,
+                );
+            }
+            Some(models) => {
+                for model in models {
+                    if !category_matches(
+                        &format!("{} {} {}", model.provider, model.name, model.id),
+                        &self.settings_data.search,
+                    ) {
+                        continue;
+                    }
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(
+                            RichText::new(model.qualified_id())
+                                .small()
+                                .monospace()
+                                .color(colors.accent),
+                        );
+                        ui.label(RichText::new(&model.name).small().color(colors.text));
+                        ui.label(
+                            RichText::new(format!(
+                                "{} ctx · {} out",
+                                components::format_tokens(model.context_window),
+                                components::format_tokens(model.max_output_tokens)
+                            ))
+                            .small()
+                            .color(colors.muted),
+                        );
+                        if let Some(cost) = model.cost {
+                            ui.label(
+                                RichText::new(format!(
+                                    "${:.2}/${:.2} per M",
+                                    cost.input_per_million, cost.output_per_million
+                                ))
+                                .small()
+                                .color(colors.muted),
+                            );
+                        }
+                        if model.supports_reasoning {
+                            components::chip(ui, "REASONING", colors.info, colors.surface_alt);
+                        }
+                    });
+                }
+            }
+        }
+
+        if let Some((provider, form)) = save {
+            self.save_credentials(&provider, &form);
+        }
+        if let Some(provider) = delete {
+            let api = self.api.clone();
+            let id = provider.clone();
+            if let Some(promise) = task::spawn(async move { api.delete_credentials(&id).await }) {
+                self.settings_data.delete_pending.insert(provider, promise);
+            } else {
+                self.toast_error("Async runtime unavailable");
+            }
+        }
+    }
+
+    fn provider_card(
+        &mut self,
+        ui: &mut Ui,
+        provider: &ProviderSummary,
+        colors: &Colors,
+        save: &mut Option<(String, CredentialForm)>,
+        delete: &mut Option<String>,
+    ) {
+        let mut form = self
+            .settings_data
+            .credential
+            .get(&provider.id)
+            .cloned()
+            .unwrap_or_default();
+        let mut request_save = false;
+        let mut request_delete = false;
+        let pending = self
+            .settings_data
+            .credential_pending
+            .contains_key(&provider.id)
+            || self.settings_data.delete_pending.contains_key(&provider.id);
+
+        Frame::new()
+            .fill(colors.surface)
+            .stroke(egui::Stroke::new(1.0, colors.border))
+            .corner_radius(4)
+            .inner_margin(8)
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(&provider.name)
+                            .monospace()
+                            .strong()
+                            .color(colors.text),
+                    );
+                    ui.label(
+                        RichText::new(&provider.id).small().color(colors.muted),
+                    );
+                    if provider.configured {
+                        components::chip(ui, "CONFIGURED", colors.accent, colors.surface_alt);
+                    } else {
+                        components::chip(ui, "NO KEY", colors.warn, colors.surface_alt);
+                    }
+                    ui.label(
+                        RichText::new(format!("{} models", provider.models.len()))
+                            .small()
+                            .color(colors.muted),
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if pending {
+                            ui.spinner();
+                        }
+                    });
+                });
+                egui::CollapsingHeader::new(
+                    RichText::new("credentials").small().color(colors.muted),
+                )
+                .id_salt(("provider", &provider.id))
+                .default_open(false)
+                .show(ui, |ui| {
+                    components::section(ui, "API key", colors);
+                    ui.horizontal(|ui| {
+                        ui.add_sized(
+                            [(ui.available_width() - 100.0).max(120.0), 24.0],
+                            TextEdit::singleline(&mut form.api_key)
+                                .password(!form.show_key)
+                                .font(TextStyle::Monospace)
+                                .hint_text("leave empty to keep the saved key"),
+                        );
+                        ui.checkbox(&mut form.show_key, "Show");
+                    });
+                    components::section(ui, "Base URL", colors);
+                    ui.add(
+                        TextEdit::singleline(&mut form.base_url)
+                            .desired_width(f32::INFINITY)
+                            .font(TextStyle::Monospace)
+                            .hint_text("optional override, e.g. http://localhost:11434/v1"),
+                    );
+                    components::hint(
+                        ui,
+                        "Saved keys are never shown again; leaving the field empty keeps the current key.",
+                        colors,
+                    );
+                    ui.horizontal(|ui| {
+                        let can_save = !pending
+                            && (!form.api_key.trim().is_empty()
+                                || !form.base_url.trim().is_empty());
+                        if ui
+                            .add_enabled(
+                                can_save,
+                                components::primary_button("Save credentials", colors),
+                            )
+                            .clicked()
+                        {
+                            request_save = true;
+                        }
+                        if self.settings_data.delete_confirm.as_deref() == Some(provider.id.as_str()) {
+                            if ui
+                                .add(components::danger_button("Confirm delete", colors))
+                                .clicked()
+                            {
+                                request_delete = true;
+                            }
+                            if ui.button("Cancel").clicked() {
+                                self.settings_data.delete_confirm = None;
+                            }
+                        } else {
+                            if ui
+                                .add_enabled(
+                                    provider.configured && !pending,
+                                    components::danger_button("Delete key", colors),
+                                )
+                                .clicked()
+                            {
+                                self.settings_data.delete_confirm = Some(provider.id.clone());
+                            }
+                        }
+                    });
+                });
+            });
+        ui.add_space(4.0);
+
+        self.settings_data
+            .credential
+            .insert(provider.id.clone(), form.clone());
+        if request_save {
+            *save = Some((provider.id.clone(), form));
+        }
+        if request_delete {
+            self.settings_data.delete_confirm = None;
+            *delete = Some(provider.id.clone());
+        }
+    }
+
+    fn save_credentials(&mut self, provider: &str, form: &CredentialForm) {
+        let api_key = nonempty(&form.api_key);
+        let base_url = nonempty(&form.base_url);
+        if api_key.is_none() && base_url.is_none() {
+            self.toast_error("Provide an API key or a base URL");
+            return;
+        }
+        let request = UpdateProviderCredentialRequest { api_key, base_url };
+        let api = self.api.clone();
+        let id = provider.to_owned();
+        if let Some(promise) = task::spawn(async move { api.put_credentials(&id, &request).await })
+        {
+            self.settings_data
+                .credential_pending
+                .insert(provider.to_owned(), promise);
+        } else {
+            self.toast_error("Async runtime unavailable");
+        }
+    }
+
+    fn settings_appearance_ui(&mut self, ui: &mut Ui, colors: &Colors) {
+        components::section(ui, "Theme", colors);
+        ui.horizontal(|ui| {
+            for choice in [ThemeChoice::Dark, ThemeChoice::Light, ThemeChoice::System] {
+                let active = self.persisted.theme == choice;
+                let button =
+                    egui::Button::new(RichText::new(choice.label()).small().color(if active {
+                        colors.bg
+                    } else {
+                        colors.text
+                    }))
+                    .fill(if active {
+                        colors.accent
+                    } else {
+                        colors.surface_alt
+                    })
+                    .stroke(egui::Stroke::new(1.0, colors.border))
+                    .corner_radius(3)
+                    .min_size(egui::vec2(90.0, 26.0));
+                if ui.add(button).clicked() {
+                    self.persisted.theme = choice;
+                    self.dirty_persist = true;
+                }
+            }
+        });
+
+        ui.add_space(10.0);
+        components::section(ui, "Type", colors);
+        let response = ui.add(
+            Slider::new(&mut self.persisted.font_size, 10.0..=20.0)
+                .step_by(0.5)
+                .text("body size (px)"),
+        );
+        if response.changed() {
+            self.dirty_persist = true;
+        }
+        components::hint(
+            ui,
+            "The client is monospace-first; the bundled Hack face is used for both UI and code.",
+            colors,
+        );
+
+        ui.add_space(10.0);
+        components::section(ui, "Conversation", colors);
+        if ui
+            .checkbox(&mut self.persisted.show_reasoning, "Show reasoning parts")
+            .changed()
+        {
+            self.dirty_persist = true;
+        }
+        if ui
+            .checkbox(
+                &mut self.persisted.compact_diffs,
+                "Collapse unchanged diff context",
+            )
+            .changed()
+        {
+            self.dirty_persist = true;
+        }
+
+        ui.add_space(12.0);
+        components::section(ui, "Preview", colors);
+        Frame::new()
+            .fill(colors.surface)
+            .stroke(egui::Stroke::new(1.0, colors.border))
+            .corner_radius(4)
+            .inner_margin(8)
+            .show(ui, |ui| {
+                ui.label(RichText::new("AGENT").small().strong().color(colors.accent));
+                ui.add(
+                    Label::new(
+                        RichText::new("The quick brown fox jumps over the lazy diff.")
+                            .monospace()
+                            .color(colors.text),
+                    )
+                    .wrap(),
+                );
+                components::render_diff(
+                    ui,
+                    "@@ -1 +1 @@\n-old line\n+new line\n context",
+                    self.persisted.compact_diffs,
+                    colors,
+                );
+            });
+
+        ui.add_space(12.0);
+        components::notice_banner(
+            ui,
+            colors,
+            "OpenCode config note: project appearance, agents, MCP, and LSP are edited server-side in the OpenCode-compatible config. This phase keeps client-side theme and type overrides local to the device.",
+        );
+    }
+
+    fn settings_connection_ui(&mut self, ui: &mut Ui, colors: &Colors) {
+        components::section(ui, "Server", colors);
+        ui.add(
+            TextEdit::singleline(&mut self.login.server_input)
+                .desired_width(f32::INFINITY)
+                .font(TextStyle::Monospace)
+                .hint_text(crate::api::DEFAULT_SERVER),
+        );
+        if !self.server_input_valid() {
+            ui.label(
+                RichText::new("address must start with http:// or https://")
+                    .small()
+                    .color(colors.danger),
+            );
+        }
+        components::section(ui, "Access token", colors);
+        ui.add(
+            TextEdit::singleline(&mut self.login.token_input)
+                .desired_width(f32::INFINITY)
+                .password(!self.login.show_token)
+                .font(TextStyle::Monospace)
+                .hint_text("paste a device token"),
+        );
+        ui.checkbox(&mut self.login.show_token, "Show token");
+
+        components::section(ui, "Device name", colors);
+        ui.add(
+            TextEdit::singleline(&mut self.persisted.device_name)
+                .desired_width(f32::INFINITY)
+                .hint_text("shown in the device registry"),
+        );
+
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            if ui
+                .add(components::primary_button("Save & reconnect", colors))
+                .clicked()
+            {
+                if self.persisted.device_name.trim().is_empty() {
+                    self.persisted.device_name = crate::platform::default_device_name();
+                }
+                self.login.device_name = self.persisted.device_name.clone();
+                self.submit_token();
+            }
+            if ui.button("Test connection").clicked() {
+                self.check_health();
+            }
+            if ui
+                .add(components::danger_button("Sign out", colors))
+                .clicked()
+            {
+                self.logout();
+            }
+        });
+        if let Some(error) = &self.login.error {
+            ui.add_space(6.0);
+            components::error_banner(ui, colors, error);
+        }
+
+        ui.add_space(12.0);
+        components::section(ui, "Storage", colors);
+        components::hint(
+            ui,
+            "Server URL, token, theme, and the last selection are stored as a small JSON blob in this device's local storage. Tokens are never written to logs.",
+            colors,
+        );
+        ui.add_space(6.0);
+        ui.hyperlink_to(
+            RichText::new("Smutje source (AGPL-3.0-or-later)").small(),
+            "https://github.com/smutje-dev/smutje",
+        );
+    }
+}
+
+fn category_matches(label: &str, search: &str) -> bool {
+    let search = search.trim().to_lowercase();
+    search.is_empty() || label.to_lowercase().contains(&search)
+}
+
+fn nonempty(value: &str) -> Option<String> {
+    let trimmed = value.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_owned())
+}

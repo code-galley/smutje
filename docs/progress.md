@@ -288,6 +288,65 @@ Verified on 2026-11-09:
 - The dev bearer token remains accepted when configured; production deployments
   should unset it.
 
+## Phase 6 — egui Clients: Desktop and Web
+
+- [x] Shared egui/eframe client crate builds natively and to wasm32 from one
+      codebase; eframe persistence stores server URL/token/theme/selection.
+- [x] Login: server URL + bearer token (dev token or device token), provider
+      buttons for OIDC/GitHub/AT Proto, web login-code redirect + exchange;
+      native opens the system browser and accepts a pasted token.
+- [x] Projects and sessions: list/create/switch, optional Git URL import,
+      session creation and status.
+- [x] Session view: streaming text/reasoning, tool-call cards with input and
+      result, unified diffs with line numbers and +/− markers, compaction
+      marker, permission prompt cards with all decisions, todo panel, live
+      token/cost meter, composer (Ctrl/Cmd+Enter).
+- [x] Files: lazy tree, directory navigation, read-only viewer with a
+      deterministic syntax highlighter; diff tab.
+- [x] jj panel: change log with bookmarks/conflict badges, checkpoint, fetch,
+      undo (confirmed), conflicts surfaced.
+- [x] Settings: account/identities, device revocation, provider credentials
+      (masked, never echoed), model list, theme, font size, reasoning/compact
+      diff toggles, connection editor, read-only config note.
+- [x] Responsive shell: resizable left/right panels, dense status bar with
+      connection/live/controller state and usage, command palette, toasts;
+      narrow-screen bottom-tab layout with larger targets.
+- [x] Server: SPA static hosting with fallback, configurable CORS, web login
+      code exchange, project file tree, Git repository import.
+- [x] trunk build, web e2e, and CI jobs for the web client.
+
+**Acceptance (Phase 6):** the same session is visible and steerable from the
+desktop client and a browser with live streaming.
+
+Verified on 2026-11-10:
+
+- `cargo test --workspace` — 282 tests, 0 failed (client 14: reducer, live
+  frame parsing, diff/highlight helpers).
+- `trunk build` (wasm32) — success (`dist/index.html`, wasm + JS bootstrap).
+- `scripts/web-e2e.sh` — pass: the Rust server serves the built client at `/`
+  and the SPA fallback for unknown routes.
+- `scripts/auth-e2e.sh` — pass including the `app_redirect`/`login_code`
+  exchange used by the web client.
+- `scripts/sync-e2e.sh` — pass including Git repository import into a new
+  project (tree verified).
+- `cargo fmt`, `clippy -D warnings`, wasm32 build, `cargo deny` — green.
+
+### Deviations and gaps
+
+- The desktop binary is **controller-only**; embedding the executor runtime in
+  the desktop app is deferred (the status bar says `CTRL-ONLY`/`NO EXECUTOR`).
+- Project upload is not implemented; new projects and Git URL import are.
+- The file viewer uses a deterministic keyword/string/number highlighter rather
+  than syntect/tree-sitter to keep the wasm build small and reliable.
+- Native provider login opens the browser and still requires pasting the
+  returned token; the full redirect/exchange loop is implemented for the web.
+- A graphical/GPU acceptance run (desktop window + browser side by side) was
+  not possible in this headless environment. Multi-client live streaming is
+  covered by the event hub + reducer tests and the existing CLI e2e; the manual
+  check is `cargo run -p smutje-client` plus the served web build.
+- Advanced text shaping (ligatures/CJK/RTL) and the cosmic-text/parley decision
+  remain open; the client uses egui's default text renderer for now.
+
 ## Open follow-ups
 
 - SQLite support for `crates/storage` (schema translation, second migration set,

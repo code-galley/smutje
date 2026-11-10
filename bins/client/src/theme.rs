@@ -1,0 +1,248 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Visual language for the client.
+//!
+//! The client is monospace-first and intentionally dense: near-black surfaces,
+//! hairline borders, one phosphor accent, and colour used only as a secondary
+//! signal. Light mode is warm paper rather than pure white.
+
+use egui::{Color32, FontFamily, FontId, Stroke, TextStyle, Theme, ThemePreference, Visuals, vec2};
+use serde::{Deserialize, Serialize};
+
+/// User-selected theme mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ThemeChoice {
+    /// Dark terminal surfaces.
+    #[default]
+    Dark,
+    /// Warm paper surfaces.
+    Light,
+    /// Follow the operating system.
+    System,
+}
+
+impl ThemeChoice {
+    /// Short label for segmented controls.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Dark => "Dark",
+            Self::Light => "Light",
+            Self::System => "System",
+        }
+    }
+
+    /// Preference passed to egui.
+    #[must_use]
+    pub const fn preference(self) -> ThemePreference {
+        match self {
+            Self::Dark => ThemePreference::Dark,
+            Self::Light => ThemePreference::Light,
+            Self::System => ThemePreference::System,
+        }
+    }
+}
+
+/// Resolved palette for the active theme.
+#[derive(Debug, Clone, Copy)]
+pub struct Colors {
+    /// App background.
+    pub bg: Color32,
+    /// Panel surface.
+    pub surface: Color32,
+    /// Slightly raised surface for cards and inputs.
+    pub surface_alt: Color32,
+    /// Hairline border.
+    pub border: Color32,
+    /// Primary text.
+    pub text: Color32,
+    /// Secondary text.
+    pub muted: Color32,
+    /// Accent used for actions, live state, and focus.
+    pub accent: Color32,
+    /// Translucent accent for selected rows.
+    pub accent_weak: Color32,
+    /// Warning colour.
+    pub warn: Color32,
+    /// Error/destructive colour.
+    pub danger: Color32,
+    /// Informational colour.
+    pub info: Color32,
+    /// Added diff text.
+    pub add: Color32,
+    /// Removed diff text.
+    pub del: Color32,
+    /// Added diff background.
+    pub add_bg: Color32,
+    /// Removed diff background.
+    pub del_bg: Color32,
+    /// User message background.
+    pub user_bg: Color32,
+}
+
+/// Returns the palette for the active egui theme.
+#[must_use]
+pub fn colors(ctx: &egui::Context) -> Colors {
+    match ctx.theme() {
+        Theme::Dark => dark(),
+        Theme::Light => light(),
+    }
+}
+
+/// Dark terminal palette.
+#[must_use]
+pub const fn dark() -> Colors {
+    Colors {
+        bg: Color32::from_rgb(0x0b, 0x0e, 0x10),
+        surface: Color32::from_rgb(0x12, 0x17, 0x1a),
+        surface_alt: Color32::from_rgb(0x17, 0x1d, 0x21),
+        border: Color32::from_rgb(0x26, 0x30, 0x36),
+        text: Color32::from_rgb(0xd8, 0xe2, 0xe4),
+        muted: Color32::from_rgb(0x7f, 0x92, 0x98),
+        accent: Color32::from_rgb(0x7e, 0xe7, 0xb0),
+        accent_weak: Color32::from_rgba_premultiplied(0x2a, 0x55, 0x42, 0xff),
+        warn: Color32::from_rgb(0xe6, 0xb4, 0x50),
+        danger: Color32::from_rgb(0xff, 0x7b, 0x72),
+        info: Color32::from_rgb(0x79, 0xc0, 0xff),
+        add: Color32::from_rgb(0x7e, 0xe7, 0x87),
+        del: Color32::from_rgb(0xff, 0x7b, 0x72),
+        add_bg: Color32::from_rgb(0x12, 0x26, 0x1a),
+        del_bg: Color32::from_rgb(0x2a, 0x14, 0x16),
+        user_bg: Color32::from_rgb(0x14, 0x20, 0x24),
+    }
+}
+
+/// Light paper palette.
+#[must_use]
+pub const fn light() -> Colors {
+    Colors {
+        bg: Color32::from_rgb(0xf4, 0xf1, 0xe9),
+        surface: Color32::from_rgb(0xfb, 0xf9, 0xf3),
+        surface_alt: Color32::from_rgb(0xee, 0xeb, 0xe2),
+        border: Color32::from_rgb(0xd5, 0xd0, 0xc4),
+        text: Color32::from_rgb(0x1b, 0x23, 0x25),
+        muted: Color32::from_rgb(0x67, 0x74, 0x6f),
+        accent: Color32::from_rgb(0x0f, 0x76, 0x6e),
+        accent_weak: Color32::from_rgb(0xd9, 0xec, 0xe7),
+        warn: Color32::from_rgb(0x9a, 0x67, 0x00),
+        danger: Color32::from_rgb(0xb4, 0x23, 0x18),
+        info: Color32::from_rgb(0x0b, 0x5c, 0xad),
+        add: Color32::from_rgb(0x11, 0x63, 0x29),
+        del: Color32::from_rgb(0xa4, 0x0e, 0x26),
+        add_bg: Color32::from_rgb(0xe3, 0xf5, 0xe6),
+        del_bg: Color32::from_rgb(0xfb, 0xe6, 0xe6),
+        user_bg: Color32::from_rgb(0xe7, 0xf0, 0xec),
+    }
+}
+
+/// Installs a monospace-first font stack.
+///
+/// egui ships Hack (monospace) and Ubuntu Light (proportional). Putting Hack
+/// first in both families gives the dense terminal feel without shipping extra
+/// font files; a user-supplied Nerd Font can be added here later.
+pub fn install_fonts(ctx: &egui::Context) {
+    let mut definitions = egui::FontDefinitions::default();
+    if let Some(family) = definitions.families.get_mut(&FontFamily::Proportional) {
+        family.insert(0, "Hack".to_owned());
+    }
+    if let Some(family) = definitions.families.get_mut(&FontFamily::Monospace)
+        && !family.iter().any(|name| name == "Hack")
+    {
+        family.insert(0, "Hack".to_owned());
+    }
+    ctx.set_fonts(definitions);
+}
+
+/// Applies theme choice, palette, and type scale.
+pub fn apply(ctx: &egui::Context, choice: ThemeChoice, font_size: f32) {
+    let font_size = font_size.clamp(10.0, 22.0);
+    ctx.set_theme(choice.preference());
+
+    let mut dark_visuals = Visuals::dark();
+    style_visuals(&mut dark_visuals, &dark(), true);
+    ctx.set_visuals_of(Theme::Dark, dark_visuals);
+
+    let mut light_visuals = Visuals::light();
+    style_visuals(&mut light_visuals, &light(), false);
+    ctx.set_visuals_of(Theme::Light, light_visuals);
+
+    ctx.all_styles_mut(|style| {
+        style.text_styles = [
+            (
+                TextStyle::Heading,
+                FontId::new(font_size + 5.0, FontFamily::Proportional),
+            ),
+            (
+                TextStyle::Body,
+                FontId::new(font_size, FontFamily::Proportional),
+            ),
+            (
+                TextStyle::Monospace,
+                FontId::new(font_size, FontFamily::Monospace),
+            ),
+            (
+                TextStyle::Button,
+                FontId::new(font_size, FontFamily::Proportional),
+            ),
+            (
+                TextStyle::Small,
+                FontId::new((font_size - 1.5).max(8.0), FontFamily::Proportional),
+            ),
+        ]
+        .into();
+        style.spacing.item_spacing = vec2(6.0, 4.0);
+        style.spacing.button_padding = vec2(8.0, 4.0);
+        style.spacing.interact_size = vec2(24.0, 22.0);
+        style.spacing.indent = 14.0;
+        style.spacing.scroll.bar_width = 8.0;
+        style.spacing.scroll.floating = true;
+    });
+}
+
+fn style_visuals(visuals: &mut Visuals, colors: &Colors, dark: bool) {
+    visuals.dark_mode = dark;
+    visuals.panel_fill = colors.surface;
+    visuals.window_fill = colors.surface;
+    visuals.extreme_bg_color = colors.bg;
+    visuals.faint_bg_color = colors.surface_alt;
+    visuals.text_edit_bg_color = Some(colors.bg);
+    visuals.code_bg_color = colors.surface_alt;
+    visuals.window_stroke = Stroke::new(1.0, colors.border);
+    visuals.window_corner_radius = egui::CornerRadius::same(4);
+    visuals.hyperlink_color = colors.info;
+    visuals.warn_fg_color = colors.warn;
+    visuals.error_fg_color = colors.danger;
+    visuals.selection.bg_fill = colors.accent.gamma_multiply(0.35);
+    visuals.selection.stroke = Stroke::new(1.0, colors.accent);
+    visuals.text_cursor.stroke = Stroke::new(1.5, colors.accent);
+
+    let inactive = &mut visuals.widgets.inactive;
+    inactive.bg_fill = colors.surface_alt;
+    inactive.weak_bg_fill = colors.surface_alt;
+    inactive.bg_stroke = Stroke::new(1.0, colors.border);
+    inactive.fg_stroke = Stroke::new(1.0, colors.text);
+
+    let hovered = &mut visuals.widgets.hovered;
+    hovered.bg_fill = colors.accent_weak;
+    hovered.weak_bg_fill = colors.accent_weak;
+    hovered.bg_stroke = Stroke::new(1.0, colors.accent);
+    hovered.fg_stroke = Stroke::new(1.0, colors.text);
+
+    let active = &mut visuals.widgets.active;
+    active.bg_fill = colors.accent;
+    active.weak_bg_fill = colors.accent;
+    active.bg_stroke = Stroke::new(1.5, colors.accent);
+    active.fg_stroke = Stroke::new(1.0, colors.bg);
+
+    let noninteractive = &mut visuals.widgets.noninteractive;
+    noninteractive.bg_fill = colors.surface;
+    noninteractive.weak_bg_fill = colors.surface;
+    noninteractive.bg_stroke = Stroke::new(1.0, colors.border);
+    noninteractive.fg_stroke = Stroke::new(1.0, colors.text);
+
+    let open = &mut visuals.widgets.open;
+    open.bg_fill = colors.surface_alt;
+    open.weak_bg_fill = colors.surface_alt;
+    open.bg_stroke = Stroke::new(1.0, colors.border);
+    open.fg_stroke = Stroke::new(1.0, colors.text);
+}

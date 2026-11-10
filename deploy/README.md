@@ -135,6 +135,16 @@ is rejected. Tokens are opaque; clients call `/api/v1/auth/refresh` to rotate.
 Revoking a device in `/api/v1/devices` also revokes its tokens. Allowlists for
 AT DIDs/handle domains and OIDC emails/domains live in the auth TOML.
 
+## Web client
+
+The server serves the wasm client from `SMUTJE_WEB_DIR` with SPA fallback. The
+slim runtime image does not include the built assets; either build them with
+trunk (`cd bins/client && trunk build --dist dist`) and mount/copy the directory
+into the container, or extend `deploy/Containerfile` with a trunk build stage.
+Set `SMUTJE_PUBLIC_URL` to the same public HTTPS origin so web login redirects
+and the AT Protocol client metadata resolve correctly. For a separately hosted
+dev build, add its origin to `SMUTJE_CORS_ORIGINS`.
+
 ## End-to-end test
 
 ```sh

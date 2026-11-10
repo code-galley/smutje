@@ -69,6 +69,12 @@ pub struct Settings {
     pub refresh_token_ttl: Duration,
     /// Login-state lifetime in seconds.
     pub auth_state_ttl: Duration,
+    /// Directory containing the built web client (`index.html`, `*.js/.wasm`).
+    pub web_dir: Option<PathBuf>,
+    /// Allowed CORS origins for a separately hosted dev web client.
+    pub cors_origins: Vec<String>,
+    /// Allowed redirect prefixes for web login codes.
+    pub allowed_redirects: Vec<String>,
 }
 
 impl Settings {
@@ -144,6 +150,29 @@ impl Settings {
             env_or("SMUTJE_REFRESH_TOKEN_TTL", file.refresh_token_ttl).unwrap_or(30 * 24 * 3_600);
         let auth_state_ttl: u64 =
             env_or("SMUTJE_AUTH_STATE_TTL", file.auth_state_ttl).unwrap_or(600);
+        let web_dir = env_or("SMUTJE_WEB_DIR", file.web_dir)
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from);
+        let cors_origins = env_or("SMUTJE_CORS_ORIGINS", file.cors_origins)
+            .map(|value: String| {
+                value
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|origin| !origin.is_empty())
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let allowed_redirects = env_or("SMUTJE_ALLOWED_REDIRECTS", file.allowed_redirects)
+            .map(|value: String| {
+                value
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|origin| !origin.is_empty())
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default();
 
         Ok(Self {
             listen,
@@ -167,6 +196,9 @@ impl Settings {
             access_token_ttl: Duration::from_secs(access_token_ttl),
             refresh_token_ttl: Duration::from_secs(refresh_token_ttl),
             auth_state_ttl: Duration::from_secs(auth_state_ttl),
+            web_dir,
+            cors_origins,
+            allowed_redirects,
         })
     }
 
@@ -201,6 +233,9 @@ impl Settings {
             access_token_ttl: Duration::from_secs(3_600),
             refresh_token_ttl: Duration::from_secs(30 * 24 * 3_600),
             auth_state_ttl: Duration::from_secs(600),
+            web_dir: None,
+            cors_origins: Vec::new(),
+            allowed_redirects: Vec::new(),
         }
     }
 }
@@ -260,6 +295,9 @@ struct FileSettings {
     access_token_ttl: Option<u64>,
     refresh_token_ttl: Option<u64>,
     auth_state_ttl: Option<u64>,
+    web_dir: Option<String>,
+    cors_origins: Option<String>,
+    allowed_redirects: Option<String>,
 }
 
 #[cfg(test)]

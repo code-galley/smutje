@@ -82,6 +82,67 @@ impl SyncService {
         Ok(())
     }
 
+    /// Clones an external Git repository into an empty project workspace and
+    /// points the project's sync remote at the authoritative bare repository.
+    pub async fn import_git(
+        &self,
+        project_id: smutje_protocol::ProjectId,
+        workspace: &Path,
+        git_url: &str,
+    ) -> Result<()> {
+        let git_url = git_url.trim();
+        if git_url.is_empty() {
+            return Err(anyhow!("git_url must not be empty"));
+        }
+        if workspace.join(".jj").exists() {
+            return Err(anyhow!("project already has a working copy"));
+        }
+        if workspace.exists() {
+            let mut entries = tokio::fs::read_dir(workspace).await?;
+            if entries.next_entry().await?.is_some() {
+                return Err(anyhow!("project workspace is not empty"));
+            }
+            tokio::fs::remove_dir(workspace).await?;
+        }
+
+        let remote = self.remote_path(project_id);
+        if !remote.exists() {
+            if let Some(parent) = remote.parent() {
+                tokio::fs::create_dir_all(parent).await?;
+            }
+            init_bare_remote(&remote, &self.config.git_binary)
+                .await
+                .with_context(|| format!("creating bare remote {}", remote.display()))?;
+        }
+
+        let repo = JjRepo::clone(git_url, workspace, self.config.clone())
+            .await
+            .with_context(|| format!("cloning {git_url}"))?;
+        let remote_url = remote
+            .to_str()
+            .ok_or_else(|| anyhow!("remote path is not valid UTF-8"))?;
+
+        // Seed the authoritative repository with the imported bookmark before
+        // repointing `origin`; fetching an empty remote would drop the only
+        // reference to the cloned history.
+        repo.ensure_remote("smutje-import", remote_url)
+            .await
+            .context("adding the server remote")?;
+        repo.push_remote("smutje-import")
+            .await
+            .context("seeding the server repository")?;
+        repo.set_remote_url(&self.config.remote, remote_url)
+            .await
+            .context("pointing the project remote at the server repository")?;
+        repo.fetch()
+            .await
+            .context("refreshing the project remote")?;
+        repo.checkpoint(&format!("Import from {git_url}"))
+            .await
+            .context("pushing the imported repository")?;
+        Ok(())
+    }
+
     /// Opens the project's working copy.
     pub async fn repo(&self, workspace: &Path) -> Result<JjRepo> {
         JjRepo::open(workspace.to_path_buf(), self.config.clone())

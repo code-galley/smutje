@@ -12,7 +12,9 @@ use axum::{
     extract::{Path, Query, State},
 };
 use serde::Deserialize;
-use smutje_protocol::{ProjectId, ReadFileResponse, WriteFileRequest, WriteFileResponse};
+use smutje_protocol::{
+    FileEntry, FileTree, ProjectId, ReadFileResponse, WriteFileRequest, WriteFileResponse,
+};
 
 use crate::{
     auth_service::AuthContext, error::ApiError, routes::sessions::ensure_owned_project,
@@ -22,8 +24,9 @@ use crate::{
 /// Query parameters of the file endpoint.
 #[derive(Debug, Deserialize)]
 pub struct FileQuery {
-    /// Project-relative path.
-    path: String,
+    /// Project-relative path. Optional for directory listings.
+    #[serde(default)]
+    path: Option<String>,
 }
 
 /// `PUT /api/v1/projects/{project_id}/files?path=relative/path`
@@ -38,7 +41,11 @@ pub async fn write(
     let root = state
         .ensure_workspace(project_id)
         .map_err(ApiError::internal)?;
-    let path = safe_join(&root, &query.path)?;
+    let relative = query
+        .path
+        .as_deref()
+        .ok_or_else(|| ApiError::BadRequest("path query parameter is required".into()))?;
+    let path = safe_join(&root, relative)?;
     if let Some(parent) = path.parent() {
         tokio::fs::create_dir_all(parent)
             .await
@@ -48,7 +55,7 @@ pub async fn write(
         .await
         .map_err(ApiError::internal)?;
     Ok(Json(WriteFileResponse {
-        path: query.path,
+        path: relative.to_string(),
         bytes: request.content.len() as u64,
     }))
 }
@@ -64,7 +71,11 @@ pub async fn read(
     let root = state
         .ensure_workspace(project_id)
         .map_err(ApiError::internal)?;
-    let path = safe_join(&root, &query.path)?;
+    let relative = query
+        .path
+        .as_deref()
+        .ok_or_else(|| ApiError::BadRequest("path query parameter is required".into()))?;
+    let path = safe_join(&root, relative)?;
     let content = tokio::fs::read_to_string(&path)
         .await
         .map_err(|error| match error.kind() {
@@ -72,8 +83,67 @@ pub async fn read(
             _ => ApiError::internal(error),
         })?;
     Ok(Json(ReadFileResponse {
-        path: query.path,
+        path: relative.to_string(),
         content,
+    }))
+}
+
+/// `GET /api/v1/projects/{project_id}/tree?path=...`
+pub async fn tree(
+    State(state): State<AppState>,
+    Extension(context): Extension<AuthContext>,
+    Path(project_id): Path<ProjectId>,
+    Query(query): Query<FileQuery>,
+) -> Result<Json<FileTree>, ApiError> {
+    ensure_owned_project(&state, project_id, context.user.id).await?;
+    let root = state
+        .ensure_workspace(project_id)
+        .map_err(ApiError::internal)?;
+    let relative = query
+        .path
+        .as_deref()
+        .unwrap_or_default()
+        .trim_matches('/')
+        .to_string();
+    let dir = if relative.is_empty() {
+        root.clone()
+    } else {
+        safe_join(&root, &relative)?
+    };
+    let mut entries = Vec::new();
+    let mut read = tokio::fs::read_dir(&dir)
+        .await
+        .map_err(|error| match error.kind() {
+            std::io::ErrorKind::NotFound => ApiError::NotFound("directory"),
+            _ => ApiError::internal(error),
+        })?;
+    while let Some(entry) = read.next_entry().await.map_err(ApiError::internal)? {
+        let name = entry.file_name().to_string_lossy().to_string();
+        if name == ".jj" || name == ".git" {
+            continue;
+        }
+        let metadata = entry.metadata().await.map_err(ApiError::internal)?;
+        let is_dir = metadata.is_dir();
+        let path = if relative.is_empty() {
+            name.clone()
+        } else {
+            format!("{relative}/{name}")
+        };
+        entries.push(FileEntry {
+            path,
+            name,
+            is_dir,
+            size: if is_dir { 0 } else { metadata.len() },
+        });
+    }
+    entries.sort_by(|a, b| {
+        b.is_dir
+            .cmp(&a.is_dir)
+            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+    });
+    Ok(Json(FileTree {
+        path: relative,
+        entries,
     }))
 }
 

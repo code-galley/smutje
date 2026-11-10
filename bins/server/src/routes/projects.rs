@@ -25,6 +25,11 @@ pub async fn create(
             "project name must not be empty".into(),
         ));
     }
+    if request.git_url.is_some() && state.sync.is_none() {
+        return Err(ApiError::BadRequest(
+            "importing a Git repository requires project sync".into(),
+        ));
+    }
     if name.chars().count() > MAX_NAME_LENGTH {
         return Err(ApiError::BadRequest(format!(
             "project name must be at most {MAX_NAME_LENGTH} characters"
@@ -43,7 +48,19 @@ pub async fn create(
         )
         .await?;
 
-    if let Some(sync) = &state.sync {
+    if let Some(git_url) = request.git_url {
+        let Some(sync) = &state.sync else {
+            return Err(ApiError::BadRequest(
+                "importing a Git repository requires project sync".into(),
+            ));
+        };
+        let workspace = state
+            .ensure_workspace(project.id)
+            .map_err(ApiError::internal)?;
+        sync.import_git(project.id, &workspace, &git_url)
+            .await
+            .map_err(|error| ApiError::BadRequest(format!("Git import failed: {error:#}")))?;
+    } else if let Some(sync) = &state.sync {
         match state.ensure_workspace(project.id) {
             Ok(workspace) => {
                 if let Err(error) = sync.ensure_project(project.id, &workspace).await {

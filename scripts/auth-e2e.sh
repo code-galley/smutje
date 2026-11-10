@@ -118,11 +118,14 @@ wait_for "$base_url/readyz" "readiness"
 
 echo "==> OIDC login"
 start=$(curl -sS -X POST -H 'content-type: application/json' \
-  -d '{"device":{"name":"web","platform":"web"}}' \
+  -d "{\"device\":{\"name\":\"web\",\"platform\":\"web\"},\"app_redirect\":\"$base_url/\"}" \
   "$base_url/api/v1/auth/oidc/mock/start")
 oidc_url=$(printf '%s' "$start" | json '["authorization_url"]')
-oidc_redirect=$(curl -sS -o /dev/null -w '%{redirect_url}' "$oidc_url")
-session_a=$(curl -sS "$oidc_redirect")
+oidc_callback=$(curl -sS -o /dev/null -w '%{redirect_url}' "$oidc_url")
+app_redirect=$(curl -sS -o /dev/null -w '%{redirect_url}' "$oidc_callback")
+login_code=$(python3 -c "import sys,urllib.parse; print(urllib.parse.parse_qs(urllib.parse.urlparse(sys.argv[1]).query)['login_code'][0])" "$app_redirect")
+session_a=$(curl -sS -X POST -H 'content-type: application/json' \
+  -d "{\"code\":\"$login_code\"}" "$base_url/api/v1/auth/exchange")
 user_a=$(printf '%s' "$session_a" | json '["user"]["id"]')
 access_a=$(printf '%s' "$session_a" | json '["access_token"]')
 refresh_a=$(printf '%s' "$session_a" | json '["refresh_token"]')

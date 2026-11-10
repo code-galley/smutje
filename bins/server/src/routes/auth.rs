@@ -5,14 +5,16 @@ use axum::{
     Extension, Json,
     extract::{Path, Query, State},
     http::StatusCode,
+    response::{IntoResponse, Redirect, Response},
 };
 use serde::Deserialize;
 use smutje_auth::Identity;
 use smutje_protocol::{
-    AtProtoLoginStartRequest, AuthSessionResponse, DeviceId, DeviceInfo, DeviceList,
-    LoginProviderInfo, LoginProviderList, LoginStartResponse, MeResponse, OAuthClientMetadata,
-    OidcLoginStartRequest, RefreshTokenRequest, UserId,
+    AtProtoLoginStartRequest, AuthExchangeRequest, AuthSessionResponse, DeviceId, DeviceInfo,
+    DeviceList, LoginProviderInfo, LoginProviderList, LoginStartResponse, MeResponse,
+    OAuthClientMetadata, OidcLoginStartRequest, RefreshTokenRequest, UserId,
 };
+use url::Url;
 
 use crate::{
     auth::bearer_token,
@@ -60,7 +62,14 @@ pub async fn atproto_start(
     State(state): State<AppState>,
     Json(request): Json<AtProtoLoginStartRequest>,
 ) -> Result<Json<LoginStartResponse>, ApiError> {
-    start_atproto(&state, &request.handle, request.device, None).await
+    start_atproto(
+        &state,
+        &request.handle,
+        request.device,
+        None,
+        request.app_redirect,
+    )
+    .await
 }
 
 /// `POST /api/v1/auth/link/atproto/start`
@@ -74,6 +83,7 @@ pub async fn atproto_link_start(
         &request.handle,
         request.device,
         Some(context.user.id),
+        None,
     )
     .await
 }
@@ -84,7 +94,14 @@ pub async fn oidc_start(
     Path(provider): Path<String>,
     Json(request): Json<OidcLoginStartRequest>,
 ) -> Result<Json<LoginStartResponse>, ApiError> {
-    start_oidc(&state, &provider, request.device, None).await
+    start_oidc(
+        &state,
+        &provider,
+        request.device,
+        None,
+        request.app_redirect,
+    )
+    .await
 }
 
 /// `POST /api/v1/auth/link/oidc/{provider}/start`
@@ -94,14 +111,21 @@ pub async fn oidc_link_start(
     Path(provider): Path<String>,
     Json(request): Json<OidcLoginStartRequest>,
 ) -> Result<Json<LoginStartResponse>, ApiError> {
-    start_oidc(&state, &provider, request.device, Some(context.user.id)).await
+    start_oidc(
+        &state,
+        &provider,
+        request.device,
+        Some(context.user.id),
+        None,
+    )
+    .await
 }
 
 /// `GET /api/v1/auth/callback/atproto`
 pub async fn atproto_callback(
     State(state): State<AppState>,
     Query(query): Query<CallbackQuery>,
-) -> Result<Json<AuthSessionResponse>, ApiError> {
+) -> Result<Response, ApiError> {
     let stored = state
         .auth_svc
         .take_login_state(&query.state)
@@ -117,7 +141,7 @@ pub async fn atproto_callback(
         .complete_atproto(&query.code, query.iss.as_deref(), &stored.login)
         .await
         .map_err(auth_error)?;
-    finish_login(&state, identity, stored).await
+    complete_login(&state, identity, stored).await
 }
 
 /// `GET /api/v1/auth/callback/oidc/{provider}`
@@ -125,7 +149,7 @@ pub async fn oidc_callback(
     State(state): State<AppState>,
     Path(provider): Path<String>,
     Query(query): Query<CallbackQuery>,
-) -> Result<Json<AuthSessionResponse>, ApiError> {
+) -> Result<Response, ApiError> {
     let stored = state
         .auth_svc
         .take_login_state(&query.state)
@@ -146,7 +170,7 @@ pub async fn oidc_callback(
         .complete_oidc(&provider, &query.code, &stored.login)
         .await
         .map_err(auth_error)?;
-    finish_login(&state, identity, stored).await
+    complete_login(&state, identity, stored).await
 }
 
 /// `POST /api/v1/auth/refresh`
@@ -263,6 +287,7 @@ async fn start_atproto(
     handle: &str,
     device: Option<DeviceInfo>,
     link_user: Option<UserId>,
+    app_redirect: Option<String>,
 ) -> Result<Json<LoginStartResponse>, ApiError> {
     if state.auth_client.config().atproto.is_none() {
         return Err(ApiError::Unavailable(
@@ -278,6 +303,7 @@ async fn start_atproto(
         login: started.login_state,
         link_user,
         device: device.unwrap_or_default(),
+        app_redirect: validate_app_redirect(state, app_redirect)?,
     };
     state
         .auth_svc
@@ -295,6 +321,7 @@ async fn start_oidc(
     provider_id: &str,
     device: Option<DeviceInfo>,
     link_user: Option<UserId>,
+    app_redirect: Option<String>,
 ) -> Result<Json<LoginStartResponse>, ApiError> {
     let started = state
         .auth_client
@@ -305,6 +332,7 @@ async fn start_oidc(
         login: started.login_state,
         link_user,
         device: device.unwrap_or_default(),
+        app_redirect: validate_app_redirect(state, app_redirect)?,
     };
     state
         .auth_svc
@@ -321,7 +349,7 @@ async fn finish_login(
     state: &AppState,
     identity: Identity,
     stored: StoredLoginState,
-) -> Result<Json<AuthSessionResponse>, ApiError> {
+) -> Result<AuthSessionResponse, ApiError> {
     state
         .auth_client
         .config()
@@ -342,12 +370,81 @@ async fn finish_login(
         .issue_session(user.id, device.id, None)
         .await
         .map_err(ApiError::internal)?;
-    let response = state
+    state
         .auth_svc
         .session_response(&user, device, tokens)
         .await
-        .map_err(ApiError::internal)?;
-    Ok(Json(response))
+        .map_err(ApiError::internal)
+}
+
+async fn complete_login(
+    state: &AppState,
+    identity: Identity,
+    stored: StoredLoginState,
+) -> Result<Response, ApiError> {
+    let redirect = stored.app_redirect.clone();
+    let session = finish_login(state, identity, stored).await?;
+    if let Some(redirect) = redirect {
+        let code = state
+            .auth_svc
+            .store_exchange(&session)
+            .await
+            .map_err(ApiError::from)?;
+        let mut url = Url::parse(&redirect)
+            .map_err(|_| ApiError::BadRequest("invalid app_redirect".into()))?;
+        url.query_pairs_mut().append_pair("login_code", &code);
+        return Ok(Redirect::to(url.as_str()).into_response());
+    }
+    Ok(Json(session).into_response())
+}
+
+/// `POST /api/v1/auth/exchange`
+pub async fn exchange(
+    State(state): State<AppState>,
+    Json(request): Json<AuthExchangeRequest>,
+) -> Result<Json<AuthSessionResponse>, ApiError> {
+    let session = state
+        .auth_svc
+        .take_exchange(&request.code)
+        .await
+        .map_err(ApiError::from)?
+        .ok_or_else(|| ApiError::BadRequest("invalid or expired login code".into()))?;
+    Ok(Json(session))
+}
+
+fn validate_app_redirect(
+    state: &AppState,
+    value: Option<String>,
+) -> Result<Option<String>, ApiError> {
+    let Some(value) = value else {
+        return Ok(None);
+    };
+    let url =
+        Url::parse(&value).map_err(|_| ApiError::BadRequest("invalid app_redirect".into()))?;
+    if url.scheme() != "http" && url.scheme() != "https" {
+        return Err(ApiError::BadRequest(
+            "app_redirect must be an http(s) URL".into(),
+        ));
+    }
+    let allowed = state
+        .settings
+        .allowed_redirects
+        .iter()
+        .any(|prefix| value.starts_with(prefix))
+        || state
+            .settings
+            .public_url
+            .as_ref()
+            .is_some_and(|public| value.starts_with(public.trim_end_matches('/')))
+        || url
+            .host_str()
+            .is_some_and(|host| matches!(host, "localhost" | "127.0.0.1" | "::1"));
+    if !allowed {
+        return Err(ApiError::BadRequest(
+            "app_redirect is not allowed by this server".into(),
+        ));
+    }
+    Ok(Some(value))
 }
 
 fn auth_error(error: impl std::fmt::Display) -> ApiError {

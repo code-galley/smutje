@@ -1,0 +1,19 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# Build the web client with `trunk build --release` from this directory.
+# The output lands in `dist/`; serve it with the server by pointing
+# `SMUTJE_WEB_DIR` at that directory (for example
+# `SMUTJE_WEB_DIR=bins/client/dist`).
+
+[build]
+target = "index.html"
+dist = "dist"
+filehash = false
+
+[serve]
+addresses = ["127.0.0.1"]
+port = 8081
+open = false
+
+[watch]
+ignore = ["dist"]

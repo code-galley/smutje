@@ -16,7 +16,7 @@ status in [`docs/progress.md`](docs/progress.md).
 
 ## Status
 
-Phases 1–5 are implemented.
+Phases 1–6 are implemented.
 
 Phase 1 (workspace, protocol, core server):
 
@@ -77,10 +77,21 @@ Phase 5 (authentication and accounts):
 - Project/session/provider/sync endpoints are scoped to the authenticated user;
   the old static dev token remains an explicit development fallback.
 
-Clients, editor/terminal, and mobile arrive in Phases 6–10. Known gaps (OIDC
-ID-token signature verification, live Bluesky browser automation, native
-Bedrock/Vertex, models.dev metadata, MCP OAuth, mandatory sandbox default, jj
-CLI instead of jj-lib) are listed in [`docs/progress.md`](docs/progress.md).
+Phase 6 (egui desktop and web clients):
+
+- One eframe/egui codebase for native desktop and wasm32 browser clients with a
+  reducer-driven live session view: streaming text/reasoning, tool cards,
+  diffs, permission prompts, todos, usage, file tree/viewer, jj log, settings,
+  command palette, and a responsive narrow layout.
+- Web login uses a one-time code exchange; the server serves the built client
+  at `/` with SPA fallback and optional CORS for a separate dev origin.
+- Git URL project import through jj (when sync is enabled).
+
+Editor/terminal, debugger, handoff, and mobile arrive in Phases 7–10. Known gaps
+(OIDC ID-token verification, live Bluesky automation, desktop executor
+embedding, uploads, text shaping, native Bedrock/Vertex, models.dev metadata,
+MCP OAuth, mandatory sandbox default, jj CLI instead of jj-lib) are listed in
+[`docs/progress.md`](docs/progress.md).
 
 ## Using the agent
 
@@ -215,7 +226,21 @@ revocation run against the local mock authorization server:
 bash scripts/auth-e2e.sh
 ```
 
-`scripts/e2e.sh` runs the compose deployment end to end.
+Run the desktop client against a local server:
+
+```sh
+cargo run -p smutje-client
+```
+
+Build the browser client and serve it from the Rust server:
+
+```sh
+(cd bins/client && trunk build --dist dist)
+SMUTJE_WEB_DIR=bins/client/dist cargo run -p smutje-server
+```
+
+`scripts/web-e2e.sh` builds and serves the wasm client and checks the SPA entry
+point and fallback. `scripts/e2e.sh` runs the compose deployment end to end.
 
 ## Local development
 
@@ -258,7 +283,8 @@ crates/   protocol, config, providers, agent, tools, mcp, lsp, sync, auth,
 bins/     server, client, devcli, mock-mcp, mock-auth (test helpers)
 deploy/   Containerfile, compose files, Traefik and Quadlet examples
 docs/     spec.md, decisions.md, progress.md, releasing.md
-scripts/  e2e.sh, agent-e2e.sh, mcp-e2e.sh, lsp-e2e.sh, sync-e2e.sh, auth-e2e.sh
+scripts/  e2e.sh, agent-e2e.sh, mcp-e2e.sh, lsp-e2e.sh, sync-e2e.sh,
+          auth-e2e.sh, web-e2e.sh
 tests/    fixtures (scripted mock provider)
 ```
 

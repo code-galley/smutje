@@ -57,6 +57,9 @@ enum Command {
         /// Optional project description.
         #[arg(long)]
         description: Option<String>,
+        /// Git URL to clone into the project.
+        #[arg(long)]
+        git_url: Option<String>,
     },
     /// Create a session inside a project.
     CreateSession {
@@ -198,9 +201,15 @@ async fn main() -> Result<()> {
     let base = url::rest_base(&url);
 
     match command {
-        Command::CreateProject { name, description } => {
+        Command::CreateProject {
+            name,
+            description,
+            git_url,
+        } => {
             let api = ApiClient::new(base, token)?;
-            let project = api.create_project(&name, description.as_deref()).await?;
+            let project = api
+                .create_project_with_git(&name, description.as_deref(), git_url.as_deref())
+                .await?;
             println!("{}", serde_json::to_string(&project)?);
         }
         Command::CreateSession { project, title } => {

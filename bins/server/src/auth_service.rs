@@ -55,6 +55,8 @@ pub struct StoredLoginState {
     pub link_user: Option<UserId>,
     /// Device information supplied at start.
     pub device: DeviceInfo,
+    /// Web app URL to receive a one-time login code, when set.
+    pub app_redirect: Option<String>,
 }
 
 /// Server authentication service.
@@ -249,6 +251,57 @@ impl AuthService {
             return Ok(None);
         };
         if record.expires_at < Utc::now() {
+            return Ok(None);
+        }
+        let blob = URL_SAFE_NO_PAD
+            .decode(record.payload_ciphertext)
+            .map_err(|error| AuthError::Internal(error.to_string()))?;
+        let json = self
+            .cipher
+            .decrypt(&blob)
+            .map_err(|error| AuthError::Internal(error.to_string()))?;
+        serde_json::from_str(&json)
+            .map(Some)
+            .map_err(|error| AuthError::Internal(error.to_string()))
+    }
+
+    /// Stores a completed session behind a one-time exchange code.
+    pub async fn store_exchange(&self, session: &AuthSessionResponse) -> Result<String, AuthError> {
+        let code = generate_token();
+        let json =
+            serde_json::to_vec(session).map_err(|error| AuthError::Internal(error.to_string()))?;
+        let blob = self
+            .cipher
+            .encrypt(&String::from_utf8_lossy(&json))
+            .map_err(|error| AuthError::Internal(error.to_string()))?;
+        let payload = URL_SAFE_NO_PAD.encode(blob);
+        let expires_at = Utc::now() + ChronoDuration::seconds(120);
+        self.store
+            .put_auth_state(AuthStateRecord {
+                state: code.clone(),
+                provider: "exchange".to_string(),
+                payload_ciphertext: payload,
+                expires_at,
+            })
+            .await
+            .map_err(AuthError::Storage)?;
+        Ok(code)
+    }
+
+    /// Redeems a one-time login code.
+    pub async fn take_exchange(
+        &self,
+        code: &str,
+    ) -> Result<Option<AuthSessionResponse>, AuthError> {
+        let Some(record) = self
+            .store
+            .take_auth_state(code)
+            .await
+            .map_err(AuthError::Storage)?
+        else {
+            return Ok(None);
+        };
+        if record.provider != "exchange" || record.expires_at < Utc::now() {
             return Ok(None);
         }
         let blob = URL_SAFE_NO_PAD

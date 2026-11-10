@@ -29,8 +29,19 @@ impl ApiClient {
 
     /// `POST /api/v1/projects`
     pub async fn create_project(&self, name: &str, description: Option<&str>) -> Result<Project> {
+        self.create_project_with_git(name, description, None).await
+    }
+
+    /// `POST /api/v1/projects` with an optional Git URL to import.
+    pub async fn create_project_with_git(
+        &self,
+        name: &str,
+        description: Option<&str>,
+        git_url: Option<&str>,
+    ) -> Result<Project> {
         let body = CreateProjectRequest {
             name: name.to_owned(),
+            git_url: git_url.map(str::to_owned),
             description: description.map(str::to_owned),
             sandbox_image: None,
         };

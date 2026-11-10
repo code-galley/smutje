@@ -1,0 +1,496 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! HTTP client for the Smutje server.
+//!
+//! Every request is async; callers wrap them in a [`poll_promise::Promise`] so
+//! the immediate-mode UI never blocks. The same code runs natively (reqwest
+//! with rustls) and in the browser (reqwest's `fetch` backend). Authentication
+//! is a bearer token, except for the public login/health routes.
+
+use reqwest::{RequestBuilder, Response, StatusCode};
+use serde::{Serialize, de::DeserializeOwned};
+use smutje_protocol::{
+    AtProtoLoginStartRequest, AuthExchangeRequest, AuthSessionResponse, CreateProjectRequest,
+    CreateSessionRequest, DeviceId, DeviceList, ErrorResponse, FileTree, HealthResponse,
+    ListMessagesQuery, ListSessionsQuery, LoginProviderList, LoginStartResponse, MeResponse,
+    Message, MessageList, ModelList, OidcLoginStartRequest, PermissionDecision,
+    PermissionResponseRequest, PostMessageRequest, PostMessageResponse, Project, ProjectId,
+    ProjectList, ProviderCredentialStatus, ProviderList, ProviderSummary, ReadFileResponse,
+    Session, SessionId, SessionList, SyncCheckpointRequest, SyncCheckpointResponse,
+    SyncDiffResponse, SyncStatus, UpdateProviderCredentialRequest,
+};
+
+/// Base URL used when the user has not configured one.
+pub const DEFAULT_SERVER: &str = "http://127.0.0.1:8080";
+
+/// Normalizes a user-entered server address.
+#[must_use]
+pub fn normalize_base(input: &str) -> String {
+    let trimmed = input.trim().trim_end_matches('/');
+    if trimmed.is_empty() {
+        DEFAULT_SERVER.to_owned()
+    } else if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+        trimmed.to_owned()
+    } else {
+        format!("http://{trimmed}")
+    }
+}
+
+/// Returns whether the address can be used by the HTTP client.
+#[must_use]
+pub fn is_valid_base(input: &str) -> bool {
+    let normalized = normalize_base(input);
+    normalized.starts_with("http://") || normalized.starts_with("https://")
+}
+
+/// A failed API request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ApiError {
+    /// Human readable explanation, never containing a token.
+    pub message: String,
+    /// HTTP status when the server answered.
+    pub status: Option<u16>,
+}
+
+impl ApiError {
+    /// Builds a transport-level error.
+    #[must_use]
+    pub fn network(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            status: None,
+        }
+    }
+
+    /// Builds an error from an unexpected payload.
+    #[must_use]
+    pub fn decode(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            status: None,
+        }
+    }
+
+    /// Whether the server rejected the token.
+    #[must_use]
+    pub fn is_unauthorized(&self) -> bool {
+        self.status == Some(StatusCode::UNAUTHORIZED.as_u16())
+    }
+}
+
+impl std::fmt::Display for ApiError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.status {
+            Some(status) => write!(formatter, "{} (HTTP {status})", self.message),
+            None => formatter.write_str(&self.message),
+        }
+    }
+}
+
+/// Result of an API call.
+pub type ApiResult<T> = Result<T, ApiError>;
+
+/// HTTP API client.
+#[derive(Debug, Clone)]
+pub struct Api {
+    /// Normalized base URL.
+    pub base: String,
+    /// Bearer token, empty when not logged in.
+    pub token: String,
+    /// Shared HTTP client.
+    http: reqwest::Client,
+}
+
+impl Api {
+    /// Creates a client for a base URL and bearer token.
+    #[must_use]
+    pub fn new(base: &str, token: &str) -> Self {
+        Self {
+            base: normalize_base(base),
+            token: token.to_owned(),
+            http: reqwest::Client::new(),
+        }
+    }
+
+    /// `GET /healthz`
+    pub async fn health(&self) -> ApiResult<HealthResponse> {
+        let response = self
+            .http
+            .get(self.path("/healthz"))
+            .send()
+            .await
+            .map_err(network)?;
+        decode(response).await
+    }
+
+    /// `GET /api/v1/auth/providers`
+    pub async fn login_providers(&self) -> ApiResult<Vec<smutje_protocol::LoginProviderInfo>> {
+        let response = self
+            .http
+            .get(self.path("/api/v1/auth/providers"))
+            .send()
+            .await
+            .map_err(network)?;
+        let list: LoginProviderList = decode(response).await?;
+        Ok(list.items)
+    }
+
+    /// `POST /api/v1/auth/oidc/{provider}/start`
+    pub async fn oidc_start(
+        &self,
+        provider: &str,
+        request: &OidcLoginStartRequest,
+    ) -> ApiResult<LoginStartResponse> {
+        let response = self
+            .http
+            .post(self.path(&format!("/api/v1/auth/oidc/{provider}/start")))
+            .json(request)
+            .send()
+            .await
+            .map_err(network)?;
+        decode(response).await
+    }
+
+    /// `POST /api/v1/auth/atproto/start`
+    pub async fn atproto_start(
+        &self,
+        request: &AtProtoLoginStartRequest,
+    ) -> ApiResult<LoginStartResponse> {
+        let response = self
+            .http
+            .post(self.path("/api/v1/auth/atproto/start"))
+            .json(request)
+            .send()
+            .await
+            .map_err(network)?;
+        decode(response).await
+    }
+
+    /// `POST /api/v1/auth/exchange`
+    pub async fn exchange(&self, code: &str) -> ApiResult<AuthSessionResponse> {
+        let response = self
+            .http
+            .post(self.path("/api/v1/auth/exchange"))
+            .json(&AuthExchangeRequest {
+                code: code.to_owned(),
+            })
+            .send()
+            .await
+            .map_err(network)?;
+        decode(response).await
+    }
+
+    /// `POST /api/v1/auth/logout`
+    pub async fn logout(&self) -> ApiResult<()> {
+        let response = self
+            .auth(self.http.post(self.path("/api/v1/auth/logout")))
+            .send()
+            .await
+            .map_err(network)?;
+        let _ = check(response).await?;
+        Ok(())
+    }
+
+    /// `GET /api/v1/auth/me`
+    pub async fn me(&self) -> ApiResult<MeResponse> {
+        self.get_json("/api/v1/auth/me").await
+    }
+
+    /// `GET /api/v1/devices`
+    pub async fn devices(&self) -> ApiResult<Vec<smutje_protocol::Device>> {
+        let list: DeviceList = self.get_json("/api/v1/devices").await?;
+        Ok(list.items)
+    }
+
+    /// `DELETE /api/v1/devices/{id}`
+    pub async fn revoke_device(&self, device: DeviceId) -> ApiResult<()> {
+        self.delete(&format!("/api/v1/devices/{device}")).await
+    }
+
+    /// `GET /api/v1/projects`
+    pub async fn projects(&self) -> ApiResult<Vec<Project>> {
+        let list: ProjectList = self.get_json("/api/v1/projects").await?;
+        Ok(list.items)
+    }
+
+    /// `POST /api/v1/projects`
+    pub async fn create_project(&self, request: &CreateProjectRequest) -> ApiResult<Project> {
+        self.post_json("/api/v1/projects", request).await
+    }
+
+    /// `GET /api/v1/sessions?project_id=`
+    pub async fn sessions(&self, project: ProjectId) -> ApiResult<Vec<Session>> {
+        let query = ListSessionsQuery {
+            project_id: Some(project),
+        };
+        let response = self
+            .auth(self.http.get(self.path("/api/v1/sessions")).query(&query))
+            .send()
+            .await
+            .map_err(network)?;
+        let list: SessionList = decode(response).await?;
+        Ok(list.items)
+    }
+
+    /// `POST /api/v1/sessions`
+    pub async fn create_session(&self, request: &CreateSessionRequest) -> ApiResult<Session> {
+        self.post_json("/api/v1/sessions", request).await
+    }
+
+    /// `GET /api/v1/sessions/{id}/messages`
+    pub async fn messages(&self, session: SessionId, limit: u32) -> ApiResult<Vec<Message>> {
+        let query = ListMessagesQuery { limit: Some(limit) };
+        let response = self
+            .auth(
+                self.http
+                    .get(self.path(&format!("/api/v1/sessions/{session}/messages")))
+                    .query(&query),
+            )
+            .send()
+            .await
+            .map_err(network)?;
+        let list: MessageList = decode(response).await?;
+        Ok(list.items)
+    }
+
+    /// `POST /api/v1/sessions/{id}/messages`
+    pub async fn post_message(
+        &self,
+        session: SessionId,
+        text: &str,
+    ) -> ApiResult<PostMessageResponse> {
+        let request = PostMessageRequest {
+            text: text.to_owned(),
+            role: smutje_protocol::MessageRole::User,
+            author: None,
+        };
+        self.post_json(&format!("/api/v1/sessions/{session}/messages"), &request)
+            .await
+    }
+
+    /// `POST /api/v1/sessions/{id}/permissions/{request_id}`
+    pub async fn respond_permission(
+        &self,
+        session: SessionId,
+        request_id: &str,
+        decision: PermissionDecision,
+    ) -> ApiResult<()> {
+        let request = PermissionResponseRequest { decision };
+        let response = self
+            .auth(
+                self.http
+                    .post(self.path(&format!(
+                        "/api/v1/sessions/{session}/permissions/{request_id}"
+                    )))
+                    .json(&request),
+            )
+            .send()
+            .await
+            .map_err(network)?;
+        let _ = check(response).await?;
+        Ok(())
+    }
+
+    /// `GET /api/v1/projects/{id}/tree?path=`
+    pub async fn tree(&self, project: ProjectId, path: &str) -> ApiResult<FileTree> {
+        let response = self
+            .auth(
+                self.http
+                    .get(self.path(&format!("/api/v1/projects/{project}/tree")))
+                    .query(&[("path", path)]),
+            )
+            .send()
+            .await
+            .map_err(network)?;
+        decode(response).await
+    }
+
+    /// `GET /api/v1/projects/{id}/files?path=`
+    pub async fn read_file(&self, project: ProjectId, path: &str) -> ApiResult<ReadFileResponse> {
+        let response = self
+            .auth(
+                self.http
+                    .get(self.path(&format!("/api/v1/projects/{project}/files")))
+                    .query(&[("path", path)]),
+            )
+            .send()
+            .await
+            .map_err(network)?;
+        decode(response).await
+    }
+
+    /// `GET /api/v1/projects/{id}/sync`
+    pub async fn sync_status(&self, project: ProjectId) -> ApiResult<SyncStatus> {
+        self.get_json(&format!("/api/v1/projects/{project}/sync"))
+            .await
+    }
+
+    /// `POST /api/v1/projects/{id}/sync/checkpoint`
+    pub async fn sync_checkpoint(
+        &self,
+        project: ProjectId,
+        message: Option<String>,
+    ) -> ApiResult<SyncCheckpointResponse> {
+        let request = SyncCheckpointRequest { message };
+        self.post_json(
+            &format!("/api/v1/projects/{project}/sync/checkpoint"),
+            &request,
+        )
+        .await
+    }
+
+    /// `POST /api/v1/projects/{id}/sync/fetch`
+    pub async fn sync_fetch(&self, project: ProjectId) -> ApiResult<()> {
+        let response = self
+            .auth(
+                self.http
+                    .post(self.path(&format!("/api/v1/projects/{project}/sync/fetch"))),
+            )
+            .send()
+            .await
+            .map_err(network)?;
+        let _ = check(response).await?;
+        Ok(())
+    }
+
+    /// `POST /api/v1/projects/{id}/sync/undo`
+    pub async fn sync_undo(&self, project: ProjectId) -> ApiResult<()> {
+        let response = self
+            .auth(
+                self.http
+                    .post(self.path(&format!("/api/v1/projects/{project}/sync/undo"))),
+            )
+            .send()
+            .await
+            .map_err(network)?;
+        let _ = check(response).await?;
+        Ok(())
+    }
+
+    /// `GET /api/v1/projects/{id}/sync/diff`
+    pub async fn sync_diff(&self, project: ProjectId) -> ApiResult<SyncDiffResponse> {
+        self.get_json(&format!("/api/v1/projects/{project}/sync/diff"))
+            .await
+    }
+
+    /// `GET /api/v1/providers`
+    pub async fn providers(&self) -> ApiResult<Vec<ProviderSummary>> {
+        let list: ProviderList = self.get_json("/api/v1/providers").await?;
+        Ok(list.items)
+    }
+
+    /// `GET /api/v1/models`
+    pub async fn models(&self) -> ApiResult<Vec<smutje_protocol::ModelInfo>> {
+        let list: ModelList = self.get_json("/api/v1/models").await?;
+        Ok(list.items)
+    }
+
+    /// `PUT /api/v1/providers/{id}/credentials`
+    pub async fn put_credentials(
+        &self,
+        provider: &str,
+        request: &UpdateProviderCredentialRequest,
+    ) -> ApiResult<ProviderCredentialStatus> {
+        let response = self
+            .auth(
+                self.http
+                    .put(self.path(&format!("/api/v1/providers/{provider}/credentials")))
+                    .json(request),
+            )
+            .send()
+            .await
+            .map_err(network)?;
+        decode(response).await
+    }
+
+    /// `DELETE /api/v1/providers/{id}/credentials`
+    pub async fn delete_credentials(&self, provider: &str) -> ApiResult<()> {
+        self.delete(&format!("/api/v1/providers/{provider}/credentials"))
+            .await
+    }
+
+    async fn get_json<T: DeserializeOwned>(&self, path: &str) -> ApiResult<T> {
+        let response = self
+            .auth(self.http.get(self.path(path)))
+            .send()
+            .await
+            .map_err(network)?;
+        decode(response).await
+    }
+
+    async fn post_json<T: DeserializeOwned, B: Serialize + ?Sized>(
+        &self,
+        path: &str,
+        body: &B,
+    ) -> ApiResult<T> {
+        let response = self
+            .auth(self.http.post(self.path(path)).json(body))
+            .send()
+            .await
+            .map_err(network)?;
+        decode(response).await
+    }
+
+    async fn delete(&self, path: &str) -> ApiResult<()> {
+        let response = self
+            .auth(self.http.delete(self.path(path)))
+            .send()
+            .await
+            .map_err(network)?;
+        let _ = check(response).await?;
+        Ok(())
+    }
+
+    fn auth(&self, request: RequestBuilder) -> RequestBuilder {
+        if self.token.is_empty() {
+            request
+        } else {
+            request.bearer_auth(&self.token)
+        }
+    }
+
+    fn path(&self, path: &str) -> String {
+        format!("{}{}", self.base, path)
+    }
+}
+
+fn network(error: reqwest::Error) -> ApiError {
+    let message = error.to_string();
+    #[cfg(not(target_arch = "wasm32"))]
+    let message = if error.is_connect() {
+        format!("could not connect to the server: {message}")
+    } else {
+        message
+    };
+    ApiError::network(message)
+}
+
+async fn check(response: Response) -> ApiResult<Response> {
+    if response.status().is_success() {
+        return Ok(response);
+    }
+    let status = response.status();
+    let body = response.text().await.unwrap_or_default();
+    let message = serde_json::from_str::<ErrorResponse>(&body)
+        .map(|error| error.message)
+        .ok()
+        .filter(|message| !message.trim().is_empty())
+        .unwrap_or_else(|| {
+            if body.trim().is_empty() {
+                format!("request failed with HTTP {}", status.as_u16())
+            } else {
+                body
+            }
+        });
+    Err(ApiError {
+        message,
+        status: Some(status.as_u16()),
+    })
+}
+
+async fn decode<T: DeserializeOwned>(response: Response) -> ApiResult<T> {
+    let response = check(response).await?;
+    response
+        .json::<T>()
+        .await
+        .map_err(|error| ApiError::decode(format!("unexpected server response: {error}")))
+}

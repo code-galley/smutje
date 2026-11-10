@@ -27,6 +27,10 @@ struct Harness {
 }
 
 async fn harness() -> Option<Harness> {
+    harness_with_web(None).await
+}
+
+async fn harness_with_web(web_dir: Option<std::path::PathBuf>) -> Option<Harness> {
     let (url, container) = match std::env::var("TEST_DATABASE_URL") {
         Ok(url) => (url, None),
         Err(_) => match Postgres::default().start().await {
@@ -54,7 +58,8 @@ async fn harness() -> Option<Harness> {
             return None;
         }
     };
-    let settings = Settings::for_tests(url, TOKEN);
+    let mut settings = Settings::for_tests(url, TOKEN);
+    settings.web_dir = web_dir;
     let state = match AppState::from_store(store, settings).await {
         Ok(state) => state,
         Err(error) => {
@@ -443,4 +448,113 @@ async fn sync_endpoints_are_unavailable_when_disabled() {
     )
     .await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+}
+
+#[tokio::test]
+async fn file_tree_lists_entries_and_hides_vcs_directories() {
+    let Some(harness) = harness().await else {
+        return;
+    };
+    let app = &harness.app;
+    let (status, project) = call(
+        app,
+        Method::POST,
+        "/api/v1/projects",
+        Some(TOKEN),
+        Some(json!({ "name": "tree" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let project_id = project["id"].as_str().unwrap();
+
+    for (path, content) in [("src/lib.rs", "fn main() {}"), ("README.md", "hi")] {
+        let uri = format!("/api/v1/projects/{project_id}/files?path={path}");
+        let (status, _) = call(
+            app,
+            Method::PUT,
+            &uri,
+            Some(TOKEN),
+            Some(json!({ "content": content })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+    }
+
+    let (status, tree) = call(
+        app,
+        Method::GET,
+        &format!("/api/v1/projects/{project_id}/tree"),
+        Some(TOKEN),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{tree}");
+    let entries = tree["entries"].as_array().unwrap();
+    assert!(
+        entries
+            .iter()
+            .any(|entry| entry["name"] == "src" && entry["is_dir"] == true)
+    );
+    assert!(entries.iter().any(|entry| entry["name"] == "README.md"));
+    assert!(!entries.iter().any(|entry| entry["name"] == ".jj"));
+
+    let (status, sub) = call(
+        app,
+        Method::GET,
+        &format!("/api/v1/projects/{project_id}/tree?path=src"),
+        Some(TOKEN),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        sub["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry["name"] == "lib.rs")
+    );
+}
+
+#[tokio::test]
+async fn invalid_login_codes_are_rejected() {
+    let Some(harness) = harness().await else {
+        return;
+    };
+    let (status, body) = call(
+        &harness.app,
+        Method::POST,
+        "/api/v1/auth/exchange",
+        None,
+        Some(json!({ "code": "not-a-code" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["code"], "bad_request");
+}
+
+#[tokio::test]
+async fn static_web_assets_are_served_with_spa_fallback() {
+    let temp = tempfile::tempdir().unwrap();
+    std::fs::write(temp.path().join("index.html"), "<html>smutje web</html>").unwrap();
+    let Some(harness) = harness_with_web(Some(temp.path().to_path_buf())).await else {
+        return;
+    };
+    let (status, body) = call(&harness.app, Method::GET, "/", None, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, serde_json::Value::Null); // HTML is not JSON; body collector returns Null.
+    let response = harness
+        .app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::GET)
+                .uri("/")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    assert!(String::from_utf8_lossy(&bytes).contains("smutje web"));
 }
