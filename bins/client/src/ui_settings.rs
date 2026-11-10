@@ -10,7 +10,7 @@ use crate::{
     reducer::short_time,
     state::{CredentialForm, Dialog, SettingsCategory},
     task, theme,
-    theme::{Colors, ThemeChoice},
+    theme::{Colors, ThemeChoice, space},
 };
 
 impl ClientApp {
@@ -207,7 +207,7 @@ impl ClientApp {
                     egui::Panel::left("settings-categories")
                         .default_size(172.0)
                         .resizable(false)
-                        .frame(Frame::new().inner_margin(4))
+                        .frame(Frame::new().inner_margin(theme::margin(space::SM)))
                         .show(ui, |ui| {
                             components::section(ui, "Settings", &colors);
                             ui.add(
@@ -215,7 +215,7 @@ impl ClientApp {
                                     .desired_width(f32::INFINITY)
                                     .hint_text("filter"),
                             );
-                            ui.add_space(4.0);
+                            ui.add_space(space::SM);
                             for category in [
                                 SettingsCategory::Account,
                                 SettingsCategory::Providers,
@@ -239,7 +239,7 @@ impl ClientApp {
                                     egui::Color32::TRANSPARENT
                                 })
                                 .frame(active)
-                                .min_size(egui::vec2(ui.available_width(), 26.0));
+                                .min_size(egui::vec2(ui.available_width(), 28.0));
                                 if ui.add(button).clicked() {
                                     self.settings_data.category = category;
                                 }
@@ -293,7 +293,7 @@ impl ClientApp {
                     .small()
                     .color(colors.muted),
             );
-            ui.add_space(6.0);
+            ui.add_space(space::SM);
             components::section(ui, "Identities", colors);
             if me.identities.is_empty() {
                 components::hint(ui, "No linked identities.", colors);
@@ -317,7 +317,9 @@ impl ClientApp {
             components::hint(ui, "No account loaded.", colors);
         }
 
-        ui.add_space(12.0);
+        ui.add_space(space::MD);
+        ui.separator();
+        ui.add_space(space::XS);
         ui.horizontal(|ui| {
             components::section(ui, "Devices", colors);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -346,7 +348,7 @@ impl ClientApp {
                 .fill(colors.surface)
                 .stroke(egui::Stroke::new(1.0, colors.border))
                 .corner_radius(4)
-                .inner_margin(6)
+                .inner_margin(theme::margin(space::SM))
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
                         ui.vertical(|ui| {
@@ -392,7 +394,7 @@ impl ClientApp {
                         });
                     });
                 });
-            ui.add_space(4.0);
+            ui.add_space(space::SM);
         }
 
         if let Some(device) = revoke {
@@ -429,7 +431,9 @@ impl ClientApp {
             }
         }
 
-        ui.add_space(10.0);
+        ui.add_space(space::MD);
+        ui.separator();
+        ui.add_space(space::XS);
         components::section(ui, "Models", colors);
         let models = self.models().map(<[ModelInfo]>::to_vec);
         match models {
@@ -485,6 +489,7 @@ impl ClientApp {
                             components::chip(ui, "REASONING", colors.info, colors.surface_alt);
                         }
                     });
+                    ui.add_space(space::XXS);
                 }
             }
         }
@@ -529,7 +534,7 @@ impl ClientApp {
             .fill(colors.surface)
             .stroke(egui::Stroke::new(1.0, colors.border))
             .corner_radius(4)
-            .inner_margin(8)
+            .inner_margin(theme::margin(space::MD))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.label(
@@ -563,10 +568,11 @@ impl ClientApp {
                 .id_salt(("provider", &provider.id))
                 .default_open(false)
                 .show(ui, |ui| {
+                    ui.add_space(space::XS);
                     components::section(ui, "API key", colors);
                     ui.horizontal(|ui| {
                         ui.add_sized(
-                            [(ui.available_width() - 100.0).max(120.0), 24.0],
+                            [(ui.available_width() - 100.0).max(120.0), 26.0],
                             TextEdit::singleline(&mut form.api_key)
                                 .password(!form.show_key)
                                 .font(TextStyle::Monospace)
@@ -586,6 +592,7 @@ impl ClientApp {
                         "Saved keys are never shown again; leaving the field empty keeps the current key.",
                         colors,
                     );
+                    ui.add_space(space::XS);
                     ui.horizontal(|ui| {
                         let can_save = !pending
                             && (!form.api_key.trim().is_empty()
@@ -623,7 +630,7 @@ impl ClientApp {
                     });
                 });
             });
-        ui.add_space(4.0);
+        ui.add_space(space::SM);
 
         self.settings_data
             .credential
@@ -659,8 +666,13 @@ impl ClientApp {
 
     fn settings_appearance_ui(&mut self, ui: &mut Ui, colors: &Colors) {
         components::section(ui, "Theme", colors);
-        ui.horizontal(|ui| {
-            for choice in [ThemeChoice::Dark, ThemeChoice::Light, ThemeChoice::System] {
+        ui.horizontal_wrapped(|ui| {
+            for choice in [
+                ThemeChoice::Dark,
+                ThemeChoice::Light,
+                ThemeChoice::Artboard,
+                ThemeChoice::System,
+            ] {
                 let active = self.persisted.theme == choice;
                 let button =
                     egui::Button::new(RichText::new(choice.label()).small().color(if active {
@@ -675,7 +687,7 @@ impl ClientApp {
                     })
                     .stroke(egui::Stroke::new(1.0, colors.border))
                     .corner_radius(3)
-                    .min_size(egui::vec2(90.0, 26.0));
+                    .min_size(egui::vec2(90.0, 28.0));
                 if ui.add(button).clicked() {
                     self.persisted.theme = choice;
                     self.dirty_persist = true;
@@ -683,7 +695,9 @@ impl ClientApp {
             }
         });
 
-        ui.add_space(10.0);
+        ui.add_space(space::MD);
+        ui.separator();
+        ui.add_space(space::XS);
         components::section(ui, "Type", colors);
         let response = ui.add(
             Slider::new(&mut self.persisted.font_size, 10.0..=20.0)
@@ -699,7 +713,9 @@ impl ClientApp {
             colors,
         );
 
-        ui.add_space(10.0);
+        ui.add_space(space::MD);
+        ui.separator();
+        ui.add_space(space::XS);
         components::section(ui, "Conversation", colors);
         if ui
             .checkbox(&mut self.persisted.show_reasoning, "Show reasoning parts")
@@ -717,15 +733,18 @@ impl ClientApp {
             self.dirty_persist = true;
         }
 
-        ui.add_space(12.0);
+        ui.add_space(space::MD);
+        ui.separator();
+        ui.add_space(space::XS);
         components::section(ui, "Preview", colors);
         Frame::new()
             .fill(colors.surface)
             .stroke(egui::Stroke::new(1.0, colors.border))
             .corner_radius(4)
-            .inner_margin(8)
+            .inner_margin(theme::margin(space::MD))
             .show(ui, |ui| {
                 ui.label(RichText::new("AGENT").small().strong().color(colors.accent));
+                ui.add_space(space::XS);
                 ui.add(
                     Label::new(
                         RichText::new("The quick brown fox jumps over the lazy diff.")
@@ -734,6 +753,7 @@ impl ClientApp {
                     )
                     .wrap(),
                 );
+                ui.add_space(space::XS);
                 components::render_diff(
                     ui,
                     "@@ -1 +1 @@\n-old line\n+new line\n context",
@@ -742,11 +762,22 @@ impl ClientApp {
                 );
             });
 
-        ui.add_space(12.0);
+        ui.add_space(space::MD);
         components::notice_banner(
             ui,
             colors,
             "OpenCode config note: project appearance, agents, MCP, and LSP are edited server-side in the OpenCode-compatible config. This phase keeps client-side theme and type overrides local to the device.",
+        );
+
+        ui.add_space(space::MD);
+        ui.separator();
+        ui.add_space(space::XS);
+        components::brand_strip(ui, colors);
+        ui.add_space(space::XS);
+        ui.label(
+            RichText::new("Artwork: Smutje, the ship's cook")
+                .small()
+                .color(colors.muted),
         );
     }
 
@@ -765,6 +796,7 @@ impl ClientApp {
                     .color(colors.danger),
             );
         }
+        ui.add_space(space::SM);
         components::section(ui, "Access token", colors);
         ui.add(
             TextEdit::singleline(&mut self.login.token_input)
@@ -775,6 +807,7 @@ impl ClientApp {
         );
         ui.checkbox(&mut self.login.show_token, "Show token");
 
+        ui.add_space(space::SM);
         components::section(ui, "Device name", colors);
         ui.add(
             TextEdit::singleline(&mut self.persisted.device_name)
@@ -782,7 +815,7 @@ impl ClientApp {
                 .hint_text("shown in the device registry"),
         );
 
-        ui.add_space(8.0);
+        ui.add_space(space::MD);
         ui.horizontal(|ui| {
             if ui
                 .add(components::primary_button("Save & reconnect", colors))
@@ -805,18 +838,20 @@ impl ClientApp {
             }
         });
         if let Some(error) = &self.login.error {
-            ui.add_space(6.0);
+            ui.add_space(space::SM);
             components::error_banner(ui, colors, error);
         }
 
-        ui.add_space(12.0);
+        ui.add_space(space::MD);
+        ui.separator();
+        ui.add_space(space::XS);
         components::section(ui, "Storage", colors);
         components::hint(
             ui,
             "Server URL, token, theme, and the last selection are stored as a small JSON blob in this device's local storage. Tokens are never written to logs.",
             colors,
         );
-        ui.add_space(6.0);
+        ui.add_space(space::SM);
         ui.hyperlink_to(
             RichText::new("Smutje source (AGPL-3.0-or-later)").small(),
             "https://github.com/smutje-dev/smutje",

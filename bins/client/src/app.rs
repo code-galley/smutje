@@ -119,6 +119,7 @@ impl ClientApp {
     /// Builds the app, restores persisted state, and starts the first checks.
     pub fn new(cc: &CreationContext<'_>) -> Self {
         let runtime_error = task::init().err();
+        egui_extras::install_image_loaders(&cc.egui_ctx);
         theme::install_fonts(&cc.egui_ctx);
 
         let mut persisted = cc
@@ -534,9 +535,9 @@ impl ClientApp {
                     .strong()
                     .color(colors.accent),
             );
-            ui.add_space(12.0);
+            ui.add_space(theme::space::MD);
             crate::components::error_banner(ui, &colors, message);
-            ui.add_space(8.0);
+            ui.add_space(theme::space::SM);
             crate::components::hint(
                 ui,
                 "The client cannot run without its async runtime. Restart the application.",
@@ -571,7 +572,7 @@ impl ClientApp {
                         .fill(colors.surface)
                         .stroke(egui::Stroke::new(1.0, accent))
                         .corner_radius(4)
-                        .inner_margin(8)
+                        .inner_margin(theme::margin(theme::space::MD))
                         .show(ui, |ui| {
                             ui.horizontal_wrapped(|ui| {
                                 ui.label(egui::RichText::new(glyph).strong().color(accent));
@@ -580,7 +581,7 @@ impl ClientApp {
                                 );
                             });
                         });
-                    ui.add_space(4.0);
+                    ui.add_space(theme::space::SM);
                 }
             });
     }

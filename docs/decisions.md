@@ -423,3 +423,19 @@ swapped behind the viewer without touching state or networking.
 
 Ligature/CJK/RTL shaping, Nerd Font fallback bundles, and the shaping-engine
 evaluation remain open items from "Look and Feel".
+
+## 2026-11-10 — Phase 6: branding and the Artboard theme
+
+The chef artboard lives in `assets/branding` as SVG plus rendered PNGs (full
+artboard, 320 px circular emblem, 128 px icon, 64 px favicon). The README uses
+the full artboard; the client embeds only the emblem PNG at compile time
+(`egui::include_image!`) so native and wasm builds need no runtime asset paths.
+The web shell copies the favicon and emblem into the trunk output and uses them
+for the tab icon and the pre-wasm boot screen.
+
+The palette is navy `#14213d`, cream `#f4f1ea`, rust `#b7410e`, and a muted
+blue-grey for hairlines. `Artboard` is a third theme choice (alongside Dark,
+Light, and System) with cream backgrounds, white surfaces, navy text, and rust
+accents; secondary text is darkened so it stays readable. Diff/error/selection
+colours keep non-colour signals (+/− glyphs, labels) and Dark/Light are
+unchanged. The emblem is sized square with linear filtering to avoid distortion.

@@ -2,6 +2,11 @@
 
 # Smutje
 
+<p align="center">
+  <img src="assets/branding/smutje-artboard.png" width="820"
+       alt="Smutje, the ship's cook: a friendly chef in a striped shirt with a terminal prompt on his toque">
+</p>
+
 Smutje (German for a ship's cook) is a self-hostable coding-agent harness written
 entirely in Rust. A central server hosts projects, users, and sessions; egui
 clients for desktop, web (WASM), Android, and iOS steer them. Any capable client

@@ -2,8 +2,8 @@
 //! Main shell: top bar, status bar, sidebar, project overview, dialogs, palette.
 
 use egui::{
-    Align, CentralPanel, ComboBox, Context, Frame, Label, Layout, Margin, Panel, RichText,
-    TextEdit, TextStyle, Ui, Window,
+    Align, CentralPanel, ComboBox, Context, Frame, Label, Layout, Panel, RichText, TextEdit,
+    TextStyle, Ui, Window,
 };
 use smutje_protocol::{
     CreateProjectRequest, CreateSessionRequest, Project, ProjectId, SessionId, SessionStatus,
@@ -15,7 +15,7 @@ use crate::{
     reducer::short_time,
     state::{ContextTab, Dialog, MobileTab, NewProjectForm, NewSessionForm},
     task, theme,
-    theme::Colors,
+    theme::{Colors, space},
 };
 
 impl ClientApp {
@@ -26,28 +26,32 @@ impl ClientApp {
         let narrow = ui.available_width() < 720.0;
 
         Panel::top("smutje-top")
-            .frame(panel_frame(&colors))
+            .frame(chrome_frame(&colors))
             .show(ui, |ui| self.top_bar(ui, narrow));
 
         if narrow {
             Panel::bottom("smutje-mobile-tabs")
-                .exact_size(48.0)
-                .frame(panel_frame(&colors))
+                .exact_size(64.0)
+                .frame(mobile_tab_frame(&colors))
                 .show(ui, |ui| self.mobile_tabs(ui));
             Panel::bottom("smutje-status")
                 .exact_size(26.0)
-                .frame(panel_frame(&colors))
+                .frame(status_frame(&colors))
                 .show(ui, |ui| self.status_bar(ui, true));
         } else {
             Panel::bottom("smutje-status")
                 .exact_size(26.0)
-                .frame(panel_frame(&colors))
+                .frame(status_frame(&colors))
                 .show(ui, |ui| self.status_bar(ui, false));
         }
 
         if narrow {
             CentralPanel::default_margins()
-                .frame(Frame::new().fill(colors.bg).inner_margin(6))
+                .frame(
+                    Frame::new()
+                        .fill(colors.bg)
+                        .inner_margin(theme::margin(space::SM)),
+                )
                 .show(ui, |ui| match self.mobile_tab {
                     MobileTab::Sessions => self.sidebar(ui),
                     MobileTab::Chat => self.central(ui),
@@ -61,7 +65,7 @@ impl ClientApp {
                     .default_size(252.0)
                     .size_range(190.0..=380.0)
                     .resizable(true)
-                    .frame(panel_frame(&colors))
+                    .frame(side_panel_frame(&colors))
                     .show(ui, |ui| self.sidebar(ui));
             }
             if self.right_open {
@@ -69,11 +73,15 @@ impl ClientApp {
                     .default_size(430.0)
                     .size_range(300.0..=760.0)
                     .resizable(true)
-                    .frame(panel_frame(&colors))
+                    .frame(side_panel_frame(&colors))
                     .show(ui, |ui| self.context_panel(ui));
             }
             CentralPanel::default_margins()
-                .frame(Frame::new().fill(colors.bg).inner_margin(10))
+                .frame(
+                    Frame::new()
+                        .fill(colors.bg)
+                        .inner_margin(theme::margin(space::MD)),
+                )
                 .show(ui, |ui| self.central(ui));
         }
     }
@@ -320,6 +328,17 @@ impl ClientApp {
         let mut choose_session: Option<SessionId> = None;
 
         ui.horizontal(|ui| {
+            components::emblem(ui, 20.0);
+            ui.label(
+                RichText::new("Smutje")
+                    .monospace()
+                    .strong()
+                    .color(colors.text),
+            );
+        });
+        ui.add_space(space::SM);
+
+        ui.horizontal(|ui| {
             components::section(ui, "Projects", &colors);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if ui.small_button("+").on_hover_text("New project").clicked() {
@@ -341,7 +360,7 @@ impl ClientApp {
                 for project in &projects {
                     let selected = self.selected_project == Some(project.id);
                     let (response, _) =
-                        components::clickable_row(ui, 38.0, selected, &colors, |ui| {
+                        components::clickable_row(ui, 40.0, selected, &colors, |ui| {
                             ui.add(
                                 Label::new(
                                     RichText::new(&project.name)
@@ -367,8 +386,9 @@ impl ClientApp {
                 }
             });
 
-        ui.add_space(4.0);
+        ui.add_space(space::SM);
         ui.separator();
+        ui.add_space(space::XS);
         ui.horizontal(|ui| {
             components::section(ui, "Sessions", &colors);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -446,20 +466,18 @@ impl ClientApp {
                 }
             });
 
-        ui.add_space(4.0);
+        ui.add_space(space::SM);
+        let half = ((ui.available_width() - space::SM) * 0.5).max(60.0);
         ui.horizontal(|ui| {
             if ui
-                .add_sized(
-                    [ui.available_width() * 0.5 - 3.0, 26.0],
-                    components::secondary_button("+ Project"),
-                )
+                .add_sized([half, 28.0], components::secondary_button("+ Project"))
                 .clicked()
             {
                 new_project = true;
             }
             if ui
                 .add_sized(
-                    [ui.available_width(), 26.0],
+                    [ui.available_width(), 28.0],
                     components::secondary_button("+ Session"),
                 )
                 .clicked()
@@ -491,7 +509,8 @@ impl ClientApp {
             MobileTab::Diff,
             MobileTab::Sync,
         ];
-        let width = (ui.available_width() - 24.0) / 5.0;
+        let gap = space::SM;
+        let width = (ui.available_width() - gap * 4.0) / 5.0;
         ui.horizontal(|ui| {
             for tab in tabs {
                 let active = self.mobile_tab == tab;
@@ -508,7 +527,7 @@ impl ClientApp {
                     })
                     .stroke(egui::Stroke::new(1.0, colors.border))
                     .corner_radius(3)
-                    .min_size(egui::vec2(width.max(40.0), 36.0));
+                    .min_size(egui::vec2(width.max(40.0), 44.0));
                 if ui.add(button).clicked() {
                     self.mobile_tab = tab;
                     match tab {
@@ -548,8 +567,10 @@ impl ClientApp {
         let colors = theme::colors(ui.ctx());
         ui.vertical_centered(|ui| {
             ui.add_space((ui.available_height() * 0.18).max(20.0));
+            components::emblem(ui, space::XL * 2.0 + space::SM);
+            ui.add_space(space::MD);
             ui.label(RichText::new("NO PROJECT SELECTED").small().color(colors.muted));
-            ui.add_space(4.0);
+            ui.add_space(space::XS);
             ui.label(
                 RichText::new("Start with a repository")
                     .size(22.0)
@@ -557,13 +578,13 @@ impl ClientApp {
                     .strong()
                     .color(colors.text),
             );
-            ui.add_space(4.0);
+            ui.add_space(space::XS);
             components::hint(
                 ui,
                 "Create a project, or pick one in the left panel. Projects live on the server; this client only steers them.",
                 &colors,
             );
-            ui.add_space(12.0);
+            ui.add_space(space::MD);
             let mut create = false;
             ui.horizontal(|ui| {
                 let width = (ui.available_width() * 0.5 - 4.0).clamp(110.0, 160.0);
@@ -584,7 +605,7 @@ impl ClientApp {
                 self.open_new_project();
             }
             if let Some(error) = &self.login.error {
-                ui.add_space(8.0);
+                ui.add_space(space::SM);
                 components::error_banner(ui, &colors, error);
             }
         });
@@ -634,8 +655,9 @@ impl ClientApp {
             self.load_sessions(project.id);
         }
 
-        ui.add_space(6.0);
+        ui.add_space(space::MD);
         ui.separator();
+        ui.add_space(space::XS);
         components::section(ui, "Conversations", &colors);
 
         if self.sessions_pending.is_some() && sessions.is_empty() {
@@ -646,11 +668,16 @@ impl ClientApp {
             return;
         }
         if sessions.is_empty() {
-            components::hint(
-                ui,
-                "No sessions yet. Create one to start a conversation with the agent.",
-                &colors,
-            );
+            ui.add_space(space::LG);
+            ui.vertical_centered(|ui| {
+                components::emblem(ui, space::XL * 2.0);
+                ui.add_space(space::SM);
+                components::hint(
+                    ui,
+                    "No sessions yet. Create one to start a conversation with the agent.",
+                    &colors,
+                );
+            });
             return;
         }
 
@@ -663,7 +690,7 @@ impl ClientApp {
                         .fill(colors.surface)
                         .stroke(egui::Stroke::new(1.0, colors.border))
                         .corner_radius(4)
-                        .inner_margin(8)
+                        .inner_margin(theme::margin(space::MD))
                         .show(ui, |ui| {
                             ui.horizontal(|ui| {
                                 ui.vertical(|ui| {
@@ -702,7 +729,7 @@ impl ClientApp {
                     if open {
                         self.select_session(&ctx, session.id);
                     }
-                    ui.add_space(4.0);
+                    ui.add_space(space::SM);
                 }
             });
     }
@@ -942,14 +969,14 @@ impl ClientApp {
                         .font(TextStyle::Monospace)
                         .hint_text("my-project"),
                 );
-                ui.add_space(6.0);
+                ui.add_space(space::SM);
                 components::section(ui, "Description (optional)", &colors);
                 ui.add(
                     TextEdit::multiline(&mut self.new_project.description)
                         .desired_width(f32::INFINITY)
                         .desired_rows(2),
                 );
-                ui.add_space(6.0);
+                ui.add_space(space::SM);
                 components::section(ui, "Git URL (optional)", &colors);
                 ui.add(
                     TextEdit::singleline(&mut self.new_project.git_url)
@@ -962,7 +989,7 @@ impl ClientApp {
                     "Importing a Git repository requires project sync on the server.",
                     &colors,
                 );
-                ui.add_space(10.0);
+                ui.add_space(space::MD);
                 ui.horizontal(|ui| {
                     if ui.button("Cancel").clicked() {
                         close = true;
@@ -1027,7 +1054,7 @@ impl ClientApp {
                         .font(TextStyle::Monospace)
                         .hint_text("the server picks a title when empty"),
                 );
-                ui.add_space(6.0);
+                ui.add_space(space::SM);
                 components::section(ui, "Model", &colors);
                 let selected_label = self
                     .new_session
@@ -1055,7 +1082,7 @@ impl ClientApp {
                         &colors,
                     );
                 }
-                ui.add_space(10.0);
+                ui.add_space(space::MD);
                 ui.horizontal(|ui| {
                     if ui.button("Cancel").clicked() {
                         close = true;
@@ -1140,7 +1167,7 @@ impl ClientApp {
                     .fill(colors.surface)
                     .stroke(egui::Stroke::new(1.0, colors.border))
                     .corner_radius(5)
-                    .inner_margin(8)
+                    .inner_margin(theme::margin(space::MD))
                     .show(ui, |ui| {
                         ui.set_width(568.0_f32.min(ui.ctx().viewport_rect().width() - 24.0));
                         let response = ui.add(
@@ -1153,7 +1180,7 @@ impl ClientApp {
                             response.request_focus();
                             self.palette.focus = false;
                         }
-                        ui.add_space(4.0);
+                        ui.add_space(space::SM);
                         egui::ScrollArea::vertical()
                             .max_height(340.0)
                             .show(ui, |ui| {
@@ -1171,10 +1198,11 @@ impl ClientApp {
                                             .fill(egui::Color32::TRANSPARENT)
                                             .frame(false)
                                     };
-                                    let response = ui.add_sized([ui.available_width(), 26.0], row);
+                                    let response = ui.add_sized([ui.available_width(), 28.0], row);
                                     ui.label(
                                         RichText::new(&action.hint).small().color(colors.muted),
                                     );
+                                    ui.add_space(space::XS);
                                     if response.clicked() {
                                         run = Some(action.kind.clone());
                                     }
@@ -1333,10 +1361,35 @@ enum PaletteActionKind {
     Logout,
 }
 
-fn panel_frame(colors: &Colors) -> Frame {
+fn chrome_frame(colors: &Colors) -> Frame {
     Frame::new()
         .fill(colors.surface)
-        .inner_margin(Margin::symmetric(10, 5))
+        .inner_margin(theme::margin_xy(space::MD, space::XS))
+}
+
+fn status_frame(colors: &Colors) -> Frame {
+    // The status strip is intentionally dense: horizontal padding only.
+    Frame::new()
+        .fill(colors.surface)
+        .inner_margin(theme::margin_xy(space::MD, space::XXS))
+}
+
+fn side_panel_frame(colors: &Colors) -> Frame {
+    Frame::new()
+        .fill(colors.surface)
+        .inner_margin(theme::margin(space::MD))
+}
+
+fn mobile_tab_frame(colors: &Colors) -> Frame {
+    // Extra bottom inset keeps the tab bar clear of the home indicator on phones.
+    Frame::new()
+        .fill(colors.surface)
+        .inner_margin(theme::margin_ltrb(
+            space::MD,
+            space::SM,
+            space::MD,
+            space::MD,
+        ))
 }
 
 fn connection_style(

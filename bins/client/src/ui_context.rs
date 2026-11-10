@@ -10,7 +10,7 @@ use crate::{
     reducer::short_time,
     state::{ContextTab, Dialog, SyncActionKind},
     task, theme,
-    theme::Colors,
+    theme::{Colors, space},
 };
 
 impl ClientApp {
@@ -46,7 +46,7 @@ impl ClientApp {
                 }
             });
         });
-        ui.add_space(4.0);
+        ui.add_space(space::SM);
 
         if chosen != self.right_tab {
             self.right_tab = chosen;
@@ -340,6 +340,7 @@ impl ClientApp {
                 }
             });
         });
+        ui.add_space(space::XS);
 
         if refresh && let Some(project) = self.selected_project {
             self.files.dirs.clear();
@@ -378,8 +379,9 @@ impl ClientApp {
                 }
             });
 
-        ui.add_space(6.0);
+        ui.add_space(space::SM);
         ui.separator();
+        ui.add_space(space::XS);
 
         let Some(path) = self.files.selected.clone() else {
             components::hint(
@@ -411,6 +413,7 @@ impl ClientApp {
                 }
             });
         });
+        ui.add_space(space::XS);
 
         if self.files.file_pending.is_some() {
             ui.horizontal(|ui| {
@@ -450,7 +453,7 @@ impl ClientApp {
             } else {
                 "·"
             };
-            let indent = depth as f32 * 10.0;
+            let indent = depth as f32 * space::MD;
 
             let (response, _) = components::clickable_row(ui, 21.0, selected, colors, |ui| {
                 ui.horizontal(|ui| {
@@ -487,7 +490,7 @@ impl ClientApp {
                 if children.is_empty() {
                     if self.files.dir_pending.contains_key(&entry.path) {
                         ui.horizontal(|ui| {
-                            ui.add_space(indent + 12.0);
+                            ui.add_space(indent + space::MD);
                             ui.spinner();
                         });
                     }
@@ -511,6 +514,7 @@ impl ClientApp {
                 }
             });
         });
+        ui.add_space(space::XS);
 
         if let Some(project) = self.selected_project
             && (refresh || (!self.sync.attempted_diff && self.sync.diff.is_none()))
@@ -549,7 +553,7 @@ impl ClientApp {
                     }
                 }
 
-                ui.add_space(6.0);
+                ui.add_space(space::SM);
                 components::section(ui, "Live agent diffs", &colors);
                 if self.session.live_diffs.is_empty() {
                     components::hint(
@@ -563,7 +567,7 @@ impl ClientApp {
                         .fill(colors.surface)
                         .stroke(egui::Stroke::new(1.0, colors.border))
                         .corner_radius(4)
-                        .inner_margin(6)
+                        .inner_margin(theme::margin(space::SM))
                         .show(ui, |ui| {
                             ui.horizontal(|ui| {
                                 components::chip(ui, "LIVE", colors.info, colors.surface_alt);
@@ -582,6 +586,7 @@ impl ClientApp {
                                     .color(colors.muted),
                                 );
                             });
+                            ui.add_space(space::XXS);
                             CollapsingHeader::new(
                                 RichText::new("patch").small().color(colors.muted),
                             )
@@ -596,7 +601,7 @@ impl ClientApp {
                                 );
                             });
                         });
-                    ui.add_space(4.0);
+                    ui.add_space(space::SM);
                 }
             });
     }
@@ -606,7 +611,7 @@ impl ClientApp {
             .fill(colors.surface)
             .stroke(egui::Stroke::new(1.0, colors.border))
             .corner_radius(4)
-            .inner_margin(6)
+            .inner_margin(theme::margin(space::SM))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     components::chip(
@@ -628,6 +633,7 @@ impl ClientApp {
                         components::chip(ui, "BINARY", colors.warn, colors.surface_alt);
                     }
                 });
+                ui.add_space(space::XXS);
                 CollapsingHeader::new(RichText::new("patch").small().color(colors.muted))
                     .id_salt(("sync-diff", &file.path))
                     .default_open(true)
@@ -640,7 +646,7 @@ impl ClientApp {
                         );
                     });
             });
-        ui.add_space(4.0);
+        ui.add_space(space::SM);
     }
 
     pub fn sync_panel(&mut self, ui: &mut Ui) {
@@ -688,6 +694,7 @@ impl ClientApp {
             });
         });
 
+        ui.add_space(space::XS);
         if let Some(error) = &self.sync.error {
             components::error_banner(ui, &colors, error);
         }
@@ -720,18 +727,20 @@ impl ClientApp {
                 ui.spinner();
             }
         });
+        ui.add_space(space::XS);
         components::hint(
             ui,
             "Checkpoint snapshots the working copy, describes it, and pushes. Undo replays the jj operation log.",
             &colors,
         );
+        ui.add_space(space::SM);
 
         if let Some(checkpoint) = self.session.last_checkpoint.clone() {
             Frame::new()
                 .fill(colors.surface_alt)
                 .stroke(egui::Stroke::new(1.0, colors.border))
                 .corner_radius(4)
-                .inner_margin(6)
+                .inner_margin(theme::margin(space::SM))
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
                         components::chip(ui, "LAST CHECKPOINT", colors.accent, colors.surface);
@@ -756,6 +765,7 @@ impl ClientApp {
                         );
                     });
                 });
+            ui.add_space(space::SM);
         }
 
         if let Some(status) = &status {
@@ -764,7 +774,7 @@ impl ClientApp {
                     .fill(colors.surface_alt)
                     .stroke(egui::Stroke::new(1.0, colors.danger))
                     .corner_radius(4)
-                    .inner_margin(8)
+                    .inner_margin(theme::margin(space::MD))
                     .show(ui, |ui| {
                         components::section(ui, "Conflicts", &colors);
                         for conflict in &status.conflicts {
@@ -803,7 +813,7 @@ impl ClientApp {
             }
         }
 
-        ui.add_space(4.0);
+        ui.add_space(space::SM);
         components::section(ui, "Change log", &colors);
         ScrollArea::vertical()
             .id_salt("jj-log")
@@ -845,7 +855,7 @@ impl ClientApp {
                 },
             ))
             .corner_radius(4)
-            .inner_margin(6)
+            .inner_margin(theme::margin(space::SM))
             .show(ui, |ui| {
                 ui.horizontal_wrapped(|ui| {
                     ui.label(
@@ -869,6 +879,7 @@ impl ClientApp {
                             .color(colors.muted),
                     );
                 });
+                ui.add_space(space::XXS);
                 let description = components::first_line(&change.description);
                 ui.add(
                     Label::new(
@@ -883,7 +894,7 @@ impl ClientApp {
                     .truncate(),
                 );
             });
-        ui.add_space(3.0);
+        ui.add_space(space::XS);
     }
 
     /// Confirmation dialog for jj undo.
@@ -904,7 +915,7 @@ impl ClientApp {
                     .small()
                     .color(colors.text),
                 );
-                ui.add_space(10.0);
+                ui.add_space(space::MD);
                 ui.horizontal(|ui| {
                     if ui.button("Cancel").clicked() {
                         close = true;

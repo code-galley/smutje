@@ -6,7 +6,9 @@ use std::collections::{HashMap, HashSet};
 use egui::{CollapsingHeader, Frame, Label, Panel, RichText, ScrollArea, TextEdit, TextStyle, Ui};
 use smutje_protocol::{Message, MessageRole, Part, PermissionDecision, SessionStatus};
 
-use crate::{app::ClientApp, components, reducer::short_time, task, theme, theme::Colors};
+use crate::{
+    app::ClientApp, components, reducer::short_time, task, theme, theme::Colors, theme::space,
+};
 
 impl ClientApp {
     /// Fetches message history for a session.
@@ -176,6 +178,7 @@ impl ClientApp {
             });
         });
 
+        ui.add_space(space::XS);
         if let Some(error) = &self.live.error {
             components::error_banner(ui, &colors, error);
         }
@@ -187,7 +190,7 @@ impl ClientApp {
             );
         }
 
-        ui.add_space(6.0);
+        ui.add_space(space::SM);
         self.compaction_ui(ui, &colors);
         self.permissions_ui(ui, &colors);
         self.todos_ui(ui, &colors);
@@ -198,7 +201,7 @@ impl ClientApp {
                 Frame::new()
                     .fill(colors.surface)
                     .stroke(egui::Stroke::new(1.0, colors.border))
-                    .inner_margin(8),
+                    .inner_margin(theme::margin(space::MD)),
             )
             .show(ui, |ui| self.composer_ui(ui, &colors));
 
@@ -206,7 +209,11 @@ impl ClientApp {
             .id_salt("chat-scroll")
             .stick_to_bottom(true)
             .auto_shrink([false, false])
-            .show(ui, |ui| self.chat_ui(ui, &colors));
+            .show(ui, |ui| {
+                self.chat_ui(ui, &colors);
+                // Keep the last message clear of the composer edge.
+                ui.add_space(space::MD);
+            });
     }
 
     fn compaction_ui(&self, ui: &mut Ui, colors: &Colors) {
@@ -245,7 +252,7 @@ impl ClientApp {
                 );
             }
         });
-        ui.add_space(4.0);
+        ui.add_space(space::XS);
     }
 
     fn permissions_ui(&mut self, ui: &mut Ui, colors: &Colors) {
@@ -263,7 +270,7 @@ impl ClientApp {
                 .fill(colors.surface_alt)
                 .stroke(egui::Stroke::new(1.5, colors.warn))
                 .corner_radius(4)
-                .inner_margin(10)
+                .inner_margin(theme::margin(space::MD))
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
                         components::chip(ui, "PERMISSION REQUIRED", colors.warn, colors.surface);
@@ -273,7 +280,7 @@ impl ClientApp {
                             components::hint(ui, "sending answer", colors);
                         }
                     });
-                    ui.add_space(4.0);
+                    ui.add_space(space::XS);
                     ui.add(
                         Label::new(
                             RichText::new(&prompt.description)
@@ -282,7 +289,7 @@ impl ClientApp {
                         )
                         .wrap(),
                     );
-                    ui.add_space(6.0);
+                    ui.add_space(space::SM);
                     ui.horizontal_wrapped(|ui| {
                         for decision in &prompt.choices {
                             let label = permission_label(*decision);
@@ -297,7 +304,7 @@ impl ClientApp {
                         }
                     });
                 });
-            ui.add_space(6.0);
+            ui.add_space(space::SM);
         }
     }
 
@@ -339,9 +346,10 @@ impl ClientApp {
                     ui.label(text);
                     components::chip(ui, &todo.priority, colors.muted, colors.surface);
                 });
+                ui.add_space(space::XXS);
             }
         });
-        ui.add_space(4.0);
+        ui.add_space(space::XS);
     }
 
     fn composer_ui(&mut self, ui: &mut Ui, colors: &Colors) {
@@ -367,6 +375,7 @@ impl ClientApp {
                 });
             }
         });
+        ui.add_space(space::XS);
 
         let response = ui.add(
             TextEdit::multiline(&mut self.composer)
@@ -387,6 +396,7 @@ impl ClientApp {
             self.send_current_message();
         }
 
+        ui.add_space(space::XS);
         ui.horizontal(|ui| {
             let sending = self.send_pending.is_some();
             let can_send = !self.composer.trim().is_empty() && !sending;
@@ -416,16 +426,24 @@ impl ClientApp {
                 });
             }
         });
+        if narrow {
+            // Extra bottom inset for phones with a home indicator.
+            ui.add_space(space::XS);
+        }
     }
 
     fn chat_ui(&self, ui: &mut Ui, colors: &Colors) {
         if self.session.messages.is_empty() {
-            ui.add_space(24.0);
-            components::hint(
-                ui,
-                "No messages yet. Send the first message to start the agent turn.",
-                colors,
-            );
+            ui.add_space(space::XL);
+            ui.vertical_centered(|ui| {
+                components::emblem(ui, space::XL * 2.0);
+                ui.add_space(space::SM);
+                components::hint(
+                    ui,
+                    "No messages yet. Send the first message to start the agent turn.",
+                    colors,
+                );
+            });
             return;
         }
 
@@ -499,7 +517,7 @@ impl ClientApp {
             .as_ref()
             .and_then(|author| author.display_name.clone());
 
-        ui.add_space(6.0);
+        ui.add_space(space::SM);
         ui.horizontal(|ui| {
             ui.label(RichText::new(role).small().strong().color(role_color));
             ui.label(
@@ -511,6 +529,7 @@ impl ClientApp {
                 ui.label(RichText::new(author).small().color(colors.muted));
             }
         });
+        ui.add_space(space::XS);
 
         let body = |ui: &mut Ui| {
             for part in parts {
@@ -524,7 +543,7 @@ impl ClientApp {
                     .fill(colors.user_bg)
                     .stroke(egui::Stroke::new(1.0, colors.border))
                     .corner_radius(4)
-                    .inner_margin(8)
+                    .inner_margin(theme::margin(space::MD))
                     .show(ui, body);
             }
             MessageRole::System => {
@@ -542,7 +561,7 @@ impl ClientApp {
                     .fill(colors.surface)
                     .stroke(egui::Stroke::new(1.0, colors.border))
                     .corner_radius(4)
-                    .inner_margin(8)
+                    .inner_margin(theme::margin(space::SM))
                     .show(ui, body);
             }
             MessageRole::Assistant => body(ui),
@@ -670,7 +689,7 @@ impl ClientApp {
                 },
             ))
             .corner_radius(4)
-            .inner_margin(6)
+            .inner_margin(theme::margin(space::SM))
             .show(ui, |ui| {
                 let header = format!("{tool} · {} · {status}", short_id(call_id));
                 CollapsingHeader::new(
@@ -682,6 +701,7 @@ impl ClientApp {
                 .id_salt(("tool-call", call_id))
                 .default_open(false)
                 .show(ui, |ui| {
+                    ui.add_space(space::XS);
                     components::section(ui, "Input", colors);
                     let pretty =
                         serde_json::to_string_pretty(input).unwrap_or_else(|_| input.to_string());
@@ -696,7 +716,7 @@ impl ClientApp {
                         .wrap(),
                     );
                     if let Some(result) = result {
-                        ui.add_space(4.0);
+                        ui.add_space(space::XS);
                         components::section(
                             ui,
                             if result.is_error { "Error" } else { "Result" },
@@ -712,7 +732,7 @@ impl ClientApp {
                     }
                 });
             });
-        ui.add_space(2.0);
+        ui.add_space(space::XXS);
     }
 
     fn tool_result_ui(
@@ -735,7 +755,7 @@ impl ClientApp {
                 },
             ))
             .corner_radius(4)
-            .inner_margin(6)
+            .inner_margin(theme::margin(space::SM))
             .show(ui, |ui| {
                 CollapsingHeader::new(
                     RichText::new(format!(
@@ -753,10 +773,11 @@ impl ClientApp {
                 .id_salt(("tool-result", call_id))
                 .default_open(false)
                 .show(ui, |ui| {
+                    ui.add_space(space::XS);
                     self.tool_result_body(ui, tool, output, is_error, colors)
                 });
             });
-        ui.add_space(2.0);
+        ui.add_space(space::XXS);
     }
 
     fn tool_result_body(

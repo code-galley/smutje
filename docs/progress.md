@@ -313,6 +313,9 @@ Verified on 2026-11-09:
       narrow-screen bottom-tab layout with larger targets.
 - [x] Server: SPA static hosting with fallback, configurable CORS, web login
       code exchange, project file tree, Git repository import.
+- [x] Branding: artboard assets in `assets/branding`, circular emblem on the
+      login/empty states and sidebar, favicon + boot splash in the web shell,
+      and an optional `Artboard` cream/navy/rust theme.
 - [x] trunk build, web e2e, and CI jobs for the web client.
 
 **Acceptance (Phase 6):** the same session is visible and steerable from the

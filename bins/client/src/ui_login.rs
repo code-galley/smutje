@@ -12,6 +12,7 @@ use crate::{
     components, platform,
     state::{ConnectionState, Dialog, SettingsState},
     task, theme,
+    theme::space,
 };
 
 impl ClientApp {
@@ -322,45 +323,49 @@ impl ClientApp {
         );
 
         let narrow = rect.width() < 620.0;
-        let margin = if narrow { 14.0 } else { 40.0 };
+        let (top, bottom) = if narrow {
+            (space::XL, space::LG)
+        } else {
+            (space::XL * 2.0, space::XL + space::LG)
+        };
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                ui.add_space(if narrow { 24.0 } else { 56.0 });
+                ui.add_space(top);
                 ui.vertical_centered(|ui| {
                     ui.set_max_width(560.0);
 
-                    ui.label(
-                        RichText::new("SELF-HOSTED CODING AGENT")
-                            .small()
-                            .color(colors.muted),
+                    components::emblem(
+                        ui,
+                        if narrow {
+                            space::XL * 4.0
+                        } else {
+                            space::XL * 6.0
+                        },
                     );
-                    ui.add_space(2.0);
+                    ui.add_space(space::MD);
                     ui.label(
-                        RichText::new("SMUTJE")
+                        RichText::new("Smutje")
                             .size(30.0)
                             .strong()
                             .monospace()
-                            .color(colors.accent),
+                            .color(colors.text),
                     );
-                    ui.label(
-                        RichText::new("Your repos, your models, your machine.")
-                            .small()
-                            .color(colors.muted),
-                    );
-                    ui.add_space(18.0);
+                    ui.add_space(space::XXS);
+                    ui.label(RichText::new("the ship's cook").small().color(colors.muted));
+                    ui.add_space(space::LG);
 
                     egui::Frame::new()
                         .fill(colors.surface)
                         .stroke(egui::Stroke::new(1.0, colors.border))
                         .corner_radius(4)
-                        .inner_margin(if narrow { 12 } else { 18 })
+                        .inner_margin(theme::margin(if narrow { space::MD } else { space::LG }))
                         .show(ui, |ui| {
                             ui.set_width(if narrow { 248.0 } else { 504.0 });
                             self.login_form(ui, narrow);
                         });
 
-                    ui.add_space(12.0);
+                    ui.add_space(space::MD);
                     ui.horizontal(|ui| {
                         ui.label(
                             RichText::new(format!(
@@ -373,14 +378,14 @@ impl ClientApp {
                             .color(colors.muted),
                         );
                     });
-                    ui.add_space(4.0);
+                    ui.add_space(space::XS);
                     ui.horizontal(|ui| {
                         ui.hyperlink_to(
                             RichText::new("source (AGPL-3.0-or-later)").small(),
                             "https://github.com/smutje-dev/smutje",
                         );
                     });
-                    ui.add_space(margin);
+                    ui.add_space(bottom);
                 });
             });
     }
@@ -414,7 +419,7 @@ impl ClientApp {
             components::error_banner(ui, &colors, message);
         }
 
-        ui.add_space(8.0);
+        ui.add_space(space::SM);
         components::section(ui, "Access token", &colors);
         ui.add(
             TextEdit::singleline(&mut self.login.token_input)
@@ -430,7 +435,7 @@ impl ClientApp {
             &colors,
         );
 
-        ui.add_space(10.0);
+        ui.add_space(space::MD);
         ui.horizontal(|ui| {
             let can_connect = !self.login.token_input.trim().is_empty() && !self.login.busy;
             if ui
@@ -448,16 +453,17 @@ impl ClientApp {
         });
 
         if let Some(error) = &self.login.error {
-            ui.add_space(6.0);
+            ui.add_space(space::SM);
             components::error_banner(ui, &colors, error);
         }
         if let Some(notice) = &self.login.notice {
-            ui.add_space(6.0);
+            ui.add_space(space::SM);
             components::notice_banner(ui, &colors, notice);
         }
 
-        ui.add_space(12.0);
+        ui.add_space(space::MD);
         ui.separator();
+        ui.add_space(space::XS);
         components::section(ui, "Or sign in", &colors);
 
         let providers = self.login.providers.clone();
@@ -496,7 +502,7 @@ impl ClientApp {
         }
 
         if atproto {
-            ui.add_space(4.0);
+            ui.add_space(space::XS);
             components::section(ui, "AT Protocol", &colors);
             if narrow {
                 ui.add(
@@ -517,7 +523,7 @@ impl ClientApp {
             } else {
                 ui.horizontal(|ui| {
                     ui.add_sized(
-                        [ui.available_width() - 178.0, 26.0],
+                        [ui.available_width() - 178.0, 28.0],
                         TextEdit::singleline(&mut self.login.at_handle)
                             .font(TextStyle::Monospace)
                             .hint_text("handle.bsky.social"),
@@ -533,7 +539,7 @@ impl ClientApp {
             self.start_oidc(provider);
         }
 
-        ui.add_space(8.0);
+        ui.add_space(space::SM);
         #[cfg(target_arch = "wasm32")]
         components::hint(
             ui,

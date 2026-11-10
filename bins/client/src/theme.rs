@@ -8,6 +8,49 @@
 use egui::{Color32, FontFamily, FontId, Stroke, TextStyle, Theme, ThemePreference, Visuals, vec2};
 use serde::{Deserialize, Serialize};
 
+/// One spacing scale shared by every panel.
+///
+/// All values are logical points and deliberately few: 2/4/8/12/16/24. Panels,
+/// cards, rows, and dialogs take their padding from here so desktop and narrow
+/// layouts keep the same rhythm instead of drifting into ad-hoc numbers.
+pub mod space {
+    /// Hairline gap, e.g. between a chip and its label.
+    pub const XXS: f32 = 2.0;
+    /// Tight gap inside a control, e.g. a field and its hint.
+    pub const XS: f32 = 4.0;
+    /// Standard gap between related widgets and list rows.
+    pub const SM: f32 = 8.0;
+    /// Group gap: between form sections and panel blocks.
+    pub const MD: f32 = 12.0;
+    /// Panel padding and generous card padding.
+    pub const LG: f32 = 16.0;
+    /// Separation around major blocks and empty states.
+    pub const XL: f32 = 24.0;
+}
+
+/// A uniform inner margin on the spacing scale.
+#[must_use]
+pub const fn margin(points: f32) -> egui::Margin {
+    egui::Margin::same(points as i8)
+}
+
+/// A horizontal/vertical inner margin on the spacing scale.
+#[must_use]
+pub const fn margin_xy(x: f32, y: f32) -> egui::Margin {
+    egui::Margin::symmetric(x as i8, y as i8)
+}
+
+/// A four-sided inner margin for chrome that needs an uneven bottom inset.
+#[must_use]
+pub const fn margin_ltrb(left: f32, top: f32, right: f32, bottom: f32) -> egui::Margin {
+    egui::Margin {
+        left: left as i8,
+        top: top as i8,
+        right: right as i8,
+        bottom: bottom as i8,
+    }
+}
+
 /// User-selected theme mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
@@ -17,6 +60,8 @@ pub enum ThemeChoice {
     Dark,
     /// Warm paper surfaces.
     Light,
+    /// Cream, white, navy, and rust from the Smutje artboard.
+    Artboard,
     /// Follow the operating system.
     System,
 }
@@ -28,6 +73,7 @@ impl ThemeChoice {
         match self {
             Self::Dark => "Dark",
             Self::Light => "Light",
+            Self::Artboard => "Artboard",
             Self::System => "System",
         }
     }
@@ -37,11 +83,20 @@ impl ThemeChoice {
     pub const fn preference(self) -> ThemePreference {
         match self {
             Self::Dark => ThemePreference::Dark,
-            Self::Light => ThemePreference::Light,
+            Self::Light | Self::Artboard => ThemePreference::Light,
             Self::System => ThemePreference::System,
         }
     }
 }
+
+/// Brand navy from the artboard.
+pub const BRAND_NAVY: Color32 = Color32::from_rgb(0x14, 0x21, 0x3d);
+/// Brand cream from the artboard.
+pub const BRAND_CREAM: Color32 = Color32::from_rgb(0xf4, 0xf1, 0xea);
+/// Brand rust from the artboard.
+pub const BRAND_RUST: Color32 = Color32::from_rgb(0xb7, 0x41, 0x0e);
+/// Brand muted blue-grey from the artboard, used for hairline borders.
+pub const BRAND_BLUE_GREY: Color32 = Color32::from_rgb(0xa9, 0xb3, 0xc7);
 
 /// Resolved palette for the active theme.
 #[derive(Debug, Clone, Copy)]
@@ -85,7 +140,15 @@ pub struct Colors {
 pub fn colors(ctx: &egui::Context) -> Colors {
     match ctx.theme() {
         Theme::Dark => dark(),
-        Theme::Light => light(),
+        Theme::Light => {
+            // The artboard theme reuses egui's light preference but swaps in its
+            // own palette, so recover it from the light visuals we installed.
+            if ctx.style_of(Theme::Light).visuals.panel_fill == artboard().surface {
+                artboard()
+            } else {
+                light()
+            }
+        }
     }
 }
 
@@ -135,6 +198,32 @@ pub const fn light() -> Colors {
     }
 }
 
+/// Smutje artboard palette: cream paper, white surfaces, navy ink, rust accent.
+///
+/// Secondary text uses a darker blue-grey than the artboard swatch so small
+/// labels stay readable; the lighter blue-grey is kept for hairline borders.
+#[must_use]
+pub const fn artboard() -> Colors {
+    Colors {
+        bg: BRAND_CREAM,
+        surface: Color32::WHITE,
+        surface_alt: Color32::from_rgb(0xef, 0xea, 0xdf),
+        border: BRAND_BLUE_GREY,
+        text: BRAND_NAVY,
+        muted: Color32::from_rgb(0x5b, 0x65, 0x7a),
+        accent: BRAND_RUST,
+        accent_weak: Color32::from_rgb(0xf4, 0xe1, 0xd5),
+        warn: Color32::from_rgb(0x8a, 0x5a, 0x00),
+        danger: Color32::from_rgb(0xa4, 0x1e, 0x18),
+        info: Color32::from_rgb(0x1c, 0x5d, 0x99),
+        add: Color32::from_rgb(0x1f, 0x6b, 0x3a),
+        del: Color32::from_rgb(0xa4, 0x1e, 0x18),
+        add_bg: Color32::from_rgb(0xe6, 0xf3, 0xea),
+        del_bg: Color32::from_rgb(0xf8, 0xe4, 0xe1),
+        user_bg: Color32::from_rgb(0xec, 0xe4, 0xd5),
+    }
+}
+
 /// Installs a monospace-first font stack.
 ///
 /// egui ships Hack (monospace) and Ubuntu Light (proportional). Putting Hack
@@ -163,7 +252,12 @@ pub fn apply(ctx: &egui::Context, choice: ThemeChoice, font_size: f32) {
     ctx.set_visuals_of(Theme::Dark, dark_visuals);
 
     let mut light_visuals = Visuals::light();
-    style_visuals(&mut light_visuals, &light(), false);
+    let light_palette = if choice == ThemeChoice::Artboard {
+        artboard()
+    } else {
+        light()
+    };
+    style_visuals(&mut light_visuals, &light_palette, false);
     ctx.set_visuals_of(Theme::Light, light_visuals);
 
     ctx.all_styles_mut(|style| {
@@ -190,11 +284,13 @@ pub fn apply(ctx: &egui::Context, choice: ThemeChoice, font_size: f32) {
             ),
         ]
         .into();
-        style.spacing.item_spacing = vec2(6.0, 4.0);
-        style.spacing.button_padding = vec2(8.0, 4.0);
-        style.spacing.interact_size = vec2(24.0, 22.0);
-        style.spacing.indent = 14.0;
-        style.spacing.scroll.bar_width = 8.0;
+        style.spacing.item_spacing = vec2(space::SM, space::XS);
+        style.spacing.button_padding = vec2(space::SM, space::XS);
+        style.spacing.interact_size = vec2(space::XL, space::XL);
+        style.spacing.indent = space::LG;
+        style.spacing.window_margin = margin(space::MD);
+        style.spacing.extra_text_line_spacing = space::XXS;
+        style.spacing.scroll.bar_width = space::SM;
         style.spacing.scroll.floating = true;
     });
 }

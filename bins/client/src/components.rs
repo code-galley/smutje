@@ -7,10 +7,10 @@
 //! goal is code that is easy to scan, not semantic highlighting.
 
 use egui::text::LayoutJob;
-use egui::{Color32, FontId, Label, RichText, Stroke, TextFormat, TextStyle, Ui, vec2};
+use egui::{Color32, FontId, Frame, Label, RichText, Stroke, TextFormat, TextStyle, Ui, vec2};
 use smutje_protocol::{MessageRole, Platform, SessionStatus};
 
-use crate::theme::Colors;
+use crate::theme::{self, Colors, space};
 
 /// Maximum lines rendered for a source file.
 const MAX_CODE_LINES: usize = 4_000;
@@ -25,6 +25,8 @@ pub fn section(ui: &mut Ui, text: &str, colors: &Colors) {
             .strong()
             .color(colors.muted),
     );
+    // Small breathing room between a section header and the field beneath it.
+    ui.add_space(space::XXS);
 }
 
 /// Muted explanatory text.
@@ -32,12 +34,46 @@ pub fn hint(ui: &mut Ui, text: &str, colors: &Colors) {
     ui.label(RichText::new(text).small().color(colors.muted));
 }
 
+/// The circular Smutje emblem, embedded at compile time.
+///
+/// The source is square, so an exact square size never stretches it. Linear
+/// filtering keeps the downscaled emblem smooth on both desktop and the web.
+pub fn emblem(ui: &mut Ui, size: f32) {
+    ui.add(
+        egui::Image::new(egui::include_image!(
+            "../../../assets/branding/smutje-emblem.png"
+        ))
+        .fit_to_exact_size(vec2(size, size))
+        .texture_options(egui::TextureOptions::LINEAR),
+    );
+}
+
+/// Navy/cream/rust swatches used as a subtle brand strip.
+pub fn brand_strip(ui: &mut Ui, colors: &Colors) {
+    ui.horizontal(|ui| {
+        for swatch in [
+            crate::theme::BRAND_NAVY,
+            crate::theme::BRAND_CREAM,
+            crate::theme::BRAND_RUST,
+        ] {
+            let (rect, _) = ui.allocate_exact_size(vec2(20.0, 6.0), egui::Sense::hover());
+            ui.painter().rect_filled(rect, 2.0, swatch);
+            ui.painter().rect_stroke(
+                rect,
+                2.0,
+                Stroke::new(1.0, colors.border),
+                egui::StrokeKind::Inside,
+            );
+        }
+    });
+}
+
 /// A small framed label.
 pub fn chip(ui: &mut Ui, text: &str, fg: Color32, bg: Color32) {
     egui::Frame::new()
         .fill(bg)
         .corner_radius(3)
-        .inner_margin(egui::Margin::symmetric(5, 1))
+        .inner_margin(theme::margin_xy(space::XS, space::XXS))
         .show(ui, |ui| {
             ui.label(RichText::new(text).small().strong().color(fg));
         });
@@ -136,7 +172,7 @@ pub fn clickable_row<R>(
     ui.painter().rect_filled(rect, 3.0, fill);
     let mut child = ui.new_child(
         egui::UiBuilder::new()
-            .max_rect(rect.shrink2(vec2(6.0, 2.0)))
+            .max_rect(rect.shrink2(vec2(space::SM, space::XXS)))
             .layout(egui::Layout::top_down(egui::Align::LEFT)),
     );
     let inner = add_contents(&mut child);
@@ -152,7 +188,7 @@ pub fn error_banner(ui: &mut Ui, colors: &Colors, text: &str) {
         .fill(colors.surface_alt)
         .stroke(Stroke::new(1.0, colors.danger))
         .corner_radius(3)
-        .inner_margin(6)
+        .inner_margin(theme::margin(space::SM))
         .show(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.label(RichText::new("!").strong().color(colors.danger));
@@ -167,7 +203,7 @@ pub fn notice_banner(ui: &mut Ui, colors: &Colors, text: &str) {
         .fill(colors.surface_alt)
         .stroke(Stroke::new(1.0, colors.info))
         .corner_radius(3)
-        .inner_margin(6)
+        .inner_margin(theme::margin(space::SM))
         .show(ui, |ui| {
             ui.label(RichText::new(text).small().color(colors.text));
         });
@@ -179,7 +215,7 @@ pub fn keycap(ui: &mut Ui, text: &str, colors: &Colors) {
         .fill(colors.surface_alt)
         .stroke(Stroke::new(1.0, colors.border))
         .corner_radius(3)
-        .inner_margin(egui::Margin::symmetric(4, 1))
+        .inner_margin(theme::margin_xy(space::XS, space::XXS))
         .show(ui, |ui| {
             ui.label(RichText::new(text).small().color(colors.muted));
         });
@@ -414,7 +450,7 @@ pub fn render_diff(ui: &mut Ui, patch: &str, compact: bool, colors: &Colors) {
     };
     let font = mono_font(ui);
     let mut job = LayoutJob::default();
-    job.wrap.max_width = ui.available_width().max(120.0);
+    job.wrap.max_width = (ui.available_width() - space::SM * 2.0).max(120.0);
 
     for line in lines.iter().take(MAX_DIFF_LINES) {
         let (color, background) = match line.kind {
@@ -451,7 +487,14 @@ pub fn render_diff(ui: &mut Ui, patch: &str, compact: bool, colors: &Colors) {
         );
     }
 
-    ui.add(Label::new(job).selectable(true));
+    Frame::new()
+        .fill(colors.surface_alt)
+        .stroke(Stroke::new(1.0, colors.border))
+        .corner_radius(3)
+        .inner_margin(theme::margin(space::SM))
+        .show(ui, |ui| {
+            ui.add(Label::new(job).selectable(true));
+        });
 }
 
 /// Renders a source file with line numbers and lightweight highlighting.
@@ -459,7 +502,7 @@ pub fn render_code(ui: &mut Ui, path: &str, content: &str, colors: &Colors) {
     let language = Language::from_path(path);
     let font = mono_font(ui);
     let mut job = LayoutJob::default();
-    job.wrap.max_width = ui.available_width().max(120.0);
+    job.wrap.max_width = (ui.available_width() - space::SM * 2.0).max(120.0);
 
     let total_lines = content.lines().count();
     for (index, line) in content.lines().take(MAX_CODE_LINES).enumerate() {
@@ -487,7 +530,14 @@ pub fn render_code(ui: &mut Ui, path: &str, content: &str, colors: &Colors) {
         );
     }
 
-    ui.add(Label::new(job).selectable(true));
+    Frame::new()
+        .fill(colors.surface_alt)
+        .stroke(Stroke::new(1.0, colors.border))
+        .corner_radius(3)
+        .inner_margin(theme::margin(space::SM))
+        .show(ui, |ui| {
+            ui.add(Label::new(job).selectable(true));
+        });
 }
 
 fn mono_font(ui: &Ui) -> FontId {
@@ -499,8 +549,10 @@ fn mono_font(ui: &Ui) -> FontId {
 }
 
 fn format_text(font_id: FontId, color: Color32, background: Color32, italics: bool) -> TextFormat {
+    let line_height = (font_id.size * 1.35).round();
     TextFormat {
         font_id,
+        line_height: Some(line_height),
         color,
         background,
         italics,

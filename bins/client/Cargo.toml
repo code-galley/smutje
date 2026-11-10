@@ -22,6 +22,7 @@ workspace = true
 chrono = { workspace = true }
 eframe = { workspace = true, features = ["persistence", "glow"] }
 egui = { workspace = true }
+egui_extras = { workspace = true, features = ["image"] }
 poll-promise = { workspace = true }
 reqwest = { workspace = true }
 serde = { workspace = true }
