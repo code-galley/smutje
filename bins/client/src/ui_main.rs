@@ -5,17 +5,16 @@ use egui::{
     Align, CentralPanel, ComboBox, Context, Frame, Label, Layout, Panel, RichText, TextEdit,
     TextStyle, Ui, Window,
 };
-use smutje_protocol::{
-    CreateProjectRequest, CreateSessionRequest, Project, ProjectId, SessionId, SessionStatus,
-};
+use smutje_protocol::{CreateProjectRequest, CreateSessionRequest, Project, ProjectId, SessionId};
 
 use crate::{
     app::ClientApp,
     components,
     reducer::short_time,
-    state::{ContextTab, Dialog, MobileTab, NewProjectForm, NewSessionForm},
+    state::{ConnectionState, ContextTab, Dialog, MobileTab, NewProjectForm, NewSessionForm},
     task, theme,
-    theme::{Colors, space},
+    theme::{Colors, size, space},
+    ui::{primitives::StatusTone, sidebar, status_bar, top_bar},
 };
 
 impl ClientApp {
@@ -26,21 +25,24 @@ impl ClientApp {
         let narrow = ui.available_width() < 720.0;
 
         Panel::top("smutje-top")
+            .exact_size(size::TOP_BAR)
             .frame(chrome_frame(&colors))
             .show(ui, |ui| self.top_bar(ui, narrow));
 
         if narrow {
             Panel::bottom("smutje-mobile-tabs")
-                .exact_size(64.0)
+                // One touch target plus the inset that clears the home
+                // indicator.
+                .exact_size(size::TOUCH_TARGET + space::XL)
                 .frame(mobile_tab_frame(&colors))
                 .show(ui, |ui| self.mobile_tabs(ui));
             Panel::bottom("smutje-status")
-                .exact_size(26.0)
+                .exact_size(size::STATUS_BAR)
                 .frame(status_frame(&colors))
                 .show(ui, |ui| self.status_bar(ui, true));
         } else {
             Panel::bottom("smutje-status")
-                .exact_size(26.0)
+                .exact_size(size::STATUS_BAR)
                 .frame(status_frame(&colors))
                 .show(ui, |ui| self.status_bar(ui, false));
         }
@@ -49,7 +51,7 @@ impl ClientApp {
             CentralPanel::default_margins()
                 .frame(
                     Frame::new()
-                        .fill(colors.bg)
+                        .fill(colors.bg_app)
                         .inner_margin(theme::margin(space::SM)),
                 )
                 .show(ui, |ui| match self.mobile_tab {
@@ -64,15 +66,15 @@ impl ClientApp {
         } else {
             if self.left_open {
                 Panel::left("smutje-left")
-                    .default_size(252.0)
+                    .default_size(size::SIDEBAR)
                     .size_range(190.0..=380.0)
                     .resizable(true)
-                    .frame(side_panel_frame(&colors))
+                    .frame(sidebar::frame(&colors))
                     .show(ui, |ui| self.sidebar(ui));
             }
             if self.right_open {
                 Panel::right("smutje-right")
-                    .default_size(430.0)
+                    .default_size(size::CONTEXT_PANEL)
                     .size_range(300.0..=760.0)
                     .resizable(true)
                     .frame(side_panel_frame(&colors))
@@ -85,7 +87,7 @@ impl ClientApp {
                     .resizable(true)
                     .frame(
                         Frame::new()
-                            .fill(colors.surface)
+                            .fill(colors.bg_panel)
                             .stroke(egui::Stroke::new(1.0, colors.border))
                             .inner_margin(theme::margin(space::SM)),
                     )
@@ -94,270 +96,265 @@ impl ClientApp {
             CentralPanel::default_margins()
                 .frame(
                     Frame::new()
-                        .fill(colors.bg)
+                        .fill(colors.bg_app)
                         .inner_margin(theme::margin(space::MD)),
                 )
                 .show(ui, |ui| self.central(ui));
         }
     }
 
+    /// Draws the top bar from the shared component.
+    ///
+    /// The design's bar is a breadcrumb, not a project picker: projects are
+    /// chosen in the sidebar, so clicking the project crumb opens it.
     fn top_bar(&mut self, ui: &mut Ui, narrow: bool) {
         let ctx = ui.ctx().clone();
         let colors = theme::colors(&ctx);
-        let mut chosen_project = self.selected_project;
-        let mut open_settings = false;
-        let mut open_palette = false;
-        let mut refresh = false;
-        let mut toggle_left = false;
-        let mut toggle_right = false;
-        let mut toggle_terminal = false;
 
-        ui.horizontal(|ui| {
-            ui.label(
-                RichText::new(if narrow { "// S" } else { "// SMUTJE" })
-                    .monospace()
-                    .strong()
-                    .color(colors.accent),
-            );
-            if !narrow {
-                ui.label(RichText::new("CONTROLLER").small().color(colors.muted));
-            }
-            ui.separator();
+        let project = self
+            .selected_project_meta()
+            .map_or_else(|| "no project".to_owned(), |project| project.name.clone());
+        let session = self
+            .selected_session_meta()
+            .map_or_else(|| "no session".to_owned(), |session| session.title.clone());
+        let crumbs = top_bar::crumbs([Some("smutje"), Some(&project), Some(&session)]);
 
-            let project_name = self.selected_project_meta().map_or_else(
-                || "select project".to_owned(),
-                |project| project.name.clone(),
-            );
-            ComboBox::from_id_salt("project-picker")
-                .selected_text(RichText::new(project_name).monospace())
-                .width(if narrow { 132.0 } else { 180.0 })
-                .show_ui(ui, |ui| {
-                    for project in &self.projects {
-                        ui.selectable_value(
-                            &mut chosen_project,
-                            Some(project.id),
-                            project.name.clone(),
-                        );
-                    }
-                });
-
-            if let Some(session) = self.selected_session_meta().cloned()
-                && !narrow
-            {
-                ui.label(RichText::new("›").color(colors.muted));
-                let title_width = (ui.available_width() - 260.0).max(70.0);
-                ui.add_sized(
-                    [title_width, 18.0],
-                    Label::new(RichText::new(session.title).monospace().color(colors.text))
-                        .truncate(),
-                );
-                components::status_chip(ui, self.session.status(), &colors);
-            }
-
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui
-                    .button(RichText::new("SET").small())
-                    .on_hover_text("Settings")
-                    .clicked()
-                {
-                    open_settings = true;
-                }
-                if !narrow {
-                    if ui
-                        .button(RichText::new("REFRESH").small())
-                        .on_hover_text("Reload projects and the open session")
-                        .clicked()
-                    {
-                        refresh = true;
-                    }
-                    if ui
-                        .button(RichText::new("LEFT").small())
-                        .on_hover_text("Toggle the projects panel")
-                        .clicked()
-                    {
-                        toggle_left = true;
-                    }
-                    if ui
-                        .button(RichText::new("RIGHT").small())
-                        .on_hover_text("Toggle files, diff, and jj")
-                        .clicked()
-                    {
-                        toggle_right = true;
-                    }
-                    if ui
-                        .button(RichText::new("TERM").small())
-                        .on_hover_text("Toggle the terminal panel")
-                        .clicked()
-                    {
-                        toggle_terminal = true;
-                    }
-                }
-                if ui
-                    .button(RichText::new("K").small())
-                    .on_hover_text("Command palette (Ctrl/Cmd+K)")
-                    .clicked()
-                {
-                    open_palette = true;
-                }
-                let (color, label) = connection_style(&self.connection, &colors);
-                components::dot(ui, color, if narrow { "" } else { label }, &colors);
-            });
+        let me = self.me.as_ref().map(|me| {
+            let name = me.user.display_name.clone();
+            (crate::ui::message::initials(&name), name)
         });
+        let participants = Self::participants(me.as_ref(), self.selected_session.is_some());
+        let buttons = self.top_bar_buttons(narrow);
 
-        if let Some(project) = chosen_project
-            && self.selected_project != Some(project)
-        {
-            self.select_project(&ctx, project);
-        }
-        if open_settings {
-            self.open_settings();
-        }
-        if open_palette {
-            self.palette.open_fresh();
-        }
-        if refresh {
-            self.refresh_current(&ctx);
-        }
-        if toggle_left {
-            self.left_open = !self.left_open;
-        }
-        if toggle_right {
-            self.right_open = !self.right_open;
-        }
-        if toggle_terminal {
-            self.terminal.open = !self.terminal.open;
-            if self.terminal.open
-                && self.terminal.terminals.is_empty()
-                && let Some(project) = self.selected_project
-            {
-                self.load_terminals(project);
+        let action = top_bar::TopBar::new(&crumbs)
+            .participants(&participants)
+            .buttons(&buttons)
+            .compact(narrow)
+            .show(ui, &colors);
+
+        match action {
+            Some(top_bar::TopBarAction::OpenPalette) => self.palette.open_fresh(),
+            // Any crumb before the session opens the sidebar, which is where
+            // projects and sessions are actually chosen.
+            Some(top_bar::TopBarAction::Crumb(_)) => {
+                self.left_open = true;
+                self.mobile_tab = MobileTab::Sessions;
             }
+            Some(top_bar::TopBarAction::Button(index)) => {
+                self.run_top_bar_button(&ctx, index, narrow);
+            }
+            Some(top_bar::TopBarAction::Share) | None => {}
         }
     }
 
-    fn status_bar(&self, ui: &mut Ui, narrow: bool) {
+    /// The participants shown in the top bar's presence stack.
+    ///
+    /// The server does not report session membership yet, so this is the
+    /// viewer plus the agent whenever a session is open. Real presence
+    /// arrives with sharing/multiplayer.
+    fn participants<'a>(
+        me: Option<&'a (String, String)>,
+        in_session: bool,
+    ) -> Vec<top_bar::Participant<'a>> {
+        let mut participants = Vec::new();
+        if let Some((initials, name)) = me {
+            participants.push(top_bar::Participant {
+                initials,
+                label: name,
+                slot: 0,
+                is_agent: false,
+            });
+        }
+        if in_session {
+            participants.push(top_bar::Participant {
+                initials: "S",
+                label: "Smutje, the agent",
+                slot: 0,
+                is_agent: true,
+            });
+        }
+        participants
+    }
+
+    /// View controls for the current screen, in right-to-left paint order.
+    fn top_bar_buttons(&self, narrow: bool) -> Vec<top_bar::TopBarButton<'static>> {
+        let mut buttons = vec![top_bar::TopBarButton {
+            label: "SET",
+            hint: "Settings",
+            active: false,
+        }];
+        if !narrow {
+            buttons.extend([
+                top_bar::TopBarButton {
+                    label: "REFRESH",
+                    hint: "Reload projects and the open session",
+                    active: false,
+                },
+                top_bar::TopBarButton {
+                    label: "LEFT",
+                    hint: "Toggle the projects panel",
+                    active: self.left_open,
+                },
+                top_bar::TopBarButton {
+                    label: "RIGHT",
+                    hint: "Toggle files, diff, and jj",
+                    active: self.right_open,
+                },
+                top_bar::TopBarButton {
+                    label: "TERM",
+                    hint: "Toggle the terminal panel",
+                    active: self.terminal.open,
+                },
+            ]);
+        }
+        buttons
+    }
+
+    fn run_top_bar_button(&mut self, ctx: &Context, index: usize, narrow: bool) {
+        let buttons = self.top_bar_buttons(narrow);
+        let Some(button) = buttons.get(index) else {
+            return;
+        };
+        match button.label {
+            "SET" => self.open_settings(),
+            "REFRESH" => self.refresh_current(ctx),
+            "LEFT" => self.left_open = !self.left_open,
+            "RIGHT" => self.right_open = !self.right_open,
+            "TERM" => {
+                self.terminal.open = !self.terminal.open;
+                if self.terminal.open
+                    && self.terminal.terminals.is_empty()
+                    && let Some(project) = self.selected_project
+                {
+                    self.load_terminals(project);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Draws the status bar from the shared component.
+    fn status_bar(&mut self, ui: &mut Ui, narrow: bool) {
         let colors = theme::colors(ui.ctx());
+        let facts = self.status_facts(narrow);
+        let left: Vec<status_bar::StatusItem<'_>> =
+            facts.left.iter().map(StatusText::item).collect();
+        let right: Vec<status_bar::StatusItem<'_>> =
+            facts.right.iter().map(StatusText::item).collect();
+
+        let pill = status_bar::StatusBar::new(&left, &right)
+            .executor(facts.executor_tone, &facts.executor_label)
+            .show(ui, &colors);
+
+        if let Some(pill) = pill
+            && pill.clicked()
+        {
+            self.open_executor_switcher();
+        }
+    }
+
+    /// Everything the status bar says, gathered before painting.
+    ///
+    /// The strings have to outlive the borrow the component takes, so they are
+    /// owned here rather than formatted inline.
+    fn status_facts(&self, narrow: bool) -> StatusFacts {
         let session = self.session.session.as_ref();
         let executor_status = self.session.executor.as_ref();
-        let executor = executor_status
+        let executor_device = executor_status
             .and_then(|status| status.device_id)
+            .or_else(|| session.and_then(|session| session.executor_device_id))
             .or_else(|| {
-                session
+                self.selected_session_meta()
                     .and_then(|session| session.executor_device_id)
-                    .or_else(|| {
-                        self.selected_session_meta()
-                            .and_then(|session| session.executor_device_id)
-                    })
             });
-        let executor_state = executor_status.map(|status| match status.state {
-            smutje_protocol::ExecutorState::Online => ("online", colors.accent),
-            smutje_protocol::ExecutorState::Busy => ("busy", colors.warn),
-            smutje_protocol::ExecutorState::Offline => ("offline", colors.danger),
-        });
+
+        let (executor_tone, executor_label) = match (executor_status, executor_device) {
+            (Some(status), device) => {
+                let tone = match status.state {
+                    smutje_protocol::ExecutorState::Online => StatusTone::Good,
+                    smutje_protocol::ExecutorState::Busy => StatusTone::Waiting,
+                    smutje_protocol::ExecutorState::Offline => StatusTone::Bad,
+                };
+                let who = device.map_or_else(
+                    || "server".to_owned(),
+                    |device| short_id(&device.to_string()),
+                );
+                (tone, format!("{who} · executor"))
+            }
+            (None, _) if self.selected_session.is_some() => {
+                (StatusTone::Waiting, "no executor".to_owned())
+            }
+            (None, _) => (StatusTone::Idle, "no session".to_owned()),
+        };
+
         let model = session
             .and_then(|session| session.model.clone())
             .or_else(|| self.session.last_model.clone())
             .unwrap_or_else(|| "server default".to_owned());
-        let tokens = self.session.total_tokens();
-        let cost = self.session.usage.cost_usd;
 
-        ui.horizontal(|ui| {
-            let (color, label) = connection_style(&self.connection, &colors);
-            components::dot(ui, color, label, &colors);
-            let link = self.live.state.label();
-            ui.label(RichText::new(link).small().color(colors.muted));
-            ui.separator();
-
-            if !narrow {
-                components::chip(ui, "CTRL-ONLY", colors.info, colors.surface_alt);
-            }
-            if self.selected_session.is_some() {
-                match executor {
-                    Some(device) => {
-                        let color = executor_state.map_or(colors.accent, |(_, color)| color);
-                        components::chip(ui, "EXEC", color, colors.surface_alt);
-                        ui.label(
-                            RichText::new(short_id(&device.to_string()))
-                                .small()
-                                .color(colors.muted),
-                        );
-                        if let Some((label, color)) = executor_state {
-                            ui.label(RichText::new(label).small().color(color));
-                        }
-                    }
-                    None => match executor_state {
-                        Some((label, color)) => {
-                            components::chip(ui, "SERVER EXEC", color, colors.surface_alt);
-                            ui.label(RichText::new(label).small().color(colors.muted));
-                        }
-                        None => {
-                            components::chip(ui, "NO EXECUTOR", colors.warn, colors.surface_alt);
-                            if !narrow {
-                                ui.label(
-                                    RichText::new("no executor attached")
-                                        .small()
-                                        .color(colors.muted),
-                                );
-                            }
-                        }
-                    },
-                }
-            }
-
-            ui.separator();
-            ui.label(
-                RichText::new(format!(
-                    "{} tok · {}",
-                    components::format_tokens(tokens),
-                    components::format_cost(cost)
-                ))
-                .small()
-                .color(colors.text),
-            );
-            if !narrow {
-                ui.label(RichText::new(&model).small().color(colors.muted));
-            }
-
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.hyperlink_to(
-                    RichText::new("source").small(),
-                    "https://github.com/smutje-dev/smutje",
-                );
-                ui.label(
-                    RichText::new(format!("v{}", env!("CARGO_PKG_VERSION")))
-                        .small()
-                        .color(colors.muted),
-                );
-                if !narrow {
-                    ui.label(
-                        RichText::new(format!("PROTO v{}", smutje_protocol::PROTOCOL_VERSION))
-                            .small()
-                            .color(colors.muted),
-                    );
-                    if let Some(error) = &self.live.error {
-                        let error = if self.api.token.is_empty() {
-                            error.clone()
-                        } else {
-                            error.replace(&self.api.token, "<redacted>")
-                        };
-                        ui.label(
-                            RichText::new(components::shorten(&error, 70))
-                                .small()
-                                .color(colors.danger),
-                        );
-                    }
-                }
+        let (connection_tone, connection_word) = connection_status(&self.connection);
+        let mut left = vec![StatusText {
+            text: format!("{connection_word} · {}", self.live.state.label()),
+            tone: Some(connection_tone),
+        }];
+        if !narrow {
+            left.push(StatusText {
+                text: status_bar::agent_and_model("build", &components::shorten(&model, 28)),
+                tone: None,
             });
-        });
+        }
+
+        let mut right = vec![StatusText {
+            text: status_bar::usage_label(
+                &components::format_tokens(self.session.total_tokens()),
+                &components::format_cost(self.session.usage.cost_usd),
+            ),
+            tone: None,
+        }];
+        if !narrow {
+            if let Some(status) = self.sync.status.as_ref() {
+                let (text, tone) = if status.conflicts.is_empty() {
+                    ("jj synced".to_owned(), StatusTone::Good)
+                } else {
+                    (
+                        format!("jj {} conflicts", status.conflicts.len()),
+                        StatusTone::Bad,
+                    )
+                };
+                right.push(StatusText {
+                    text,
+                    tone: Some(tone),
+                });
+            }
+            right.push(StatusText {
+                text: format!("proto v{}", smutje_protocol::PROTOCOL_VERSION),
+                tone: None,
+            });
+        }
+        if let Some(error) = &self.live.error {
+            let error = if self.api.token.is_empty() {
+                error.clone()
+            } else {
+                error.replace(&self.api.token, "<redacted>")
+            };
+            right.push(StatusText {
+                text: components::shorten(&error, 70),
+                tone: Some(StatusTone::Bad),
+            });
+        }
+
+        StatusFacts {
+            executor_tone,
+            executor_label,
+            left,
+            right,
+        }
     }
 
+    /// Draws the sidebar from the shared component.
     fn sidebar(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
         let colors = theme::colors(&ctx);
-        let mut new_project = false;
-        let mut new_session = false;
-        let mut choose_project: Option<ProjectId> = None;
-        let mut choose_session: Option<SessionId> = None;
 
         ui.horizontal(|ui| {
             components::emblem(ui, 20.0);
@@ -368,167 +365,69 @@ impl ClientApp {
                     .color(colors.text),
             );
         });
-        ui.add_space(space::SM);
+        ui.add_space(space::MD);
 
-        ui.horizontal(|ui| {
-            components::section(ui, "Projects", &colors);
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui.small_button("+").on_hover_text("New project").clicked() {
-                    new_project = true;
-                }
-            });
-        });
+        let projects: Vec<sidebar::SidebarProject<'_>> = self
+            .projects
+            .iter()
+            .map(|project| sidebar::SidebarProject {
+                name: &project.name,
+                selected: self.selected_project == Some(project.id),
+            })
+            .collect();
 
-        let projects = self.projects.clone();
-        let projects_height = (ui.available_height() * 0.38).clamp(90.0, 260.0);
-        egui::ScrollArea::vertical()
-            .id_salt("projects-scroll")
-            .max_height(projects_height)
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                if projects.is_empty() {
-                    components::hint(ui, "No projects yet. Create one below.", &colors);
-                }
-                for project in &projects {
-                    let selected = self.selected_project == Some(project.id);
-                    let (response, _) =
-                        components::clickable_row(ui, 40.0, selected, &colors, |ui| {
-                            ui.add(
-                                Label::new(
-                                    RichText::new(&project.name)
-                                        .monospace()
-                                        .strong()
-                                        .color(colors.text),
-                                )
-                                .truncate(),
-                            );
-                            let detail = project
-                                .description
-                                .as_deref()
-                                .map(|description| components::shorten(description, 46))
-                                .unwrap_or_else(|| short_time(project.updated_at));
-                            ui.add(
-                                Label::new(RichText::new(detail).small().color(colors.muted))
-                                    .truncate(),
-                            );
-                        });
-                    if response.clicked() {
-                        choose_project = Some(project.id);
-                    }
-                }
-            });
-
-        ui.add_space(space::SM);
-        ui.separator();
-        ui.add_space(space::XS);
-        ui.horizontal(|ui| {
-            components::section(ui, "Sessions", &colors);
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui
-                    .add_enabled(
-                        self.selected_project.is_some(),
-                        egui::Button::new("+").small(),
-                    )
-                    .on_hover_text("New session")
-                    .clicked()
-                {
-                    new_session = true;
-                }
-            });
-        });
-
-        let sessions = self.sessions.clone();
-        let remaining = (ui.available_height() - 34.0).max(80.0);
-        egui::ScrollArea::vertical()
-            .id_salt("sessions-scroll")
-            .max_height(remaining)
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                if self.selected_project.is_none() {
-                    components::hint(ui, "Select a project first.", &colors);
-                } else if sessions.is_empty() {
-                    components::hint(ui, "No sessions in this project.", &colors);
-                }
-                for session in &sessions {
-                    let selected = self.selected_session == Some(session.id);
-                    let (glyph, glyph_color) =
-                        components::session_status_style(session.status, &colors);
-                    let (response, _) =
-                        components::clickable_row(ui, 40.0, selected, &colors, |ui| {
-                            ui.add(
-                                Label::new(
-                                    RichText::new(format!(
-                                        "{} {}",
-                                        status_glyph(session.status),
-                                        session.title
-                                    ))
-                                    .monospace()
-                                    .strong()
-                                    .color(
-                                        if session.status == SessionStatus::Idle {
-                                            colors.text
-                                        } else {
-                                            glyph_color
-                                        },
-                                    ),
-                                )
-                                .truncate(),
-                            );
-                            let model = session
-                                .model
-                                .clone()
-                                .unwrap_or_else(|| "server default".to_owned());
-                            ui.add(
-                                Label::new(
-                                    RichText::new(format!(
-                                        "{} · {} · {}",
-                                        short_time(session.updated_at),
-                                        glyph.to_lowercase(),
-                                        components::shorten(&model, 24)
-                                    ))
-                                    .small()
-                                    .color(colors.muted),
-                                )
-                                .truncate(),
-                            );
-                        });
-                    if response.clicked() {
-                        choose_session = Some(session.id);
-                    }
-                }
-            });
-
-        ui.add_space(space::SM);
-        let half = ((ui.available_width() - space::SM) * 0.5).max(60.0);
-        ui.horizontal(|ui| {
-            if ui
-                .add_sized([half, 28.0], components::secondary_button("+ Project"))
-                .clicked()
-            {
-                new_project = true;
-            }
-            if ui
-                .add_sized(
-                    [ui.available_width(), 28.0],
-                    components::secondary_button("+ Session"),
+        // The state lines are owned so the rows can borrow them.
+        let session_lines: Vec<(String, Option<StatusTone>)> = self
+            .sessions
+            .iter()
+            .map(|session| {
+                let executor = session
+                    .executor_device_id
+                    .map(|device| short_id(&device.to_string()));
+                sidebar::session_state_line(
+                    session.status,
+                    executor.as_deref(),
+                    &short_time(session.updated_at),
                 )
-                .clicked()
-            {
-                new_session = true;
-            }
-        });
+            })
+            .collect();
+        let sessions: Vec<sidebar::SidebarSession<'_>> = self
+            .sessions
+            .iter()
+            .zip(&session_lines)
+            .map(|(session, (state, tone))| sidebar::SidebarSession {
+                title: &session.title,
+                state,
+                tone: *tone,
+                selected: self.selected_session == Some(session.id),
+            })
+            .collect();
 
-        if let Some(project) = choose_project {
-            self.select_project(&ctx, project);
-        }
-        if let Some(session) = choose_session {
-            self.select_session(&ctx, session);
-        }
-        if new_project {
-            self.open_new_project();
-        }
-        if new_session {
-            self.open_new_session();
+        let sessions_hint = if self.selected_project.is_none() {
+            "Select a project first."
+        } else {
+            "No sessions in this project."
+        };
+
+        let action = sidebar::Sidebar::new(&projects, &sessions)
+            .hints("No projects yet.", sessions_hint)
+            .can_create_session(self.selected_project.is_some())
+            .show(ui, &colors);
+
+        match action {
+            Some(sidebar::SidebarAction::SelectProject(index)) => {
+                if let Some(project) = self.projects.get(index).map(|project| project.id) {
+                    self.select_project(&ctx, project);
+                }
+            }
+            Some(sidebar::SidebarAction::SelectSession(index)) => {
+                if let Some(session) = self.sessions.get(index).map(|session| session.id) {
+                    self.select_session(&ctx, session);
+                }
+            }
+            Some(sidebar::SidebarAction::NewProject) => self.open_new_project(),
+            Some(sidebar::SidebarAction::NewSession) => self.open_new_session(),
+            None => {}
         }
     }
 
@@ -554,7 +453,7 @@ impl ClientApp {
                         let active = self.mobile_tab == tab;
                         let button = egui::Button::new(
                             RichText::new(tab.label()).small().color(if active {
-                                colors.bg
+                                colors.bg_app
                             } else {
                                 colors.text
                             }),
@@ -562,7 +461,7 @@ impl ClientApp {
                         .fill(if active {
                             colors.accent
                         } else {
-                            colors.surface_alt
+                            colors.bg_raised
                         })
                         .stroke(egui::Stroke::new(1.0, colors.border))
                         .corner_radius(3)
@@ -618,7 +517,7 @@ impl ClientApp {
             ui.add_space((ui.available_height() * 0.18).max(20.0));
             components::emblem(ui, space::XL * 2.0 + space::SM);
             ui.add_space(space::MD);
-            ui.label(RichText::new("NO PROJECT SELECTED").small().color(colors.muted));
+            ui.label(RichText::new("NO PROJECT SELECTED").small().color(colors.text_muted));
             ui.add_space(space::XS);
             ui.label(
                 RichText::new("Start with a repository")
@@ -736,7 +635,7 @@ impl ClientApp {
                 for session in &sessions {
                     let mut open = false;
                     Frame::new()
-                        .fill(colors.surface)
+                        .fill(colors.bg_panel)
                         .stroke(egui::Stroke::new(1.0, colors.border))
                         .corner_radius(4)
                         .inner_margin(theme::margin(space::MD))
@@ -764,7 +663,7 @@ impl ClientApp {
                                                 .unwrap_or_else(|| "build".to_owned())
                                         ))
                                         .small()
-                                        .color(colors.muted),
+                                        .color(colors.text_muted),
                                     );
                                 });
                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -798,7 +697,8 @@ impl ClientApp {
             );
             if let Some(description) = &project.description {
                 ui.add(
-                    Label::new(RichText::new(description).small().color(colors.muted)).truncate(),
+                    Label::new(RichText::new(description).small().color(colors.text_muted))
+                        .truncate(),
                 );
             }
             ui.label(
@@ -809,7 +709,7 @@ impl ClientApp {
                     short_id(&project.id.to_string())
                 ))
                 .small()
-                .color(colors.muted),
+                .color(colors.text_muted),
             );
         });
     }
@@ -997,7 +897,29 @@ impl ClientApp {
             Dialog::NewSession => self.new_session_dialog(ctx),
             Dialog::Settings => self.settings_ui(ctx),
             Dialog::ConfirmUndo => self.undo_dialog(ctx),
+            Dialog::Gallery => self.gallery_dialog(ctx),
+            Dialog::Executors => self.executor_dialog(ctx),
             Dialog::None => {}
+        }
+    }
+
+    /// Draws the component gallery in a resizable window.
+    ///
+    /// It is a design tool, not part of a workflow, so it stays a dialog over
+    /// whatever the viewer was doing rather than a route of its own.
+    fn gallery_dialog(&mut self, ctx: &Context) {
+        let colors = theme::colors(ctx);
+        let mut open = true;
+        Window::new("Component gallery")
+            .open(&mut open)
+            .resizable(true)
+            .default_width(720.0)
+            .default_height(640.0)
+            .show(ctx, |ui| {
+                self.gallery.show(ui, &colors);
+            });
+        if !open {
+            self.dialog = Dialog::None;
         }
     }
 
@@ -1215,7 +1137,7 @@ impl ClientApp {
             .order(egui::Order::Foreground)
             .show(ctx, |ui| {
                 Frame::new()
-                    .fill(colors.surface)
+                    .fill(colors.bg_panel)
                     .stroke(egui::Stroke::new(1.0, colors.border))
                     .corner_radius(5)
                     .inner_margin(theme::margin(space::MD))
@@ -1242,7 +1164,7 @@ impl ClientApp {
                                     let selected = index == self.palette.selected;
                                     let row = if selected {
                                         egui::Button::new(RichText::new(&action.label).monospace())
-                                            .fill(colors.accent_weak)
+                                            .fill(colors.accent_tint)
                                             .frame(true)
                                     } else {
                                         egui::Button::new(RichText::new(&action.label).monospace())
@@ -1251,7 +1173,9 @@ impl ClientApp {
                                     };
                                     let response = ui.add_sized([ui.available_width(), 28.0], row);
                                     ui.label(
-                                        RichText::new(&action.hint).small().color(colors.muted),
+                                        RichText::new(&action.hint)
+                                            .small()
+                                            .color(colors.text_muted),
                                     );
                                     ui.add_space(space::XS);
                                     if response.clicked() {
@@ -1343,6 +1267,16 @@ impl ClientApp {
             kind: PaletteActionKind::Settings,
         });
         actions.push(PaletteAction {
+            label: "Move session to another executor".to_owned(),
+            hint: "executor".to_owned(),
+            kind: PaletteActionKind::Executors,
+        });
+        actions.push(PaletteAction {
+            label: "Component gallery".to_owned(),
+            hint: "design".to_owned(),
+            kind: PaletteActionKind::Gallery,
+        });
+        actions.push(PaletteAction {
             label: "Sign out".to_owned(),
             hint: "account".to_owned(),
             kind: PaletteActionKind::Logout,
@@ -1384,9 +1318,37 @@ impl ClientApp {
             }
             PaletteActionKind::ToggleLeft => self.left_open = !self.left_open,
             PaletteActionKind::Settings => self.open_settings(),
+            PaletteActionKind::Gallery => self.dialog = Dialog::Gallery,
+            PaletteActionKind::Executors => self.open_executor_switcher(),
             PaletteActionKind::Logout => self.logout(),
         }
     }
+}
+
+/// Owned text for one status-bar fact.
+///
+/// The component borrows `&str`, so the formatted strings have to live
+/// somewhere while it paints.
+struct StatusText {
+    text: String,
+    tone: Option<StatusTone>,
+}
+
+impl StatusText {
+    fn item(&self) -> status_bar::StatusItem<'_> {
+        status_bar::StatusItem {
+            text: &self.text,
+            tone: self.tone,
+        }
+    }
+}
+
+/// Everything the status bar says, gathered before painting.
+struct StatusFacts {
+    executor_tone: StatusTone,
+    executor_label: String,
+    left: Vec<StatusText>,
+    right: Vec<StatusText>,
 }
 
 #[derive(Debug, Clone)]
@@ -1409,32 +1371,34 @@ enum PaletteActionKind {
     Sync,
     ToggleLeft,
     Settings,
+    Gallery,
+    Executors,
     Logout,
 }
 
 fn chrome_frame(colors: &Colors) -> Frame {
     Frame::new()
-        .fill(colors.surface)
+        .fill(colors.bg_panel)
         .inner_margin(theme::margin_xy(space::MD, space::XS))
 }
 
 fn status_frame(colors: &Colors) -> Frame {
     // The status strip is intentionally dense: horizontal padding only.
     Frame::new()
-        .fill(colors.surface)
+        .fill(colors.bg_panel)
         .inner_margin(theme::margin_xy(space::MD, space::XXS))
 }
 
 fn side_panel_frame(colors: &Colors) -> Frame {
     Frame::new()
-        .fill(colors.surface)
+        .fill(colors.bg_panel)
         .inner_margin(theme::margin(space::MD))
 }
 
 fn mobile_tab_frame(colors: &Colors) -> Frame {
     // Extra bottom inset keeps the tab bar clear of the home indicator on phones.
     Frame::new()
-        .fill(colors.surface)
+        .fill(colors.bg_panel)
         .inner_margin(theme::margin_ltrb(
             space::MD,
             space::SM,
@@ -1443,25 +1407,16 @@ fn mobile_tab_frame(colors: &Colors) -> Frame {
         ))
 }
 
-fn connection_style(
-    connection: &crate::state::ConnectionState,
-    colors: &Colors,
-) -> (egui::Color32, &'static str) {
+/// Tone and word for the server connection.
+///
+/// Four states, not two: "checking" and "not connected" are different from a
+/// server that answered and said no.
+fn connection_status(connection: &ConnectionState) -> (StatusTone, &'static str) {
     match connection {
-        crate::state::ConnectionState::Online => (colors.accent, "online"),
-        crate::state::ConnectionState::Checking => (colors.warn, "checking"),
-        crate::state::ConnectionState::Offline(_) => (colors.danger, "offline"),
-        crate::state::ConnectionState::Unknown => (colors.muted, "not connected"),
-    }
-}
-
-fn status_glyph(status: SessionStatus) -> &'static str {
-    match status {
-        SessionStatus::Active => ">",
-        SessionStatus::Idle => ".",
-        SessionStatus::WaitingForPermission => "!",
-        SessionStatus::Migrating => "~",
-        SessionStatus::Archived => "#",
+        ConnectionState::Online => (StatusTone::Good, "online"),
+        ConnectionState::Checking => (StatusTone::Waiting, "checking"),
+        ConnectionState::Offline(_) => (StatusTone::Bad, "offline"),
+        ConnectionState::Unknown => (StatusTone::Idle, "not connected"),
     }
 }
 

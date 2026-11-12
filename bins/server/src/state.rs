@@ -62,6 +62,8 @@ pub struct AppState {
     pub mock: Option<Arc<MockProvider>>,
     /// Sessions with a turn currently running, to avoid concurrent loops.
     pub active_sessions: Arc<StdMutex<HashSet<smutje_protocol::SessionId>>>,
+    /// Devices currently registered as executors.
+    pub executors: crate::executors::SharedExecutors,
 }
 
 impl AppState {
@@ -80,6 +82,7 @@ impl AppState {
     }
 
     async fn assemble(store: PgStore, settings: Settings) -> anyhow::Result<Self> {
+        let executor_timeout = settings.executor_timeout;
         let dev_user = store
             .upsert_user(
                 smutje_protocol::UserId::from_uuid(DEV_USER_ID),
@@ -156,6 +159,7 @@ impl AppState {
             cipher,
             mock,
             active_sessions: Arc::new(StdMutex::new(HashSet::new())),
+            executors: Arc::new(crate::executors::ExecutorRegistry::new(executor_timeout)),
         })
     }
 

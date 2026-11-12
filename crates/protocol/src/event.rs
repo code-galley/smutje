@@ -68,6 +68,11 @@ pub enum EventPayload {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         decided_by: Option<Author>,
     },
+    /// A handoff between executors made progress.
+    HandoffProgress {
+        /// Where the session is moving and how far it has got.
+        progress: crate::executor::HandoffProgress,
+    },
     /// Executor status for this session changed.
     ExecutorStatusChanged {
         /// New status.

@@ -15,10 +15,11 @@ executors with Jujutsu (`jj`) keeping the code in sync. It stays compatible with
 OpenCode assets: config, agents, commands, providers, permissions, MCP, LSP, and
 plugins.
 
-The full specification is in [`docs/spec.md`](docs/spec.md). Decisions and
-assumptions are tracked in [`docs/decisions.md`](docs/decisions.md), phase
-status in [`docs/progress.md`](docs/progress.md), and a current-state handoff
-for another model or contributor in [`docs/state.md`](docs/state.md).
+The full specification is in [`docs/spec.md`](docs/spec.md) and the UI contract
+in [`docs/ui-design.md`](docs/ui-design.md). Decisions and assumptions are
+tracked in [`docs/decisions.md`](docs/decisions.md), phase status in
+[`docs/progress.md`](docs/progress.md), and a current-state handoff for another
+model or contributor in [`docs/state.md`](docs/state.md).
 
 ## Status
 

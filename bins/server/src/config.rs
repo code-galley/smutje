@@ -46,6 +46,13 @@ pub struct Settings {
     pub sandbox_image: Option<String>,
     /// How long a permission prompt waits for an answer before auto-denying.
     pub permission_timeout: Duration,
+    /// How long a registered executor may go silent before it is retired.
+    pub executor_timeout: Duration,
+    /// Whether sessions fall back to the server when their executor vanishes.
+    ///
+    /// Disabled, a session stays assigned to its device and waits for it,
+    /// which is what an operator pinning work to one machine expects.
+    pub executor_fallback: bool,
     /// Whether permission prompts are auto-approved (development and tests).
     pub auto_approve: bool,
     /// Base64-encoded 32-byte key for secrets at rest. Derives from the dev
@@ -128,6 +135,10 @@ impl Settings {
             env_or("SMUTJE_SANDBOX_IMAGE", file.sandbox_image).filter(|value| !value.is_empty());
         let permission_timeout_secs: u64 =
             env_or("SMUTJE_PERMISSION_TIMEOUT", file.permission_timeout_secs).unwrap_or(600);
+        let executor_timeout_secs: u64 =
+            env_or("SMUTJE_EXECUTOR_TIMEOUT", file.executor_timeout_secs).unwrap_or(45);
+        let executor_fallback =
+            env_flag("SMUTJE_EXECUTOR_FALLBACK", file.executor_fallback).unwrap_or(true);
         let auto_approve = env_flag("SMUTJE_AUTO_APPROVE", file.auto_approve).unwrap_or(false);
         let encryption_key =
             env_or("SMUTJE_ENCRYPTION_KEY", file.encryption_key).filter(|value| !value.is_empty());
@@ -186,6 +197,8 @@ impl Settings {
             mock_script,
             sandbox_image,
             permission_timeout: Duration::from_secs(permission_timeout_secs),
+            executor_timeout: Duration::from_secs(executor_timeout_secs.max(5)),
+            executor_fallback,
             auto_approve,
             encryption_key,
             sync_enabled,
@@ -223,6 +236,8 @@ impl Settings {
             mock_script: None,
             sandbox_image: None,
             permission_timeout: Duration::from_secs(5),
+            executor_timeout: Duration::from_secs(5),
+            executor_fallback: true,
             auto_approve: true,
             encryption_key: None,
             sync_enabled: false,
@@ -291,6 +306,8 @@ struct FileSettings {
     mock_script: Option<String>,
     sandbox_image: Option<String>,
     permission_timeout_secs: Option<u64>,
+    executor_timeout_secs: Option<u64>,
+    executor_fallback: Option<bool>,
     auto_approve: Option<bool>,
     encryption_key: Option<String>,
     sync_enabled: Option<bool>,

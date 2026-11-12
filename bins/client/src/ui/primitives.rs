@@ -1,0 +1,322 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! The small parts every other component is built from.
+//!
+//! Status dots always carry a word, and diff-like rows always carry a sign, so
+//! nothing in the widget set depends on hue alone (`docs/ui-design.md` §1).
+
+use egui::{Color32, Rect, Response, RichText, Stroke, Ui, vec2};
+
+use crate::theme::{self, Colors, radius, space};
+
+/// What a status dot reports.
+///
+/// The tone picks the colour; the caller supplies the word that goes next to
+/// it, because "online" and "running" need the same green but read
+/// differently.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StatusTone {
+    /// Healthy, connected, passing.
+    Good,
+    /// Waiting on a person or on the network.
+    Waiting,
+    /// Failing or denied.
+    Bad,
+    /// Offline, disabled, not applicable.
+    Idle,
+    /// The agent itself.
+    Agent,
+}
+
+impl StatusTone {
+    /// The dot colour for this tone.
+    #[must_use]
+    pub const fn color(self, colors: &Colors) -> Color32 {
+        match self {
+            Self::Good => colors.success,
+            Self::Waiting => colors.warning,
+            Self::Bad => colors.danger,
+            Self::Idle => colors.text_faint,
+            Self::Agent => colors.accent,
+        }
+    }
+}
+
+/// A status dot followed by the word that explains it.
+#[derive(Debug, Clone)]
+pub struct StatusDot<'a> {
+    tone: StatusTone,
+    /// Empty only where the surrounding row already spells the state out.
+    label: &'a str,
+}
+
+impl<'a> StatusDot<'a> {
+    /// A dot with the word that explains it.
+    #[must_use]
+    pub const fn new(tone: StatusTone, label: &'a str) -> Self {
+        Self { tone, label }
+    }
+
+    /// A bare dot, for rows whose own text already says the state.
+    #[must_use]
+    pub const fn bare(tone: StatusTone) -> Self {
+        Self { tone, label: "" }
+    }
+
+    /// Paints the dot and, when it has one, its label.
+    pub fn show(self, ui: &mut Ui, colors: &Colors) {
+        ui.horizontal(|ui| {
+            let diameter = 8.0;
+            let (rect, _) = ui.allocate_exact_size(vec2(diameter, diameter), egui::Sense::hover());
+            ui.painter()
+                .circle_filled(rect.center(), diameter / 2.0, self.tone.color(colors));
+            if !self.label.is_empty() {
+                ui.label(RichText::new(self.label).small().color(colors.text_muted));
+            }
+        });
+    }
+}
+
+/// A round participant badge.
+///
+/// The agent's badge is accent-filled; people get their presence colour from
+/// [`theme::presence`].
+#[derive(Debug, Clone)]
+pub struct Avatar<'a> {
+    initials: &'a str,
+    fill: Color32,
+    ink: Color32,
+    diameter: f32,
+}
+
+impl<'a> Avatar<'a> {
+    /// A participant badge in their presence colour.
+    #[must_use]
+    pub fn new(initials: &'a str, fill: Color32) -> Self {
+        Self {
+            initials,
+            fill,
+            ink: on_fill(fill),
+            diameter: 28.0,
+        }
+    }
+
+    /// The agent's badge: accent fill, "S".
+    ///
+    /// The accent is the one fill whose ink is fixed by the palette rather
+    /// than derived, because `accent.on` is tuned per theme.
+    #[must_use]
+    pub const fn agent(colors: &Colors) -> Self {
+        Self {
+            initials: "S",
+            fill: colors.accent,
+            ink: colors.accent_on,
+            diameter: 28.0,
+        }
+    }
+
+    /// Override the badge size; the design uses 28 px in presence stacks.
+    #[must_use]
+    pub const fn diameter(mut self, diameter: f32) -> Self {
+        self.diameter = diameter;
+        self
+    }
+
+    /// Paints the badge and returns its response for hover and click.
+    pub fn show(self, ui: &mut Ui, colors: &Colors) -> Response {
+        let (rect, response) =
+            ui.allocate_exact_size(vec2(self.diameter, self.diameter), egui::Sense::click());
+        let painter = ui.painter();
+        painter.circle_filled(rect.center(), self.diameter / 2.0, self.fill);
+        painter.circle_stroke(
+            rect.center(),
+            self.diameter / 2.0,
+            Stroke::new(1.0, colors.bg_panel),
+        );
+        painter.text(
+            rect.center(),
+            egui::Align2::CENTER_CENTER,
+            self.initials,
+            egui::FontId::proportional((self.diameter * 0.45).round()),
+            self.ink,
+        );
+        response
+    }
+}
+
+/// Picks readable ink for a filled badge.
+///
+/// Presence colours are the same in both themes, so the ink is chosen from the
+/// fill rather than from the palette: dark fills take white, light fills take
+/// brand navy. Both are outside the palette on purpose — a theme's cream ink
+/// is not dark enough for the mid-tone fills.
+#[must_use]
+pub fn on_fill(fill: Color32) -> Color32 {
+    // Rec. 601 luma is enough to choose between two inks and avoids a gamma
+    // pass in the paint loop.
+    let luma =
+        0.299 * f32::from(fill.r()) + 0.587 * f32::from(fill.g()) + 0.114 * f32::from(fill.b());
+    if luma > 150.0 {
+        crate::theme::BRAND_NAVY
+    } else {
+        Color32::WHITE
+    }
+}
+
+/// An uppercase section label, e.g. "PROJECTS" or "CONTEXT".
+pub fn section_label(ui: &mut Ui, text: &str, colors: &Colors) {
+    ui.label(
+        RichText::new(text.to_uppercase())
+            .small()
+            .strong()
+            .color(colors.text_muted),
+    );
+    ui.add_space(space::XXS);
+}
+
+/// A tag chip such as `read`, `edit`, or `bash · sandbox`.
+pub fn tag_chip(ui: &mut Ui, text: &str, colors: &Colors) {
+    chip(ui, text, colors.info, colors.info_bg);
+}
+
+/// A small filled chip.
+pub fn chip(ui: &mut Ui, text: &str, fg: Color32, bg: Color32) {
+    egui::Frame::new()
+        .fill(bg)
+        .corner_radius(radius::CHIP)
+        .inner_margin(theme::margin_xy(space::XS, space::XXS))
+        .show(ui, |ui| {
+            ui.label(RichText::new(text).small().strong().color(fg));
+        });
+}
+
+/// A pill with a leading status dot, e.g. the executor chip in the status bar.
+pub fn pill(ui: &mut Ui, tone: StatusTone, text: &str, colors: &Colors) -> Response {
+    egui::Frame::new()
+        .fill(colors.bg_raised)
+        .stroke(Stroke::new(1.0, colors.border_strong))
+        // A pill is fully rounded; egui clamps the radius to half the height.
+        .corner_radius(u8::MAX)
+        .inner_margin(theme::margin_xy(space::SM, space::XXS))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                StatusDot::bare(tone).show(ui, colors);
+                ui.label(RichText::new(text).small().color(colors.text));
+            });
+        })
+        .response
+        .interact(egui::Sense::click())
+}
+
+/// A keyboard hint such as `Ctrl K`.
+pub fn keycap(ui: &mut Ui, text: &str, colors: &Colors) {
+    egui::Frame::new()
+        .fill(colors.bg_raised)
+        .stroke(Stroke::new(1.0, colors.border))
+        .corner_radius(radius::CHIP)
+        .inner_margin(theme::margin_xy(space::XS, space::XXS))
+        .show(ui, |ui| {
+            ui.label(RichText::new(text).small().color(colors.text_muted));
+        });
+}
+
+/// A card frame: panel ground, hairline border, card radius.
+pub fn card(colors: &Colors) -> egui::Frame {
+    egui::Frame::new()
+        .fill(colors.bg_panel)
+        .stroke(Stroke::new(1.0, colors.border))
+        .corner_radius(radius::CARD)
+        .inner_margin(theme::margin(space::MD))
+}
+
+/// A card that needs attention: accent ground and an accent border.
+pub fn accent_card(colors: &Colors) -> egui::Frame {
+    egui::Frame::new()
+        .fill(colors.accent_tint)
+        .stroke(Stroke::new(1.0, colors.accent))
+        .corner_radius(radius::CARD)
+        .inner_margin(theme::margin(space::MD))
+}
+
+/// Paints a vertical inset bar along the left edge of `rect`.
+///
+/// Used for user messages (`user.bar`) and agent hunks in the editor.
+pub fn inset_bar(ui: &Ui, rect: Rect, color: Color32, width: f32) {
+    let bar = Rect::from_min_size(rect.left_top(), vec2(width, rect.height()));
+    ui.painter()
+        .rect_filled(bar, radius::CHIP as f32 / 2.0, color);
+}
+
+/// A `+N` / `−N` pair for changed-line counts.
+///
+/// The sign is part of the text, so the counts survive a greyscale print.
+pub fn diff_counts(ui: &mut Ui, added: u32, removed: u32, colors: &Colors) {
+    ui.horizontal(|ui| {
+        if added > 0 {
+            ui.label(
+                RichText::new(format!("+{added}"))
+                    .small()
+                    .strong()
+                    .color(colors.success),
+            );
+        }
+        if removed > 0 {
+            ui.label(
+                RichText::new(format!("−{removed}"))
+                    .small()
+                    .strong()
+                    .color(colors.danger),
+            );
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::theme;
+
+    #[test]
+    fn tones_map_to_palette_colours() {
+        let colors = theme::dark();
+        assert_eq!(StatusTone::Good.color(&colors), colors.success);
+        assert_eq!(StatusTone::Waiting.color(&colors), colors.warning);
+        assert_eq!(StatusTone::Bad.color(&colors), colors.danger);
+        assert_eq!(StatusTone::Idle.color(&colors), colors.text_faint);
+        assert_eq!(StatusTone::Agent.color(&colors), colors.accent);
+    }
+
+    #[test]
+    fn badge_ink_contrasts_with_every_presence_colour() {
+        for index in 0..theme::PRESENCE.len() {
+            let (chip, _) = theme::presence(index);
+            assert!(
+                contrast(on_fill(chip), chip) >= 4.5,
+                "presence slot {index} badge ink is unreadable"
+            );
+        }
+    }
+
+    /// The agent badge takes its ink from the palette, not from [`on_fill`].
+    #[test]
+    fn the_agent_badge_is_readable_in_both_themes() {
+        for palette in [theme::dark(), theme::light()] {
+            assert!(contrast(palette.accent_on, palette.accent) >= 4.5);
+        }
+    }
+
+    fn contrast(a: Color32, b: Color32) -> f32 {
+        let luminance = |color: Color32| {
+            let channel = |value: u8| {
+                let value = f32::from(value) / 255.0;
+                if value <= 0.040_45 {
+                    value / 12.92
+                } else {
+                    ((value + 0.055) / 1.055).powf(2.4)
+                }
+            };
+            0.2126 * channel(color.r()) + 0.7152 * channel(color.g()) + 0.0722 * channel(color.b())
+        };
+        let (a, b) = (luminance(a), luminance(b));
+        (a.max(b) + 0.05) / (a.min(b) + 0.05)
+    }
+}

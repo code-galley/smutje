@@ -90,6 +90,52 @@ pub fn build_app(state: AppState) -> Router {
             "/api/v1/projects/{project_id}/terminals/{terminal_id}/ws",
             get(routes::terminal::websocket),
         )
+        .route("/api/v1/executors", get(routes::executors::list))
+        .route(
+            "/api/v1/executors/register",
+            post(routes::executors::register),
+        )
+        .route(
+            "/api/v1/executors/heartbeat",
+            post(routes::executors::heartbeat),
+        )
+        .route("/api/v1/executors/secrets", get(routes::executors::secrets))
+        .route(
+            "/api/v1/projects/{project_id}/git/info/refs",
+            get(routes::git::info_refs),
+        )
+        .route(
+            "/api/v1/projects/{project_id}/git/git-upload-pack",
+            post(routes::git::upload_pack),
+        )
+        .route(
+            "/api/v1/projects/{project_id}/git/git-receive-pack",
+            post(routes::git::receive_pack),
+        )
+        .route(
+            "/api/v1/executors/sessions/{session_id}/messages",
+            post(routes::executors::append_message),
+        )
+        .route(
+            "/api/v1/executors/messages/{message_id}",
+            axum::routing::patch(routes::executors::update_message),
+        )
+        .route(
+            "/api/v1/executors/sessions/{session_id}/events",
+            post(routes::executors::append_event),
+        )
+        .route(
+            "/api/v1/executors/sessions/{session_id}/status",
+            axum::routing::patch(routes::executors::set_status),
+        )
+        .route(
+            "/api/v1/executors/sessions/{session_id}/permission",
+            post(routes::executors::permission),
+        )
+        .route(
+            "/api/v1/sessions/{session_id}/executor",
+            post(routes::executors::set_session_executor),
+        )
         .route(
             "/api/v1/projects/{project_id}/lsp/completion",
             post(routes::editor::completion),

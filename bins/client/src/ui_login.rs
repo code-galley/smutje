@@ -319,7 +319,7 @@ impl ClientApp {
     pub fn login_ui(&mut self, ui: &mut Ui) {
         let colors = theme::colors(ui.ctx());
         let rect = ui.max_rect();
-        ui.painter().rect_filled(rect, 0.0, colors.bg);
+        ui.painter().rect_filled(rect, 0.0, colors.bg_app);
 
         // A single phosphor rule down the left edge; restrained atmosphere.
         let x = (rect.left() + 40.0).min(rect.right() - 20.0);
@@ -358,11 +358,15 @@ impl ClientApp {
                             .color(colors.text),
                     );
                     ui.add_space(space::XXS);
-                    ui.label(RichText::new("the ship's cook").small().color(colors.muted));
+                    ui.label(
+                        RichText::new("the ship's cook")
+                            .small()
+                            .color(colors.text_muted),
+                    );
                     ui.add_space(space::LG);
 
                     egui::Frame::new()
-                        .fill(colors.surface)
+                        .fill(colors.bg_panel)
                         .stroke(egui::Stroke::new(1.0, colors.border))
                         .corner_radius(4)
                         .inner_margin(theme::margin(if narrow { space::MD } else { space::LG }))
@@ -381,7 +385,7 @@ impl ClientApp {
                                 platform::platform_label()
                             ))
                             .small()
-                            .color(colors.muted),
+                            .color(colors.text_muted),
                         );
                     });
                     ui.add_space(space::XS);
@@ -408,9 +412,9 @@ impl ClientApp {
         ui.horizontal(|ui| {
             let (color, label) = match &self.connection {
                 ConnectionState::Online => (colors.accent, "online"),
-                ConnectionState::Checking => (colors.warn, "checking"),
+                ConnectionState::Checking => (colors.warning, "checking"),
                 ConnectionState::Offline(_) => (colors.danger, "offline"),
-                ConnectionState::Unknown => (colors.muted, "not checked"),
+                ConnectionState::Unknown => (colors.text_muted, "not checked"),
             };
             components::dot(ui, color, label, &colors);
             if !self.server_input_valid() {

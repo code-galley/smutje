@@ -361,10 +361,12 @@ impl ClientApp {
                 {
                     let color = match tab.link {
                         TerminalLinkState::Open => colors.accent,
-                        TerminalLinkState::Connecting | TerminalLinkState::Retrying => colors.warn,
-                        TerminalLinkState::Closed => colors.muted,
+                        TerminalLinkState::Connecting | TerminalLinkState::Retrying => {
+                            colors.warning
+                        }
+                        TerminalLinkState::Closed => colors.text_muted,
                         TerminalLinkState::Failed => colors.danger,
-                        TerminalLinkState::Idle => colors.muted,
+                        TerminalLinkState::Idle => colors.text_muted,
                     };
                     components::dot(ui, color, tab.link.label(), &colors);
                 }
@@ -450,7 +452,7 @@ fn render_terminal(
     if response.clicked() {
         response.request_focus();
     }
-    ui.painter().rect_filled(rect, 2.0, colors.bg);
+    ui.painter().rect_filled(rect, 2.0, colors.bg_app);
 
     let mut job = egui::text::LayoutJob::default();
     job.wrap.max_width = f32::INFINITY;
@@ -563,7 +565,7 @@ fn cell_colors(cell: &CellStyle, colors: &Colors) -> (Color32, Color32) {
     if cell.inverse {
         let previous_fg = fg;
         fg = if bg == Color32::TRANSPARENT {
-            colors.bg
+            colors.bg_app
         } else {
             bg
         };

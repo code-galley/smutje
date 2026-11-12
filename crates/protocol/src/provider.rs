@@ -93,6 +93,14 @@ pub struct ProviderSummary {
     /// Models this provider currently advertises.
     #[serde(default)]
     pub models: Vec<ModelInfo>,
+    /// Why the model list is empty, when listing them failed.
+    ///
+    /// A configured provider that answers with an error is not the same as one
+    /// that genuinely offers no models, and the difference is almost always a
+    /// wrong base URL or a rejected key. Clients show this instead of an
+    /// unexplained empty list.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }
 
 /// Request body for `PUT /api/v1/providers/{provider_id}/credentials`.

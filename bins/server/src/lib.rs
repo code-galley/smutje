@@ -13,6 +13,8 @@ pub mod auth_service;
 pub mod commands;
 pub mod config;
 pub mod error;
+pub mod executors;
+pub mod handoff;
 pub mod mock;
 pub mod providers_setup;
 pub mod routes;

@@ -515,6 +515,119 @@ impl Api {
         Ok(list.items)
     }
 
+    /// `GET /api/v1/executors`
+    pub async fn executors(&self) -> ApiResult<Vec<smutje_protocol::ExecutorInfo>> {
+        let list: smutje_protocol::ExecutorList = self.get_json("/api/v1/executors").await?;
+        Ok(list.items)
+    }
+
+    /// `POST /api/v1/sessions/{id}/executor`
+    pub async fn set_session_executor(
+        &self,
+        session: SessionId,
+        target: smutje_protocol::ExecutorTarget,
+    ) -> ApiResult<smutje_protocol::Session> {
+        self.post_json(
+            &format!("/api/v1/sessions/{session}/executor"),
+            &smutje_protocol::SetSessionExecutorRequest { target },
+        )
+        .await
+    }
+
+    /// `POST /api/v1/executors/register`
+    ///
+    /// Only the desktop build acts as an executor; the wasm build never calls
+    /// this, which is why the executor methods are native-only.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub async fn register_executor(
+        &self,
+        request: &smutje_protocol::RegisterExecutorRequest,
+    ) -> ApiResult<smutje_protocol::ExecutorHeartbeatResponse> {
+        self.post_json("/api/v1/executors/register", request).await
+    }
+
+    /// `POST /api/v1/executors/heartbeat`
+    #[cfg(not(target_arch = "wasm32"))]
+    pub async fn executor_heartbeat(
+        &self,
+        request: &smutje_protocol::ExecutorHeartbeatRequest,
+    ) -> ApiResult<smutje_protocol::ExecutorHeartbeatResponse> {
+        self.post_json("/api/v1/executors/heartbeat", request).await
+    }
+
+    /// `GET /api/v1/executors/secrets`
+    #[cfg(not(target_arch = "wasm32"))]
+    pub async fn executor_secrets(&self) -> ApiResult<smutje_protocol::ExecutorSecrets> {
+        self.get_json("/api/v1/executors/secrets").await
+    }
+
+    /// `POST /api/v1/executors/sessions/{id}/messages`
+    #[cfg(not(target_arch = "wasm32"))]
+    pub async fn executor_append_message(
+        &self,
+        session: SessionId,
+        request: &smutje_protocol::ExecutorAppendMessageRequest,
+    ) -> ApiResult<smutje_protocol::Message> {
+        self.post_json(
+            &format!("/api/v1/executors/sessions/{session}/messages"),
+            request,
+        )
+        .await
+    }
+
+    /// `PATCH /api/v1/executors/messages/{id}`
+    #[cfg(not(target_arch = "wasm32"))]
+    pub async fn executor_update_message(
+        &self,
+        message: smutje_protocol::MessageId,
+        request: &smutje_protocol::ExecutorUpdateMessageRequest,
+    ) -> ApiResult<smutje_protocol::Message> {
+        self.patch_json(&format!("/api/v1/executors/messages/{message}"), request)
+            .await
+    }
+
+    /// `POST /api/v1/executors/sessions/{id}/events`
+    #[cfg(not(target_arch = "wasm32"))]
+    pub async fn executor_append_event(
+        &self,
+        session: SessionId,
+        request: &smutje_protocol::ExecutorAppendEventRequest,
+    ) -> ApiResult<smutje_protocol::Event> {
+        self.post_json(
+            &format!("/api/v1/executors/sessions/{session}/events"),
+            request,
+        )
+        .await
+    }
+
+    /// `PATCH /api/v1/executors/sessions/{id}/status`
+    #[cfg(not(target_arch = "wasm32"))]
+    pub async fn executor_set_status(
+        &self,
+        session: SessionId,
+        request: &smutje_protocol::ExecutorSetStatusRequest,
+    ) -> ApiResult<smutje_protocol::Session> {
+        self.patch_json(
+            &format!("/api/v1/executors/sessions/{session}/status"),
+            request,
+        )
+        .await
+    }
+
+    /// `POST /api/v1/executors/sessions/{id}/permission`
+    #[cfg(not(target_arch = "wasm32"))]
+    pub async fn executor_permission(
+        &self,
+        session: SessionId,
+        request: &smutje_protocol::ExecutorPermissionRequest,
+    ) -> ApiResult<smutje_protocol::ExecutorPermissionResponse> {
+        self.post_json(
+            &format!("/api/v1/executors/sessions/{session}/permission"),
+            request,
+        )
+        .await
+    }
+
     /// `GET /api/v1/models`
     pub async fn models(&self) -> ApiResult<Vec<smutje_protocol::ModelInfo>> {
         let list: ModelList = self.get_json("/api/v1/models").await?;
@@ -580,6 +693,19 @@ impl Api {
     ) -> ApiResult<T> {
         let response = self
             .auth(self.http.post(self.path(path)).json(body))
+            .send()
+            .await
+            .map_err(network)?;
+        decode(response).await
+    }
+
+    async fn patch_json<T: DeserializeOwned, B: Serialize + ?Sized>(
+        &self,
+        path: &str,
+        body: &B,
+    ) -> ApiResult<T> {
+        let response = self
+            .auth(self.http.patch(self.path(path)).json(body))
             .send()
             .await
             .map_err(network)?;

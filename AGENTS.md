@@ -5,9 +5,11 @@ A self-hosted, all-Rust coding-agent harness: an axum server (Docker/Podman, Pos
 
 ## How to work
 - Work phase by phase from docs/spec.md. Never start a phase before the previous phase's acceptance check passes.
+- UI work follows docs/ui-design.md; its §8 is the build order and it wins over the spec on visual detail.
 - Within a phase, follow its task list in order; tick tasks in docs/progress.md as you finish them.
 - Keep changes small and focused; one task per change, with tests.
-- Before finishing any task run: cargo fmt --all, cargo clippy --workspace --all-targets -- -D warnings, cargo test --workspace, and the wasm32 check for protocol and client.
+- Run every Cargo command through `mbx` (`mbx build`, `mbx test`, `mbx clippy`, `mbx fmt`, `mbx run`, `mbx deny`). `target/` is a symlink into mbx's cache and the Cargo shim is not installed, so plain `cargo` runs outside mbx's accounting and its gc can evict the live target directory mid-build. Use `mbx clean`, never `cargo clean`.
+- Before finishing any task run: mbx fmt --all, mbx clippy --workspace --all-targets -- -D warnings, mbx test --workspace, and the wasm32 check for protocol and client.
 - Record every non-obvious decision or assumption in docs/decisions.md (date, decision, reason).
 - If the spec is ambiguous, follow OpenCode's documented behavior and note the assumption; if still unclear, stop and ask.
 
@@ -18,7 +20,7 @@ A self-hosted, all-Rust coding-agent harness: an axum server (Docker/Podman, Pos
 - All container runtime calls live in crates/sandbox; support rootless Podman first, Docker as fallback.
 - Never run project commands outside the sandbox.
 - Postgres is the default database; keep SQLite working where the spec says so.
-- Dependencies must be AGPL-3.0-compatible; cargo-deny must pass.
+- Dependencies must be AGPL-3.0-compatible; `mbx deny check` must pass.
 - Every source file starts with: // SPDX-License-Identifier: AGPL-3.0-or-later
 - Never log, print, or commit secrets or API keys; use the redaction helpers.
 - Protocol changes are additive within a major version; bump the protocol version when needed.

@@ -4,7 +4,9 @@
 pub mod auth;
 pub mod editor;
 pub mod events;
+pub mod executors;
 pub mod files;
+pub mod git;
 pub mod health;
 pub mod messages;
 pub mod meta;

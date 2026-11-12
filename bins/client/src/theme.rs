@@ -1,24 +1,32 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Visual language for the client.
 //!
-//! The client is monospace-first and intentionally dense: near-black surfaces,
-//! hairline borders, one phosphor accent, and colour used only as a secondary
-//! signal. Light mode is warm paper rather than pure white.
+//! The tokens here are the ones in `docs/ui-design.md` §2; the field names are
+//! the token names with `.` replaced by `_`, so a token in the design document
+//! maps to exactly one field. Dark ("Galley Night") is the default: navy
+//! grounds, cream ink, and a single rust accent that marks the agent, the
+//! active selection, and primary actions. Light ("Galley Day") inverts the
+//! grounds onto the artboard's cream paper.
+//!
+//! Colour is never the only signal — diff rows also carry `+`/`−`, status dots
+//! also carry a word — so the palette only has to stay legible, not carry
+//! meaning on its own.
 
 use egui::{Color32, FontFamily, FontId, Stroke, TextStyle, Theme, ThemePreference, Visuals, vec2};
 use serde::{Deserialize, Serialize};
 
 /// One spacing scale shared by every panel.
 ///
-/// All values are logical points and deliberately few: 2/4/8/12/16/24. Panels,
-/// cards, rows, and dialogs take their padding from here so desktop and narrow
-/// layouts keep the same rhythm instead of drifting into ad-hoc numbers.
+/// `docs/ui-design.md` §2.3 lists a fine-grained scale (2…48); these are the
+/// rungs the chrome actually uses. Panels, cards, rows, and dialogs take their
+/// padding from here so desktop and narrow layouts keep the same rhythm
+/// instead of drifting into ad-hoc numbers.
 pub mod space {
     /// Hairline gap, e.g. between a chip and its label.
     pub const XXS: f32 = 2.0;
     /// Tight gap inside a control, e.g. a field and its hint.
     pub const XS: f32 = 4.0;
-    /// Standard gap between related widgets and list rows.
+    /// Gap between a label and its value, or between stacked chips.
     pub const SM: f32 = 8.0;
     /// Group gap: between form sections and panel blocks.
     pub const MD: f32 = 12.0;
@@ -26,6 +34,34 @@ pub mod space {
     pub const LG: f32 = 16.0;
     /// Separation around major blocks and empty states.
     pub const XL: f32 = 24.0;
+}
+
+/// Corner radii from `docs/ui-design.md` §2.3.
+pub mod radius {
+    /// Small chips and inline buttons.
+    pub const CHIP: u8 = 4;
+    /// Buttons and inputs.
+    pub const CONTROL: u8 = 6;
+    /// Cards.
+    pub const CARD: u8 = 8;
+    /// Dialogs and phone cards.
+    pub const DIALOG: u8 = 12;
+}
+
+/// Fixed chrome sizes from `docs/ui-design.md` §2.3.
+pub mod size {
+    /// Desktop top bar height.
+    pub const TOP_BAR: f32 = 48.0;
+    /// Desktop status bar height.
+    pub const STATUS_BAR: f32 = 30.0;
+    /// Default sidebar width.
+    pub const SIDEBAR: f32 = 232.0;
+    /// Default right-hand context panel width.
+    pub const CONTEXT_PANEL: f32 = 340.0;
+    /// Minimum touch target; also the minimum row height on phones.
+    pub const TOUCH_TARGET: f32 = 44.0;
+    /// Emphasis border, e.g. the active tab underline or a selected executor.
+    pub const EMPHASIS_STROKE: f32 = 2.0;
 }
 
 /// A uniform inner margin on the spacing scale.
@@ -52,18 +88,20 @@ pub const fn margin_ltrb(left: f32, top: f32, right: f32, bottom: f32) -> egui::
 }
 
 /// User-selected theme mode.
+///
+/// The `artboard` aliases keep settings written by earlier builds loadable:
+/// those two palettes were the draft of the design document's themes and are
+/// now folded into `Dark` and `Light`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum ThemeChoice {
-    /// Dark terminal surfaces.
+    /// Galley Night: navy grounds, cream ink, rust accent.
     #[default]
+    #[serde(alias = "artboard_dark")]
     Dark,
-    /// Warm paper surfaces.
+    /// Galley Day: cream paper, white panels, navy ink, rust accent.
+    #[serde(alias = "artboard")]
     Light,
-    /// Cream, white, navy, and rust from the Smutje artboard.
-    Artboard,
-    /// The artboard palette at night: deep navy, cream ink, brighter rust.
-    ArtboardDark,
     /// Follow the operating system.
     System,
 }
@@ -75,9 +113,17 @@ impl ThemeChoice {
         match self {
             Self::Dark => "Dark",
             Self::Light => "Light",
-            Self::Artboard => "Artboard",
-            Self::ArtboardDark => "Artboard Dark",
             Self::System => "System",
+        }
+    }
+
+    /// The palette name shown next to the label in settings.
+    #[must_use]
+    pub const fn palette_name(self) -> &'static str {
+        match self {
+            Self::Dark => "Galley Night",
+            Self::Light => "Galley Day",
+            Self::System => "follows the system",
         }
     }
 
@@ -85,187 +131,277 @@ impl ThemeChoice {
     #[must_use]
     pub const fn preference(self) -> ThemePreference {
         match self {
-            Self::Dark | Self::ArtboardDark => ThemePreference::Dark,
-            Self::Light | Self::Artboard => ThemePreference::Light,
+            Self::Dark => ThemePreference::Dark,
+            Self::Light => ThemePreference::Light,
             Self::System => ThemePreference::System,
         }
     }
 }
 
-/// Brand navy from the artboard.
+/// Brand navy from the artboard; the light theme's ink.
 pub const BRAND_NAVY: Color32 = Color32::from_rgb(0x14, 0x21, 0x3d);
-/// Brand cream from the artboard.
+/// Brand cream from the artboard; the light theme's paper.
 pub const BRAND_CREAM: Color32 = Color32::from_rgb(0xf4, 0xf1, 0xea);
-/// Brand rust from the artboard.
+/// Brand rust from the artboard; the light theme's accent.
 pub const BRAND_RUST: Color32 = Color32::from_rgb(0xb7, 0x41, 0x0e);
-/// Brand muted blue-grey from the artboard, used for hairline borders.
-pub const BRAND_BLUE_GREY: Color32 = Color32::from_rgb(0xa9, 0xb3, 0xc7);
 
 /// Resolved palette for the active theme.
+///
+/// Every field is a token from `docs/ui-design.md` §2.1 (dark) and §2.4
+/// (light).
 #[derive(Debug, Clone, Copy)]
 pub struct Colors {
-    /// App background.
-    pub bg: Color32,
-    /// Panel surface.
-    pub surface: Color32,
-    /// Slightly raised surface for cards and inputs.
-    pub surface_alt: Color32,
-    /// Hairline border.
+    /// Window background, editor background, main chat area.
+    pub bg_app: Color32,
+    /// Top bar, sidebars, status bar, cards, tool cards.
+    pub bg_panel: Color32,
+    /// Selected list item, inputs on panels, buttons on panels.
+    pub bg_raised: Color32,
+    /// Terminal panels and shell output blocks.
+    pub bg_terminal: Color32,
+    /// Expanded forms and skeleton placeholders.
+    pub bg_muted: Color32,
+    /// Panel dividers and card borders.
     pub border: Color32,
+    /// Input borders and secondary button borders.
+    pub border_strong: Color32,
     /// Primary text.
     pub text: Color32,
-    /// Secondary text.
-    pub muted: Color32,
-    /// Accent used for actions, live state, and focus.
+    /// Secondary text, labels, metadata.
+    pub text_muted: Color32,
+    /// Disabled, offline, dimmed reasoning.
+    pub text_faint: Color32,
+    /// The agent, the active tab underline, primary buttons, the prompt symbol.
     pub accent: Color32,
-    /// Translucent accent for selected rows.
-    pub accent_weak: Color32,
-    /// Warning colour.
-    pub warn: Color32,
-    /// Error/destructive colour.
+    /// Background of accent-bordered cards, e.g. a permission prompt.
+    pub accent_tint: Color32,
+    /// Secondary text on [`Colors::accent_tint`].
+    pub accent_tint_text: Color32,
+    /// Text on accent-filled buttons.
+    pub accent_on: Color32,
+    /// Online dots, passing tests, `+` counts.
+    pub success: Color32,
+    /// Added diff lines.
+    pub success_bg: Color32,
+    /// Text on added diff lines.
+    pub success_fg: Color32,
+    /// Accept button fill.
+    pub success_button_bg: Color32,
+    /// Accept button text.
+    pub success_button_fg: Color32,
+    /// `−` counts.
     pub danger: Color32,
-    /// Informational colour.
+    /// Removed diff lines.
+    pub danger_bg: Color32,
+    /// Text on removed diff lines, Deny and Reject text.
+    pub danger_fg: Color32,
+    /// Reject button border.
+    pub danger_border: Color32,
+    /// LSP warnings, the modified-file marker `M`.
+    pub warning: Color32,
+    /// Tool tag chips (`read`, `edit`, `bash`).
     pub info: Color32,
-    /// Added diff text.
-    pub add: Color32,
-    /// Removed diff text.
-    pub del: Color32,
-    /// Added diff background.
-    pub add_bg: Color32,
-    /// Removed diff background.
-    pub del_bg: Color32,
-    /// User message background.
-    pub user_bg: Color32,
+    /// Ground behind [`Colors::info`] chips.
+    pub info_bg: Color32,
+    /// User message bubble.
+    pub user_bubble: Color32,
+    /// Inset bar on user messages in the agent chat.
+    pub user_bar: Color32,
+}
+
+/// Syntax highlighting colours for the active theme.
+#[derive(Debug, Clone, Copy)]
+pub struct Syntax {
+    /// Keywords.
+    pub keyword: Color32,
+    /// Type names.
+    pub type_name: Color32,
+    /// Function names.
+    pub function: Color32,
+    /// Numeric literals.
+    pub number: Color32,
+    /// String literals.
+    pub string: Color32,
+    /// Comments.
+    pub comment: Color32,
+    /// Gutter line numbers.
+    pub line_number: Color32,
+    /// Current-line highlight.
+    pub current_line: Color32,
+}
+
+/// Participant colours, assigned in join order.
+///
+/// The first two are fixed by `docs/ui-design.md` §2.1; the rest continue the
+/// series. All of them are dark enough to carry white initials at 4.5:1, which
+/// is checked in `bins/client/src/ui/primitives.rs`. The agent is never taken
+/// from here — it is always [`Colors::accent`].
+pub const PRESENCE: [Color32; 6] = [
+    Color32::from_rgb(0x3b, 0x5b, 0xa9),
+    Color32::from_rgb(0x2f, 0x7d, 0x6b),
+    Color32::from_rgb(0x7b, 0x5e, 0xa7),
+    Color32::from_rgb(0x99, 0x60, 0x1f),
+    Color32::from_rgb(0x2f, 0x6f, 0x8f),
+    Color32::from_rgb(0x8f, 0x3f, 0x5c),
+];
+
+/// Caret colour for the participant at the same index in [`PRESENCE`].
+///
+/// Carets sit on top of code and need more lift than an avatar chip does.
+pub const PRESENCE_CURSOR: [Color32; 6] = [
+    Color32::from_rgb(0x6d, 0x8c, 0xdc),
+    Color32::from_rgb(0x3f, 0xb5, 0x9a),
+    Color32::from_rgb(0xa9, 0x8c, 0xd6),
+    Color32::from_rgb(0xd1, 0x97, 0x55),
+    Color32::from_rgb(0x5f, 0xa3, 0xc4),
+    Color32::from_rgb(0xc2, 0x72, 0x8c),
+];
+
+/// The presence colour pair for a participant, by join order.
+#[must_use]
+pub fn presence(index: usize) -> (Color32, Color32) {
+    let slot = index % PRESENCE.len();
+    (PRESENCE[slot], PRESENCE_CURSOR[slot])
 }
 
 /// Returns the palette for the active egui theme.
 #[must_use]
 pub fn colors(ctx: &egui::Context) -> Colors {
     match ctx.theme() {
-        Theme::Dark => {
-            // Artboard Dark reuses egui's dark preference with its own palette.
-            if ctx.style_of(Theme::Dark).visuals.panel_fill == artboard_dark().surface {
-                artboard_dark()
-            } else {
-                dark()
-            }
-        }
-        Theme::Light => {
-            // The artboard theme reuses egui's light preference but swaps in its
-            // own palette, so recover it from the light visuals we installed.
-            if ctx.style_of(Theme::Light).visuals.panel_fill == artboard().surface {
-                artboard()
-            } else {
-                light()
-            }
-        }
+        Theme::Dark => dark(),
+        Theme::Light => light(),
     }
 }
 
-/// Dark terminal palette.
+/// Whether `colors` is the dark palette.
+///
+/// Code that already holds a resolved palette should not have to reach back
+/// into the context to find out which one it is; both palettes have distinct
+/// app grounds, so the ground identifies them.
+#[must_use]
+pub fn is_dark(colors: &Colors) -> bool {
+    colors.bg_app == dark().bg_app
+}
+
+/// Returns the syntax palette matching a resolved palette.
+#[must_use]
+pub fn syntax_for(colors: &Colors) -> Syntax {
+    if is_dark(colors) {
+        dark_syntax()
+    } else {
+        light_syntax()
+    }
+}
+
+/// Galley Night: the default dark palette.
 #[must_use]
 pub const fn dark() -> Colors {
     Colors {
-        bg: Color32::from_rgb(0x0b, 0x0e, 0x10),
-        surface: Color32::from_rgb(0x12, 0x17, 0x1a),
-        surface_alt: Color32::from_rgb(0x17, 0x1d, 0x21),
-        border: Color32::from_rgb(0x26, 0x30, 0x36),
-        text: Color32::from_rgb(0xd8, 0xe2, 0xe4),
-        muted: Color32::from_rgb(0x7f, 0x92, 0x98),
-        accent: Color32::from_rgb(0x7e, 0xe7, 0xb0),
-        accent_weak: Color32::from_rgba_premultiplied(0x2a, 0x55, 0x42, 0xff),
-        warn: Color32::from_rgb(0xe6, 0xb4, 0x50),
-        danger: Color32::from_rgb(0xff, 0x7b, 0x72),
-        info: Color32::from_rgb(0x79, 0xc0, 0xff),
-        add: Color32::from_rgb(0x7e, 0xe7, 0x87),
-        del: Color32::from_rgb(0xff, 0x7b, 0x72),
-        add_bg: Color32::from_rgb(0x12, 0x26, 0x1a),
-        del_bg: Color32::from_rgb(0x2a, 0x14, 0x16),
-        user_bg: Color32::from_rgb(0x14, 0x20, 0x24),
+        bg_app: Color32::from_rgb(0x0b, 0x12, 0x22),
+        bg_panel: Color32::from_rgb(0x11, 0x1a, 0x2e),
+        bg_raised: Color32::from_rgb(0x18, 0x23, 0x3b),
+        bg_terminal: Color32::from_rgb(0x0e, 0x16, 0x28),
+        bg_muted: Color32::from_rgb(0x14, 0x1e, 0x33),
+        border: Color32::from_rgb(0x26, 0x32, 0x4d),
+        border_strong: Color32::from_rgb(0x33, 0x40, 0x5f),
+        text: Color32::from_rgb(0xec, 0xe8, 0xdf),
+        text_muted: Color32::from_rgb(0xae, 0xb7, 0xcb),
+        text_faint: Color32::from_rgb(0x8e, 0x98, 0xae),
+        accent: Color32::from_rgb(0xe0, 0x6a, 0x34),
+        accent_tint: Color32::from_rgb(0x22, 0x17, 0x0f),
+        accent_tint_text: Color32::from_rgb(0xe3, 0xc3, 0xb3),
+        accent_on: Color32::from_rgb(0x0b, 0x12, 0x22),
+        success: Color32::from_rgb(0x74, 0xc6, 0x9d),
+        success_bg: Color32::from_rgb(0x17, 0x35, 0x2a),
+        success_fg: Color32::from_rgb(0xa8, 0xe6, 0xc3),
+        success_button_bg: Color32::from_rgb(0x1f, 0x4d, 0x38),
+        success_button_fg: Color32::from_rgb(0xc9, 0xf2, 0xda),
+        danger: Color32::from_rgb(0xf0, 0x8a, 0x80),
+        danger_bg: Color32::from_rgb(0x3a, 0x1f, 0x22),
+        danger_fg: Color32::from_rgb(0xf7, 0xb5, 0xae),
+        danger_border: Color32::from_rgb(0x5a, 0x3a, 0x3a),
+        warning: Color32::from_rgb(0xe9, 0xc4, 0x6a),
+        info: Color32::from_rgb(0x9d, 0xbb, 0xff),
+        info_bg: Color32::from_rgb(0x1d, 0x2a, 0x45),
+        user_bubble: Color32::from_rgb(0x1d, 0x2a, 0x45),
+        user_bar: Color32::from_rgb(0x7a, 0xa7, 0xff),
     }
 }
 
-/// Light paper palette.
+/// Galley Day: the light palette.
+///
+/// `docs/ui-design.md` §2.4 fixes the grounds, the ink, and the accent and
+/// asks for diff and status colours that stay above 4.5:1 on white; the
+/// remaining tokens are derived here and checked by `contrast_is_readable`.
 #[must_use]
 pub const fn light() -> Colors {
     Colors {
-        bg: Color32::from_rgb(0xf4, 0xf1, 0xe9),
-        surface: Color32::from_rgb(0xfb, 0xf9, 0xf3),
-        surface_alt: Color32::from_rgb(0xee, 0xeb, 0xe2),
-        border: Color32::from_rgb(0xd5, 0xd0, 0xc4),
-        text: Color32::from_rgb(0x1b, 0x23, 0x25),
-        muted: Color32::from_rgb(0x67, 0x74, 0x6f),
-        accent: Color32::from_rgb(0x0f, 0x76, 0x6e),
-        accent_weak: Color32::from_rgb(0xd9, 0xec, 0xe7),
-        warn: Color32::from_rgb(0x9a, 0x67, 0x00),
-        danger: Color32::from_rgb(0xb4, 0x23, 0x18),
-        info: Color32::from_rgb(0x0b, 0x5c, 0xad),
-        add: Color32::from_rgb(0x11, 0x63, 0x29),
-        del: Color32::from_rgb(0xa4, 0x0e, 0x26),
-        add_bg: Color32::from_rgb(0xe3, 0xf5, 0xe6),
-        del_bg: Color32::from_rgb(0xfb, 0xe6, 0xe6),
-        user_bg: Color32::from_rgb(0xe7, 0xf0, 0xec),
-    }
-}
-
-/// Smutje artboard palette: cream paper, white surfaces, navy ink, rust accent.
-///
-/// Secondary text uses a darker blue-grey than the artboard swatch so small
-/// labels stay readable; the lighter blue-grey is kept for hairline borders.
-#[must_use]
-pub const fn artboard() -> Colors {
-    Colors {
-        bg: BRAND_CREAM,
-        surface: Color32::WHITE,
-        surface_alt: Color32::from_rgb(0xef, 0xea, 0xdf),
-        border: BRAND_BLUE_GREY,
+        bg_app: BRAND_CREAM,
+        bg_panel: Color32::WHITE,
+        bg_raised: Color32::from_rgb(0xed, 0xe8, 0xdd),
+        bg_terminal: Color32::from_rgb(0xef, 0xea, 0xdf),
+        bg_muted: Color32::from_rgb(0xf0, 0xec, 0xe3),
+        border: Color32::from_rgb(0xd9, 0xd2, 0xc3),
+        border_strong: Color32::from_rgb(0xbd, 0xb4, 0xa1),
         text: BRAND_NAVY,
-        muted: Color32::from_rgb(0x5b, 0x65, 0x7a),
+        text_muted: Color32::from_rgb(0x4a, 0x53, 0x68),
+        text_faint: Color32::from_rgb(0x5f, 0x67, 0x78),
         accent: BRAND_RUST,
-        accent_weak: Color32::from_rgb(0xf4, 0xe1, 0xd5),
-        warn: Color32::from_rgb(0x8a, 0x5a, 0x00),
-        danger: Color32::from_rgb(0xa4, 0x1e, 0x18),
+        accent_tint: Color32::from_rgb(0xfb, 0xed, 0xe4),
+        accent_tint_text: Color32::from_rgb(0x8a, 0x3a, 0x17),
+        accent_on: Color32::WHITE,
+        success: Color32::from_rgb(0x1f, 0x6b, 0x3a),
+        success_bg: Color32::from_rgb(0xe3, 0xf3, 0xe8),
+        success_fg: Color32::from_rgb(0x14, 0x53, 0x2b),
+        success_button_bg: Color32::from_rgb(0x1f, 0x6b, 0x3a),
+        success_button_fg: Color32::WHITE,
+        danger: Color32::from_rgb(0xa4, 0x20, 0x1a),
+        danger_bg: Color32::from_rgb(0xfb, 0xe6, 0xe3),
+        danger_fg: Color32::from_rgb(0x8c, 0x1b, 0x16),
+        danger_border: Color32::from_rgb(0xd8, 0xa9, 0xa3),
+        warning: Color32::from_rgb(0x8a, 0x5a, 0x00),
         info: Color32::from_rgb(0x1c, 0x5d, 0x99),
-        add: Color32::from_rgb(0x1f, 0x6b, 0x3a),
-        del: Color32::from_rgb(0xa4, 0x1e, 0x18),
-        add_bg: Color32::from_rgb(0xe6, 0xf3, 0xea),
-        del_bg: Color32::from_rgb(0xf8, 0xe4, 0xe1),
-        user_bg: Color32::from_rgb(0xec, 0xe4, 0xd5),
+        info_bg: Color32::from_rgb(0xe6, 0xee, 0xf8),
+        user_bubble: Color32::from_rgb(0xea, 0xf0, 0xf8),
+        user_bar: Color32::from_rgb(0x2f, 0x6f, 0xd0),
     }
 }
 
-/// Smutje artboard at night: deep navy paper, lighter navy surfaces, cream ink.
-///
-/// The rust accent is brightened so it stays readable on navy, and the diff,
-/// warning, error, and info colours are tuned to keep their glyphs and labels
-/// legible without relying on hue alone.
+/// Syntax colours for Galley Night.
 #[must_use]
-pub const fn artboard_dark() -> Colors {
-    Colors {
-        bg: Color32::from_rgb(0x0e, 0x18, 0x2e),
-        surface: Color32::from_rgb(0x1b, 0x2a, 0x4a),
-        surface_alt: Color32::from_rgb(0x22, 0x34, 0x5a),
-        border: Color32::from_rgb(0x3b, 0x4d, 0x73),
-        text: BRAND_CREAM,
-        muted: BRAND_BLUE_GREY,
-        accent: Color32::from_rgb(0xe0, 0x7a, 0x4f),
-        accent_weak: Color32::from_rgb(0x4a, 0x30, 0x27),
-        warn: Color32::from_rgb(0xe6, 0xb4, 0x50),
-        danger: Color32::from_rgb(0xff, 0x8a, 0x80),
-        info: Color32::from_rgb(0x8a, 0xb4, 0xf8),
-        add: Color32::from_rgb(0x8f, 0xe3, 0xa8),
-        del: Color32::from_rgb(0xff, 0x9b, 0x93),
-        add_bg: Color32::from_rgb(0x16, 0x35, 0x1f),
-        del_bg: Color32::from_rgb(0x3a, 0x1a, 0x1e),
-        user_bg: Color32::from_rgb(0x24, 0x36, 0x5c),
+pub const fn dark_syntax() -> Syntax {
+    Syntax {
+        keyword: Color32::from_rgb(0xc7, 0x92, 0xea),
+        type_name: Color32::from_rgb(0x7a, 0xa7, 0xff),
+        function: Color32::from_rgb(0xf2, 0xd0, 0x7a),
+        number: Color32::from_rgb(0xe9, 0xc4, 0x6a),
+        string: Color32::from_rgb(0x74, 0xc6, 0x9d),
+        comment: Color32::from_rgb(0x8a, 0x93, 0xa8),
+        line_number: Color32::from_rgb(0x6f, 0x7a, 0x93),
+        current_line: Color32::from_rgb(0x13, 0x1d, 0x33),
+    }
+}
+
+/// Syntax colours for Galley Day.
+#[must_use]
+pub const fn light_syntax() -> Syntax {
+    Syntax {
+        keyword: Color32::from_rgb(0x7b, 0x3f, 0xa0),
+        type_name: Color32::from_rgb(0x1c, 0x5d, 0x99),
+        function: Color32::from_rgb(0x8a, 0x5a, 0x00),
+        number: Color32::from_rgb(0x8a, 0x5a, 0x00),
+        string: Color32::from_rgb(0x1f, 0x6b, 0x3a),
+        comment: Color32::from_rgb(0x5f, 0x67, 0x78),
+        line_number: Color32::from_rgb(0x8a, 0x92, 0xa3),
+        current_line: Color32::from_rgb(0xf2, 0xef, 0xe6),
     }
 }
 
 /// Installs a monospace-first font stack.
 ///
-/// egui ships Hack (monospace) and Ubuntu Light (proportional). Putting Hack
-/// first in both families gives the dense terminal feel without shipping extra
-/// font files; a user-supplied Nerd Font can be added here later.
+/// The design document asks for bundled JetBrains Mono; until that font (and
+/// its licence) ships in the repository, egui's built-in Hack carries the same
+/// dense terminal feel in both families without extra files.
 pub fn install_fonts(ctx: &egui::Context) {
     let mut definitions = egui::FontDefinitions::default();
     if let Some(family) = definitions.families.get_mut(&FontFamily::Proportional) {
@@ -285,21 +421,11 @@ pub fn apply(ctx: &egui::Context, choice: ThemeChoice, font_size: f32) {
     ctx.set_theme(choice.preference());
 
     let mut dark_visuals = Visuals::dark();
-    let dark_palette = if choice == ThemeChoice::ArtboardDark {
-        artboard_dark()
-    } else {
-        dark()
-    };
-    style_visuals(&mut dark_visuals, &dark_palette, true);
+    style_visuals(&mut dark_visuals, &dark(), true);
     ctx.set_visuals_of(Theme::Dark, dark_visuals);
 
     let mut light_visuals = Visuals::light();
-    let light_palette = if choice == ThemeChoice::Artboard {
-        artboard()
-    } else {
-        light()
-    };
-    style_visuals(&mut light_visuals, &light_palette, false);
+    style_visuals(&mut light_visuals, &light(), false);
     ctx.set_visuals_of(Theme::Light, light_visuals);
 
     ctx.all_styles_mut(|style| {
@@ -339,48 +465,131 @@ pub fn apply(ctx: &egui::Context, choice: ThemeChoice, font_size: f32) {
 
 fn style_visuals(visuals: &mut Visuals, colors: &Colors, dark: bool) {
     visuals.dark_mode = dark;
-    visuals.panel_fill = colors.surface;
-    visuals.window_fill = colors.surface;
-    visuals.extreme_bg_color = colors.bg;
-    visuals.faint_bg_color = colors.surface_alt;
-    visuals.text_edit_bg_color = Some(colors.bg);
-    visuals.code_bg_color = colors.surface_alt;
+    visuals.panel_fill = colors.bg_panel;
+    visuals.window_fill = colors.bg_panel;
+    visuals.extreme_bg_color = colors.bg_app;
+    visuals.faint_bg_color = colors.bg_raised;
+    visuals.text_edit_bg_color = Some(colors.bg_app);
+    visuals.code_bg_color = colors.bg_raised;
     visuals.window_stroke = Stroke::new(1.0, colors.border);
-    visuals.window_corner_radius = egui::CornerRadius::same(4);
+    visuals.window_corner_radius = egui::CornerRadius::same(radius::DIALOG);
     visuals.hyperlink_color = colors.info;
-    visuals.warn_fg_color = colors.warn;
+    visuals.warn_fg_color = colors.warning;
     visuals.error_fg_color = colors.danger;
     visuals.selection.bg_fill = colors.accent.gamma_multiply(0.35);
     visuals.selection.stroke = Stroke::new(1.0, colors.accent);
     visuals.text_cursor.stroke = Stroke::new(1.5, colors.accent);
 
     let inactive = &mut visuals.widgets.inactive;
-    inactive.bg_fill = colors.surface_alt;
-    inactive.weak_bg_fill = colors.surface_alt;
-    inactive.bg_stroke = Stroke::new(1.0, colors.border);
+    inactive.bg_fill = colors.bg_raised;
+    inactive.weak_bg_fill = colors.bg_raised;
+    inactive.bg_stroke = Stroke::new(1.0, colors.border_strong);
     inactive.fg_stroke = Stroke::new(1.0, colors.text);
 
     let hovered = &mut visuals.widgets.hovered;
-    hovered.bg_fill = colors.accent_weak;
-    hovered.weak_bg_fill = colors.accent_weak;
+    hovered.bg_fill = colors.accent_tint;
+    hovered.weak_bg_fill = colors.accent_tint;
     hovered.bg_stroke = Stroke::new(1.0, colors.accent);
     hovered.fg_stroke = Stroke::new(1.0, colors.text);
 
     let active = &mut visuals.widgets.active;
     active.bg_fill = colors.accent;
     active.weak_bg_fill = colors.accent;
-    active.bg_stroke = Stroke::new(1.5, colors.accent);
-    active.fg_stroke = Stroke::new(1.0, colors.bg);
+    active.bg_stroke = Stroke::new(size::EMPHASIS_STROKE, colors.accent);
+    active.fg_stroke = Stroke::new(1.0, colors.accent_on);
 
     let noninteractive = &mut visuals.widgets.noninteractive;
-    noninteractive.bg_fill = colors.surface;
-    noninteractive.weak_bg_fill = colors.surface;
+    noninteractive.bg_fill = colors.bg_panel;
+    noninteractive.weak_bg_fill = colors.bg_panel;
     noninteractive.bg_stroke = Stroke::new(1.0, colors.border);
     noninteractive.fg_stroke = Stroke::new(1.0, colors.text);
 
     let open = &mut visuals.widgets.open;
-    open.bg_fill = colors.surface_alt;
-    open.weak_bg_fill = colors.surface_alt;
-    open.bg_stroke = Stroke::new(1.0, colors.border);
+    open.bg_fill = colors.bg_raised;
+    open.weak_bg_fill = colors.bg_raised;
+    open.bg_stroke = Stroke::new(1.0, colors.border_strong);
     open.fg_stroke = Stroke::new(1.0, colors.text);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// WCAG relative luminance.
+    fn luminance(color: Color32) -> f32 {
+        let channel = |value: u8| {
+            let value = f32::from(value) / 255.0;
+            if value <= 0.040_45 {
+                value / 12.92
+            } else {
+                ((value + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * channel(color.r()) + 0.7152 * channel(color.g()) + 0.0722 * channel(color.b())
+    }
+
+    fn contrast(a: Color32, b: Color32) -> f32 {
+        let (a, b) = (luminance(a), luminance(b));
+        (a.max(b) + 0.05) / (a.min(b) + 0.05)
+    }
+
+    /// Every text token must stay readable on the ground it is used on.
+    ///
+    /// `docs/ui-design.md` §2.4 states this for the light theme; holding the
+    /// dark theme to the same bar keeps a future accent swatch from quietly
+    /// breaking it.
+    #[test]
+    fn text_tokens_meet_contrast_floor() {
+        for palette in [dark(), light()] {
+            let pairs = [
+                ("text on app", palette.text, palette.bg_app),
+                ("text on panel", palette.text, palette.bg_panel),
+                ("text on terminal", palette.text, palette.bg_terminal),
+                ("muted on panel", palette.text_muted, palette.bg_panel),
+                ("faint on panel", palette.text_faint, palette.bg_panel),
+                ("faint on app", palette.text_faint, palette.bg_app),
+                ("faint on raised", palette.text_faint, palette.bg_raised),
+                ("accent on panel", palette.accent, palette.bg_panel),
+                ("accent_on on accent", palette.accent_on, palette.accent),
+                (
+                    "tint text on tint",
+                    palette.accent_tint_text,
+                    palette.accent_tint,
+                ),
+                ("success text", palette.success_fg, palette.success_bg),
+                ("danger text", palette.danger_fg, palette.danger_bg),
+                ("info chip", palette.info, palette.info_bg),
+                ("warning on panel", palette.warning, palette.bg_panel),
+                (
+                    "accept button",
+                    palette.success_button_fg,
+                    palette.success_button_bg,
+                ),
+            ];
+            for (what, fg, bg) in pairs {
+                let ratio = contrast(fg, bg);
+                assert!(ratio >= 4.5, "{what}: contrast {ratio:.2} is below 4.5:1");
+            }
+        }
+    }
+
+    /// Presence colours must be distinguishable from the agent's accent.
+    #[test]
+    fn presence_never_collides_with_the_agent() {
+        for index in 0..PRESENCE.len() {
+            let (chip, cursor) = presence(index);
+            assert_ne!(chip, dark().accent);
+            assert_ne!(cursor, dark().accent);
+        }
+    }
+
+    /// Settings written before the artboard palettes merged still load.
+    #[test]
+    fn legacy_theme_names_still_deserialize() {
+        let artboard: ThemeChoice = serde_json::from_str("\"artboard\"").expect("artboard");
+        assert_eq!(artboard, ThemeChoice::Light);
+        let artboard_dark: ThemeChoice =
+            serde_json::from_str("\"artboard_dark\"").expect("artboard_dark");
+        assert_eq!(artboard_dark, ThemeChoice::Dark);
+    }
 }

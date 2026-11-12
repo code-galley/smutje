@@ -65,11 +65,12 @@ impl JjRepo {
         let existed = root.join(".jj").is_dir();
 
         if !existed {
-            run_command(
+            run_command_with_auth(
                 &config.jj_binary,
                 &jj_argv(&["git", "init", "."]),
                 Some(&root),
                 config.command_timeout,
+                config.http_auth_header.as_deref(),
             )
             .await?;
         }
@@ -124,11 +125,12 @@ impl JjRepo {
             what: "clone destination",
             detail: "path is not valid UTF-8".to_string(),
         })?;
-        run_command(
+        run_command_with_auth(
             &config.jj_binary,
             &jj_argv(&["git", "clone", remote_url, dest_str]),
             None,
             config.command_timeout,
+            config.http_auth_header.as_deref(),
         )
         .await?;
         Self::open(dest, config).await
@@ -399,11 +401,12 @@ impl JjRepo {
     async fn jj<S: AsRef<str>>(&self, args: &[S]) -> Result<String, SyncError> {
         let mut argv = vec!["--color=never".to_string(), "--no-pager".to_string()];
         argv.extend(args.iter().map(|arg| arg.as_ref().to_string()));
-        run_command(
+        run_command_with_auth(
             &self.config.jj_binary,
             &argv,
             Some(&self.root),
             self.config.command_timeout,
+            self.config.http_auth_header.as_deref(),
         )
         .await
     }
@@ -551,6 +554,21 @@ async fn run_command(
     current_dir: Option<&Path>,
     timeout_duration: Duration,
 ) -> Result<String, SyncError> {
+    run_command_with_auth(program, args, current_dir, timeout_duration, None).await
+}
+
+/// Runs a command, optionally supplying an HTTP `Authorization` header to Git.
+///
+/// Git reads configuration from `GIT_CONFIG_COUNT` / `GIT_CONFIG_KEY_n` /
+/// `GIT_CONFIG_VALUE_n`, so the header reaches `git` (directly, or as the
+/// subprocess jj runs for remote work) without being written anywhere.
+async fn run_command_with_auth(
+    program: &Path,
+    args: &[String],
+    current_dir: Option<&Path>,
+    timeout_duration: Duration,
+    auth_header: Option<&str>,
+) -> Result<String, SyncError> {
     let program_display = program.display().to_string();
     let args_display = display_args(args);
 
@@ -565,6 +583,12 @@ async fn run_command(
         .kill_on_drop(true);
     if let Some(dir) = current_dir {
         command.current_dir(dir);
+    }
+    if let Some(header) = auth_header {
+        command
+            .env("GIT_CONFIG_COUNT", "1")
+            .env("GIT_CONFIG_KEY_0", "http.extraHeader")
+            .env("GIT_CONFIG_VALUE_0", format!("Authorization: {header}"));
     }
 
     let output = match timeout(timeout_duration, command.output()).await {

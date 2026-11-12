@@ -19,7 +19,7 @@ use crate::{
     components, editor_util,
     state::{CompletionPopup, ContextTab, HoverPopup, LocationKind, LocationsPopup, MobileTab},
     task, theme,
-    theme::{Colors, space},
+    theme::{Colors, Syntax, space},
 };
 
 /// Stable id of the editor text field for a path.
@@ -1165,7 +1165,7 @@ impl ClientApp {
             } else {
                 "INSERT"
             };
-            ui.label(RichText::new(mode).small().color(colors.muted));
+            ui.label(RichText::new(mode).small().color(colors.text_muted));
         });
         if save {
             self.save_active();
@@ -1190,8 +1190,8 @@ impl ClientApp {
             let mut reload = false;
             let mut keep = false;
             Frame::new()
-                .fill(colors.surface_alt)
-                .stroke(egui::Stroke::new(1.0, colors.warn))
+                .fill(colors.bg_raised)
+                .stroke(egui::Stroke::new(1.0, colors.warning))
                 .corner_radius(3)
                 .inner_margin(theme::margin(space::SM))
                 .show(ui, |ui| {
@@ -1298,6 +1298,7 @@ impl ClientApp {
         let mut selection = tab.selection.clone();
         let mut caret_pos = tab.caret_pos;
         let mut clicked_definition = false;
+        let caret_line = line_of(&tab.text, tab.caret);
         let gutter_width = 46.0;
         let content_height = (line_count.max(1) as f32) * row_height;
         let layouter_font = font_id.clone();
@@ -1320,8 +1321,21 @@ impl ClientApp {
                         egui::vec2(gutter_width, content_height),
                         Sense::hover(),
                     );
+                    let syntax = theme::syntax_for(&palette);
                     ui.painter()
-                        .rect_filled(gutter_rect, 0.0, palette.surface_alt);
+                        .rect_filled(gutter_rect, 0.0, palette.bg_raised);
+                    // The caret's row is banded across the gutter so the eye
+                    // can find the active line without reading the numbers.
+                    if caret_line < line_count {
+                        let band = egui::Rect::from_min_size(
+                            egui::pos2(
+                                gutter_rect.left(),
+                                gutter_rect.top() + caret_line as f32 * row_height,
+                            ),
+                            egui::vec2(gutter_rect.width(), row_height),
+                        );
+                        ui.painter().rect_filled(band, 0.0, syntax.current_line);
+                    }
                     for line in 0..line_count {
                         let y = gutter_rect.top() + line as f32 * row_height;
                         ui.painter().text(
@@ -1329,7 +1343,7 @@ impl ClientApp {
                             Align2::RIGHT_TOP,
                             (line + 1).to_string(),
                             font_id.clone(),
-                            palette.muted,
+                            syntax.line_number,
                         );
                     }
                     for diagnostic in &diagnostics {
@@ -1515,7 +1529,7 @@ impl ClientApp {
             ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown));
         let up = ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp));
         Frame::new()
-            .fill(colors.surface)
+            .fill(colors.bg_panel)
             .stroke(egui::Stroke::new(1.0, colors.accent))
             .corner_radius(4)
             .inner_margin(theme::margin(space::SM))
@@ -1585,7 +1599,7 @@ impl ClientApp {
                 .order(egui::Order::Foreground)
                 .show(ctx, |ui| {
                     Frame::new()
-                        .fill(colors.surface)
+                        .fill(colors.bg_panel)
                         .stroke(egui::Stroke::new(1.0, colors.border))
                         .corner_radius(4)
                         .inner_margin(theme::margin(space::SM))
@@ -1614,7 +1628,7 @@ impl ClientApp {
                                         egui::Label::new(
                                             RichText::new(documentation)
                                                 .small()
-                                                .color(colors.muted),
+                                                .color(colors.text_muted),
                                         )
                                         .wrap(),
                                     );
@@ -1686,7 +1700,7 @@ impl ClientApp {
                     .order(egui::Order::Foreground)
                     .show(ctx, |ui| {
                         Frame::new()
-                            .fill(colors.surface_alt)
+                            .fill(colors.bg_raised)
                             .stroke(egui::Stroke::new(1.0, colors.border))
                             .corner_radius(4)
                             .inner_margin(theme::margin(space::SM))
@@ -1762,7 +1776,7 @@ impl ClientApp {
             .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
             .show(ctx, |ui| {
                 ui.set_width(320.0);
-                ui.label(RichText::new(&path).small().color(colors.muted));
+                ui.label(RichText::new(&path).small().color(colors.text_muted));
                 ui.add_space(space::XS);
                 let response = ui.add(
                     TextEdit::singleline(&mut self.editor.rename_value)
@@ -1806,9 +1820,9 @@ fn line_of_char(text: &str, char_offset: usize) -> usize {
 fn severity_style(severity: EditorSeverity, colors: &Colors) -> (Color32, &'static str) {
     match severity {
         EditorSeverity::Error => (colors.danger, "×"),
-        EditorSeverity::Warning => (colors.warn, "!"),
+        EditorSeverity::Warning => (colors.warning, "!"),
         EditorSeverity::Information => (colors.info, "i"),
-        EditorSeverity::Hint => (colors.muted, "·"),
+        EditorSeverity::Hint => (colors.text_muted, "·"),
     }
 }
 
@@ -1902,6 +1916,7 @@ fn append_highlighted(
 ) {
     let char_count = line.chars().count();
     let mut cursor = 0;
+    let syntax = theme::syntax_for(colors);
     if let Some(highlights) = highlights {
         for span in &highlights.spans {
             let start = span.range.start.min(char_count);
@@ -1914,7 +1929,7 @@ fn append_highlighted(
                     job,
                     line,
                     start..end,
-                    highlight_color(span.kind, colors),
+                    highlight_color(span.kind, &syntax, colors),
                     font_id,
                     line_height,
                 );
@@ -1957,16 +1972,25 @@ fn text_format(font_id: egui::FontId, color: Color32, line_height: f32) -> egui:
     }
 }
 
-fn highlight_color(kind: HighlightKind, colors: &Colors) -> Color32 {
+/// The zero-based line holding a character offset.
+#[must_use]
+fn line_of(text: &str, caret: usize) -> usize {
+    text.chars().take(caret).filter(|c| *c == '\n').count()
+}
+
+/// Maps a highlight kind onto the theme's syntax palette.
+///
+/// Code colours are their own scale (`docs/ui-design.md` §2.1): reusing the UI
+/// accent for keywords would put the agent's colour on ordinary code.
+fn highlight_color(kind: HighlightKind, syntax: &Syntax, colors: &Colors) -> Color32 {
     match kind {
-        HighlightKind::Keyword => colors.accent,
-        HighlightKind::String => colors.add,
-        HighlightKind::Number => colors.warn,
-        HighlightKind::Comment => colors.muted,
-        HighlightKind::Type => colors.info,
-        HighlightKind::Function => colors.accent,
-        HighlightKind::Property => colors.info,
-        HighlightKind::Operator | HighlightKind::Punctuation => colors.muted,
+        HighlightKind::Keyword => syntax.keyword,
+        HighlightKind::String => syntax.string,
+        HighlightKind::Number => syntax.number,
+        HighlightKind::Comment => syntax.comment,
+        HighlightKind::Type | HighlightKind::Property => syntax.type_name,
+        HighlightKind::Function => syntax.function,
+        HighlightKind::Operator | HighlightKind::Punctuation => colors.text_muted,
         HighlightKind::Variable => colors.text,
     }
 }
@@ -1987,7 +2011,7 @@ pub fn live_diff_hunks_ui(
     }
     for (index, hunk) in hunks.iter().enumerate() {
         Frame::new()
-            .fill(colors.surface_alt)
+            .fill(colors.bg_raised)
             .stroke(egui::Stroke::new(1.0, colors.border))
             .corner_radius(3)
             .inner_margin(theme::margin(space::XS))
@@ -1999,10 +2023,24 @@ pub fn live_diff_hunks_ui(
                             .monospace()
                             .color(colors.info),
                     );
-                    if ui.small_button("Accept").clicked() {
+                    let accept = egui::Button::new(
+                        RichText::new("Accept")
+                            .small()
+                            .strong()
+                            .color(colors.success_button_fg),
+                    )
+                    .fill(colors.success_button_bg)
+                    .stroke(egui::Stroke::NONE)
+                    .corner_radius(theme::radius::CONTROL);
+                    if ui.add(accept).clicked() {
                         actions.push((index, true));
                     }
-                    if ui.small_button("Reject").clicked() {
+                    let reject =
+                        egui::Button::new(RichText::new("Reject").small().color(colors.danger_fg))
+                            .fill(Color32::TRANSPARENT)
+                            .stroke(egui::Stroke::new(1.0, colors.danger_border))
+                            .corner_radius(theme::radius::CONTROL);
+                    if ui.add(reject).clicked() {
                         actions.push((index, false));
                     }
                 });
@@ -2011,7 +2049,7 @@ pub fn live_diff_hunks_ui(
                         RichText::new(hunk.new.lines().take(6).collect::<Vec<_>>().join("\n"))
                             .small()
                             .monospace()
-                            .color(colors.muted),
+                            .color(colors.text_muted),
                     )
                     .wrap(),
                 );

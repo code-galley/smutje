@@ -32,12 +32,12 @@ impl ClientApp {
                     RichText::new(tab.label())
                         .small()
                         .strong()
-                        .color(if active { colors.bg } else { colors.text }),
+                        .color(if active { colors.bg_app } else { colors.text }),
                 )
                 .fill(if active {
                     colors.accent
                 } else {
-                    colors.surface_alt
+                    colors.bg_raised
                 })
                 .stroke(egui::Stroke::new(1.0, colors.border))
                 .corner_radius(3);
@@ -314,7 +314,11 @@ impl ClientApp {
         ui.horizontal(|ui| {
             components::section(ui, "Files", &colors);
             if let Some(project) = self.selected_project_meta() {
-                ui.label(RichText::new(&project.name).small().color(colors.muted));
+                ui.label(
+                    RichText::new(&project.name)
+                        .small()
+                        .color(colors.text_muted),
+                );
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.small_button("↻").on_hover_text("Reload tree").clicked() {
@@ -515,13 +519,13 @@ impl ClientApp {
                 }
                 for live in self.session.live_diffs.values() {
                     Frame::new()
-                        .fill(colors.surface)
+                        .fill(colors.bg_panel)
                         .stroke(egui::Stroke::new(1.0, colors.border))
                         .corner_radius(4)
                         .inner_margin(theme::margin(space::SM))
                         .show(ui, |ui| {
                             ui.horizontal(|ui| {
-                                components::chip(ui, "LIVE", colors.info, colors.surface_alt);
+                                components::chip(ui, "LIVE", colors.info, colors.bg_raised);
                                 ui.add(
                                     Label::new(
                                         RichText::new(&live.path).monospace().color(colors.text),
@@ -534,12 +538,12 @@ impl ClientApp {
                                         live.additions, live.deletions
                                     ))
                                     .small()
-                                    .color(colors.muted),
+                                    .color(colors.text_muted),
                                 );
                             });
                             ui.add_space(space::XXS);
                             CollapsingHeader::new(
-                                RichText::new("patch").small().color(colors.muted),
+                                RichText::new("patch").small().color(colors.text_muted),
                             )
                             .id_salt(("live-diff", &live.path))
                             .default_open(true)
@@ -595,7 +599,7 @@ impl ClientApp {
 
     fn sync_file_ui(&self, ui: &mut Ui, file: &SyncFileDiff, colors: &Colors) {
         Frame::new()
-            .fill(colors.surface)
+            .fill(colors.bg_panel)
             .stroke(egui::Stroke::new(1.0, colors.border))
             .corner_radius(4)
             .inner_margin(theme::margin(space::SM))
@@ -605,7 +609,7 @@ impl ClientApp {
                         ui,
                         change_status_label(file.status),
                         sync_status_color(file.status, colors),
-                        colors.surface_alt,
+                        colors.bg_raised,
                     );
                     ui.add(
                         Label::new(RichText::new(&file.path).monospace().color(colors.text))
@@ -614,14 +618,14 @@ impl ClientApp {
                     ui.label(
                         RichText::new(format!("+{} −{}", file.additions, file.deletions))
                             .small()
-                            .color(colors.muted),
+                            .color(colors.text_muted),
                     );
                     if file.binary {
-                        components::chip(ui, "BINARY", colors.warn, colors.surface_alt);
+                        components::chip(ui, "BINARY", colors.warning, colors.bg_raised);
                     }
                 });
                 ui.add_space(space::XXS);
-                CollapsingHeader::new(RichText::new("patch").small().color(colors.muted))
+                CollapsingHeader::new(RichText::new("patch").small().color(colors.text_muted))
                     .id_salt(("sync-diff", &file.path))
                     .default_open(true)
                     .show(ui, |ui| {
@@ -665,7 +669,7 @@ impl ClientApp {
                         status.bookmark
                     ))
                     .small()
-                    .color(colors.muted),
+                    .color(colors.text_muted),
                 );
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -724,18 +728,18 @@ impl ClientApp {
 
         if let Some(checkpoint) = self.session.last_checkpoint.clone() {
             Frame::new()
-                .fill(colors.surface_alt)
+                .fill(colors.bg_raised)
                 .stroke(egui::Stroke::new(1.0, colors.border))
                 .corner_radius(4)
                 .inner_margin(theme::margin(space::SM))
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
-                        components::chip(ui, "LAST CHECKPOINT", colors.accent, colors.surface);
+                        components::chip(ui, "LAST CHECKPOINT", colors.accent, colors.bg_panel);
                         ui.label(
                             RichText::new(short_change(&checkpoint.change.change_id))
                                 .small()
                                 .monospace()
-                                .color(colors.muted),
+                                .color(colors.text_muted),
                         );
                         ui.label(
                             RichText::new(if checkpoint.pushed {
@@ -747,7 +751,7 @@ impl ClientApp {
                             .color(if checkpoint.pushed {
                                 colors.accent
                             } else {
-                                colors.warn
+                                colors.warning
                             }),
                         );
                     });
@@ -758,7 +762,7 @@ impl ClientApp {
         if let Some(status) = &status {
             if !status.conflicts.is_empty() {
                 Frame::new()
-                    .fill(colors.surface_alt)
+                    .fill(colors.bg_raised)
                     .stroke(egui::Stroke::new(1.0, colors.danger))
                     .corner_radius(4)
                     .inner_margin(theme::margin(space::MD))
@@ -794,7 +798,7 @@ impl ClientApp {
                             components::format_bytes(file.bytes)
                         ))
                         .small()
-                        .color(colors.warn),
+                        .color(colors.warning),
                     );
                 }
             }
@@ -829,9 +833,9 @@ impl ClientApp {
         let is_head = head == Some(change.change_id.as_str());
         Frame::new()
             .fill(if is_head {
-                colors.surface_alt
+                colors.bg_raised
             } else {
-                colors.surface
+                colors.bg_panel
             })
             .stroke(egui::Stroke::new(
                 1.0,
@@ -852,18 +856,18 @@ impl ClientApp {
                             .color(colors.accent),
                     );
                     if is_head {
-                        components::chip(ui, "HEAD", colors.accent, colors.surface);
+                        components::chip(ui, "HEAD", colors.accent, colors.bg_panel);
                     }
                     if change.conflicted {
-                        components::chip(ui, "CONFLICT", colors.danger, colors.surface);
+                        components::chip(ui, "CONFLICT", colors.danger, colors.bg_panel);
                     }
                     for bookmark in &change.bookmarks {
-                        components::chip(ui, bookmark, colors.info, colors.surface);
+                        components::chip(ui, bookmark, colors.info, colors.bg_panel);
                     }
                     ui.label(
                         RichText::new(short_time(change.timestamp))
                             .small()
-                            .color(colors.muted),
+                            .color(colors.text_muted),
                     );
                 });
                 ui.add_space(space::XXS);
@@ -940,11 +944,11 @@ fn change_status_label(status: SyncChangeStatus) -> &'static str {
 
 fn sync_status_color(status: SyncChangeStatus, colors: &Colors) -> egui::Color32 {
     match status {
-        SyncChangeStatus::Added => colors.add,
+        SyncChangeStatus::Added => colors.success_fg,
         SyncChangeStatus::Modified => colors.info,
-        SyncChangeStatus::Deleted => colors.del,
-        SyncChangeStatus::Renamed | SyncChangeStatus::Copied => colors.warn,
-        SyncChangeStatus::Unknown => colors.muted,
+        SyncChangeStatus::Deleted => colors.danger_fg,
+        SyncChangeStatus::Renamed | SyncChangeStatus::Copied => colors.warning,
+        SyncChangeStatus::Unknown => colors.text_muted,
     }
 }
 

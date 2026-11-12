@@ -107,6 +107,13 @@ pub struct ClientApp {
     pub dialog: Dialog,
     /// Command palette.
     pub palette: PaletteState,
+    /// Component gallery state; only touched while the gallery is open.
+    pub gallery: crate::ui::Gallery,
+    /// Executor switcher state.
+    pub executors: crate::state::ExecutorsState,
+    /// The executor role on this device, when it is switched on.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub executor: Option<crate::executor::ExecutorHandle>,
     /// Right panel tab.
     pub right_tab: ContextTab,
     /// Bottom tab on narrow screens.
@@ -179,6 +186,10 @@ impl ClientApp {
             settings_data: SettingsState::default(),
             dialog: Dialog::None,
             palette: PaletteState::default(),
+            gallery: crate::ui::Gallery::default(),
+            executors: crate::state::ExecutorsState::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            executor: None,
             right_tab: ContextTab::Files,
             mobile_tab: MobileTab::Chat,
             left_open: true,
@@ -450,6 +461,9 @@ impl ClientApp {
         self.poll_session(ctx);
         self.poll_context(ctx);
         self.poll_settings(ctx);
+        self.poll_executors(ctx);
+        #[cfg(not(target_arch = "wasm32"))]
+        self.sync_executor_role();
         self.poll_editor(ctx);
         self.poll_terminal(ctx);
 
@@ -600,7 +614,7 @@ impl ClientApp {
                         ToastKind::Error => (colors.danger, "!"),
                     };
                     egui::Frame::new()
-                        .fill(colors.surface)
+                        .fill(colors.bg_panel)
                         .stroke(egui::Stroke::new(1.0, accent))
                         .corner_radius(4)
                         .inner_margin(theme::margin(theme::space::MD))

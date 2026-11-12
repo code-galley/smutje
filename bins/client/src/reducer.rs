@@ -84,6 +84,8 @@ pub struct SessionState {
     pub last_event_id: Option<EventId>,
     /// Executor status last reported for this session.
     pub executor: Option<ExecutorStatus>,
+    /// Progress of a handoff in flight, cleared once it settles.
+    pub handoff: Option<smutje_protocol::HandoffProgress>,
     /// Compaction markers in arrival order.
     pub compacted: Vec<CompactionMarker>,
     /// Todo list derived from the latest todo tool calls/results.
@@ -140,6 +142,19 @@ impl SessionState {
             }
             EventPayload::ExecutorStatusChanged { status } => {
                 self.executor = Some(status);
+            }
+            EventPayload::HandoffProgress { progress } => {
+                // A finished handoff keeps its card on screen only while it
+                // carries a warning the user has to read.
+                let settled = !matches!(
+                    progress.state,
+                    smutje_protocol::HandoffState::Running { .. }
+                );
+                self.handoff = if settled && progress.warning.is_none() {
+                    None
+                } else {
+                    Some(progress)
+                };
             }
             EventPayload::Usage { model, usage } => {
                 self.usage = self.usage.saturating_add(usage);

@@ -1,0 +1,58 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+<!--
+  Smutje application icon: the avatar from assets/branding/smutje-artboard.svg
+  cropped to a bust and set on a navy rounded-square tile.
+
+  Everything is geometry; no text elements, so renderers need no fonts. The
+  avatar is authored in the artboard's 400-unit space and placed by the single
+  transform on <g id="avatar">. Regenerate the PNG/ICNS/ICO renditions with
+  scripts/branding.sh after editing.
+-->
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024"
+     viewBox="0 0 1024 1024" role="img" aria-label="Smutje">
+  <title>Smutje</title>
+  <defs>
+    <clipPath id="tile">
+      <rect width="1024" height="1024" rx="229" ry="229"/>
+    </clipPath>
+  </defs>
+
+  <!-- Brand navy tile. The 22.37% corner radius matches the macOS icon grid. -->
+  <rect width="1024" height="1024" rx="229" ry="229" fill="#14213d"/>
+
+  <g id="avatar" clip-path="url(#tile)" transform="translate(-88 40) scale(3)"
+     fill="none" stroke="#14213d" stroke-width="6" stroke-linejoin="round">
+    <!-- Shoulders. Wider than the artboard's so they reach the tile edges at
+         the crop line instead of leaving navy wedges in the bottom corners. -->
+    <path d="M10,400 L10,330 Q10,262 200,262 Q390,262 390,330 L390,400 Z"
+          fill="#ffffff"/>
+    <!-- Neckerchief. -->
+    <path d="M170,262 L230,262 L200,298 Z" fill="#b7410e" stroke-width="4"/>
+    <!-- Toque. -->
+    <circle cx="150" cy="82" r="44" fill="#ffffff"/>
+    <circle cx="250" cy="82" r="44" fill="#ffffff"/>
+    <circle cx="200" cy="62" r="54" fill="#ffffff"/>
+    <!-- Face. -->
+    <circle cx="200" cy="200" r="70" fill="#f2c8a0"/>
+    <!-- Hat band carrying the shell prompt. -->
+    <rect x="128" y="96" width="144" height="56" rx="12" fill="#ffffff"/>
+    <path d="M178,110 L194,124 L178,138" stroke-width="7" stroke-linecap="round"/>
+    <path d="M202,138 L222,138" stroke-width="7" stroke-linecap="round"/>
+    <!-- Eyes, blush, nose, moustache, smile. -->
+    <path d="M163,196 Q174,184 185,196" stroke-linecap="round"/>
+    <path d="M215,196 Q226,184 237,196" stroke-linecap="round"/>
+    <circle cx="158" cy="222" r="9" fill="#b7410e" fill-opacity="0.3" stroke="none"/>
+    <circle cx="242" cy="222" r="9" fill="#b7410e" fill-opacity="0.3" stroke="none"/>
+    <circle cx="200" cy="212" r="10" fill="#e3a77f" stroke="none"/>
+    <path d="M200,224 Q180,214 162,232 Q182,240 200,230 Q218,240 238,232 Q220,214 200,224 Z"
+          fill="#14213d" stroke="none"/>
+    <path d="M186,246 Q200,257 214,246" stroke-width="5" stroke-linecap="round"/>
+  </g>
+
+  <!-- Inner rim. The navy tile would otherwise dissolve into a dark dock or a
+       dark wallpaper; this keeps the icon's silhouette readable there without
+       lightening the ground. -->
+  <rect x="3" y="3" width="1018" height="1018" rx="226" ry="226"
+        fill="none" stroke="#2c3b60" stroke-width="6"/>
+</svg>

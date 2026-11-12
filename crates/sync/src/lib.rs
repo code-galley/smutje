@@ -63,6 +63,13 @@ pub struct SyncConfig {
     pub max_file_bytes: u64,
     /// Timeout applied to every command.
     pub command_timeout: Duration,
+    /// `Authorization` header sent with HTTP(S) remote operations.
+    ///
+    /// Passed to Git through `GIT_CONFIG_*` environment variables rather than
+    /// written into the repository config, so a token used to reach the
+    /// server's Git endpoint never lands on disk. `None` leaves authentication
+    /// to Git's own mechanisms, which is what a local or SSH remote wants.
+    pub http_auth_header: Option<String>,
 }
 
 impl Default for SyncConfig {
@@ -74,6 +81,7 @@ impl Default for SyncConfig {
             bookmark: DEFAULT_BRANCH_BOOKMARK.to_string(),
             max_file_bytes: DEFAULT_MAX_FILE_BYTES,
             command_timeout: DEFAULT_COMMAND_TIMEOUT,
+            http_auth_header: None,
         }
     }
 }

@@ -188,6 +188,7 @@ impl ClientApp {
                                 for category in [
                                     SettingsCategory::Account,
                                     SettingsCategory::Providers,
+                                    SettingsCategory::Executor,
                                     SettingsCategory::Appearance,
                                     SettingsCategory::Connection,
                                 ] {
@@ -219,6 +220,7 @@ impl ClientApp {
                             for category in [
                                 SettingsCategory::Account,
                                 SettingsCategory::Providers,
+                                SettingsCategory::Executor,
                                 SettingsCategory::Appearance,
                                 SettingsCategory::Connection,
                             ] {
@@ -234,7 +236,7 @@ impl ClientApp {
                                     }),
                                 )
                                 .fill(if active {
-                                    colors.accent_weak
+                                    colors.accent_tint
                                 } else {
                                     egui::Color32::TRANSPARENT
                                 })
@@ -265,6 +267,9 @@ impl ClientApp {
                         SettingsCategory::Providers => {
                             self.settings_providers_ui(ui, &colors);
                         }
+                        SettingsCategory::Executor => {
+                            self.settings_executor_ui(ui, &colors);
+                        }
                         SettingsCategory::Appearance => {
                             self.settings_appearance_ui(ui, &colors);
                         }
@@ -291,7 +296,7 @@ impl ClientApp {
             ui.label(
                 RichText::new(format!("user {}", me.user.id))
                     .small()
-                    .color(colors.muted),
+                    .color(colors.text_muted),
             );
             ui.add_space(space::SM);
             components::section(ui, "Identities", colors);
@@ -345,7 +350,7 @@ impl ClientApp {
         let mut revoke: Option<DeviceId> = None;
         for device in devices {
             Frame::new()
-                .fill(colors.surface)
+                .fill(colors.bg_panel)
                 .stroke(egui::Stroke::new(1.0, colors.border))
                 .corner_radius(4)
                 .inner_margin(theme::margin(space::SM))
@@ -368,7 +373,7 @@ impl ClientApp {
                                         .unwrap_or_else(|| "never".to_owned())
                                 ))
                                 .small()
-                                .color(colors.muted),
+                                .color(colors.text_muted),
                             );
                         });
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -473,7 +478,7 @@ impl ClientApp {
                                 components::format_tokens(model.max_output_tokens)
                             ))
                             .small()
-                            .color(colors.muted),
+                            .color(colors.text_muted),
                         );
                         if let Some(cost) = model.cost {
                             ui.label(
@@ -482,11 +487,11 @@ impl ClientApp {
                                     cost.input_per_million, cost.output_per_million
                                 ))
                                 .small()
-                                .color(colors.muted),
+                                .color(colors.text_muted),
                             );
                         }
                         if model.supports_reasoning {
-                            components::chip(ui, "REASONING", colors.info, colors.surface_alt);
+                            components::chip(ui, "REASONING", colors.info, colors.bg_raised);
                         }
                     });
                     ui.add_space(space::XXS);
@@ -531,7 +536,7 @@ impl ClientApp {
             || self.settings_data.delete_pending.contains_key(&provider.id);
 
         Frame::new()
-            .fill(colors.surface)
+            .fill(colors.bg_panel)
             .stroke(egui::Stroke::new(1.0, colors.border))
             .corner_radius(4)
             .inner_margin(theme::margin(space::MD))
@@ -544,17 +549,21 @@ impl ClientApp {
                             .color(colors.text),
                     );
                     ui.label(
-                        RichText::new(&provider.id).small().color(colors.muted),
+                        RichText::new(&provider.id).small().color(colors.text_muted),
                     );
                     if provider.configured {
-                        components::chip(ui, "CONFIGURED", colors.accent, colors.surface_alt);
+                        components::chip(ui, "CONFIGURED", colors.accent, colors.bg_raised);
                     } else {
-                        components::chip(ui, "NO KEY", colors.warn, colors.surface_alt);
+                        components::chip(ui, "NO KEY", colors.warning, colors.bg_raised);
                     }
                     ui.label(
                         RichText::new(format!("{} models", provider.models.len()))
                             .small()
-                            .color(colors.muted),
+                            .color(if provider.error.is_some() {
+                                colors.danger
+                            } else {
+                                colors.text_muted
+                            }),
                     );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if pending {
@@ -562,13 +571,37 @@ impl ClientApp {
                         }
                     });
                 });
+                // An empty list with no explanation reads as "this provider
+                // has no models"; nearly always it is a wrong base URL or a
+                // rejected key, so say which.
+                if let Some(error) = &provider.error {
+                    ui.add_space(space::XS);
+                    components::error_banner(
+                        ui,
+                        colors,
+                        &format!("Could not list models: {}", components::shorten(error, 160)),
+                    );
+                    if provider.id == "ollama" && error.contains("404") {
+                        components::hint(
+                            ui,
+                            "Ollama's OpenAI-compatible API lives under /v1 — set \
+                             SMUTJE_OLLAMA_BASE_URL to http://127.0.0.1:11434/v1.",
+                            colors,
+                        );
+                    }
+                }
                 egui::CollapsingHeader::new(
-                    RichText::new("credentials").small().color(colors.muted),
+                    RichText::new("credentials").small().color(colors.text_muted),
                 )
                 .id_salt(("provider", &provider.id))
                 .default_open(false)
                 .show(ui, |ui| {
                     ui.add_space(space::XS);
+                    Frame::new()
+                        .fill(colors.bg_muted)
+                        .corner_radius(theme::radius::CONTROL)
+                        .inner_margin(theme::margin(space::SM))
+                        .show(ui, |ui| {
                     components::section(ui, "API key (optional)", colors);
                     ui.horizontal(|ui| {
                         ui.add_sized(
@@ -626,6 +659,7 @@ impl ClientApp {
                             }
                         }
                     });
+                        });
                 });
             });
         ui.add_space(space::SM);
@@ -662,27 +696,93 @@ impl ClientApp {
         }
     }
 
+    /// This device's executor role.
+    ///
+    /// Only the desktop build can run the agent loop, so the web build says so
+    /// instead of offering a switch that could not work.
+    fn settings_executor_ui(&mut self, ui: &mut Ui, colors: &Colors) {
+        components::section(ui, "Run sessions on this device", colors);
+
+        #[cfg(target_arch = "wasm32")]
+        {
+            components::hint(
+                ui,
+                "The browser client is a controller: it cannot run the agent loop, \
+                 which needs a filesystem, processes, and a sandbox. Use the desktop \
+                 client or the server as the executor.",
+                colors,
+            );
+        }
+
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let mut enabled = self.persisted.act_as_executor;
+            if ui
+                .checkbox(&mut enabled, "Offer this device as an executor")
+                .changed()
+            {
+                self.persisted.act_as_executor = enabled;
+                self.dirty_persist = true;
+            }
+            components::hint(
+                ui,
+                "The server assigns sessions; this device never claims them itself. \
+                 Provider keys are fetched per turn and kept in memory only.",
+                colors,
+            );
+
+            ui.add_space(space::SM);
+            match self.executor.as_ref().map(|handle| handle.snapshot()) {
+                Some(snapshot) if snapshot.registered => {
+                    components::dot(
+                        ui,
+                        colors.success,
+                        &format!("registered · {} running", snapshot.running.len()),
+                        colors,
+                    );
+                }
+                Some(snapshot) => {
+                    let reason = snapshot.error.unwrap_or_else(|| "registering…".to_owned());
+                    components::dot(ui, colors.warning, &reason, colors);
+                }
+                None => components::dot(ui, colors.text_faint, "off", colors),
+            }
+
+            ui.add_space(space::SM);
+            components::section(ui, "Detected runtime", colors);
+            components::hint(
+                ui,
+                &crate::executor::control::probe_runtime().join(", "),
+                colors,
+            );
+
+            if self.api.token.is_empty() {
+                ui.add_space(space::SM);
+                components::error_banner(
+                    ui,
+                    colors,
+                    "Sign in before offering this device: an executor authenticates as a \
+                     registered device, and the development token is not one.",
+                );
+            }
+        }
+    }
+
     fn settings_appearance_ui(&mut self, ui: &mut Ui, colors: &Colors) {
         components::section(ui, "Theme", colors);
         ui.horizontal_wrapped(|ui| {
-            for choice in [
-                ThemeChoice::Dark,
-                ThemeChoice::Light,
-                ThemeChoice::Artboard,
-                ThemeChoice::ArtboardDark,
-                ThemeChoice::System,
-            ] {
+            for choice in [ThemeChoice::Dark, ThemeChoice::Light, ThemeChoice::System] {
                 let active = self.persisted.theme == choice;
                 let button =
                     egui::Button::new(RichText::new(choice.label()).small().color(if active {
-                        colors.bg
+                        colors.accent_on
                     } else {
                         colors.text
                     }))
                     .fill(if active {
                         colors.accent
                     } else {
-                        colors.surface_alt
+                        colors.bg_raised
                     })
                     .stroke(egui::Stroke::new(1.0, colors.border))
                     .corner_radius(3)
@@ -693,6 +793,7 @@ impl ClientApp {
                 }
             }
         });
+        components::hint(ui, self.persisted.theme.palette_name(), colors);
 
         ui.add_space(space::MD);
         ui.separator();
@@ -779,7 +880,7 @@ impl ClientApp {
         ui.add_space(space::XS);
         components::section(ui, "Preview", colors);
         Frame::new()
-            .fill(colors.surface)
+            .fill(colors.bg_panel)
             .stroke(egui::Stroke::new(1.0, colors.border))
             .corner_radius(4)
             .inner_margin(theme::margin(space::MD))
@@ -818,7 +919,7 @@ impl ClientApp {
         ui.label(
             RichText::new("Artwork: Smutje, the ship's cook")
                 .small()
-                .color(colors.muted),
+                .color(colors.text_muted),
         );
     }
 

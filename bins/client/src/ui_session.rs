@@ -130,7 +130,7 @@ impl ClientApp {
                         }
                     ))
                     .small()
-                    .color(colors.muted),
+                    .color(colors.text_muted),
                 );
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -170,7 +170,7 @@ impl ClientApp {
                     if self.live.state.is_open() {
                         colors.accent
                     } else {
-                        colors.warn
+                        colors.warning
                     },
                     if narrow { "" } else { self.live.state.label() },
                     &colors,
@@ -199,7 +199,7 @@ impl ClientApp {
             .resizable(false)
             .frame(
                 Frame::new()
-                    .fill(colors.surface)
+                    .fill(colors.bg_panel)
                     .stroke(egui::Stroke::new(1.0, colors.border))
                     .inner_margin(theme::margin(space::MD)),
             )
@@ -227,7 +227,7 @@ impl ClientApp {
                 self.session.compacted.len()
             ))
             .small()
-            .color(colors.warn),
+            .color(colors.warning),
         )
         .id_salt("compaction-banner")
         .default_open(false)
@@ -245,7 +245,7 @@ impl ClientApp {
                     Label::new(
                         RichText::new(&marker.summary)
                             .small()
-                            .color(colors.muted)
+                            .color(colors.text_muted)
                             .italics(),
                     )
                     .wrap(),
@@ -267,14 +267,19 @@ impl ClientApp {
         for prompt in prompts {
             let pending = self.permission_pending.contains_key(&prompt.request_id);
             Frame::new()
-                .fill(colors.surface_alt)
-                .stroke(egui::Stroke::new(1.5, colors.warn))
+                .fill(colors.bg_raised)
+                .stroke(egui::Stroke::new(1.5, colors.warning))
                 .corner_radius(4)
                 .inner_margin(theme::margin(space::MD))
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
-                        components::chip(ui, "PERMISSION REQUIRED", colors.warn, colors.surface);
-                        components::chip(ui, &prompt.tool, colors.text, colors.surface);
+                        components::chip(
+                            ui,
+                            "PERMISSION REQUIRED",
+                            colors.warning,
+                            colors.bg_panel,
+                        );
+                        components::chip(ui, &prompt.tool, colors.text, colors.bg_panel);
                         if pending {
                             ui.spinner();
                             components::hint(ui, "sending answer", colors);
@@ -333,9 +338,9 @@ impl ClientApp {
             for todo in &self.session.todos {
                 ui.horizontal_wrapped(|ui| {
                     let color = match todo.status.as_str() {
-                        "completed" => colors.muted,
+                        "completed" => colors.text_muted,
                         "in_progress" => colors.accent,
-                        "cancelled" => colors.muted,
+                        "cancelled" => colors.text_muted,
                         _ => colors.text,
                     };
                     ui.label(RichText::new(todo.glyph()).monospace().small().color(color));
@@ -344,7 +349,7 @@ impl ClientApp {
                         text = text.strikethrough();
                     }
                     ui.label(text);
-                    components::chip(ui, &todo.priority, colors.muted, colors.surface);
+                    components::chip(ui, &todo.priority, colors.text_muted, colors.bg_panel);
                 });
                 ui.add_space(space::XXS);
             }
@@ -366,7 +371,7 @@ impl ClientApp {
                         self.session.permissions.len()
                     ))
                     .small()
-                    .color(colors.warn),
+                    .color(colors.warning),
                 );
             }
         });
@@ -448,7 +453,7 @@ impl ClientApp {
                     .or_else(|| self.session.last_model.clone())
                     .unwrap_or_else(|| "server default".to_owned());
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(RichText::new(model).small().color(colors.muted));
+                    ui.label(RichText::new(model).small().color(colors.text_muted));
                 });
             }
         });
@@ -535,8 +540,8 @@ impl ClientApp {
         let role_color = match message.role {
             MessageRole::User => colors.info,
             MessageRole::Assistant => colors.accent,
-            MessageRole::System => colors.muted,
-            MessageRole::Tool => colors.warn,
+            MessageRole::System => colors.text_muted,
+            MessageRole::Tool => colors.warning,
         };
         let author = message
             .author
@@ -549,10 +554,10 @@ impl ClientApp {
             ui.label(
                 RichText::new(short_time(message.created_at))
                     .small()
-                    .color(colors.muted),
+                    .color(colors.text_muted),
             );
             if let Some(author) = author {
-                ui.label(RichText::new(author).small().color(colors.muted));
+                ui.label(RichText::new(author).small().color(colors.text_muted));
             }
         });
         ui.add_space(space::XS);
@@ -566,7 +571,7 @@ impl ClientApp {
         match message.role {
             MessageRole::User => {
                 Frame::new()
-                    .fill(colors.user_bg)
+                    .fill(colors.user_bubble)
                     .stroke(egui::Stroke::new(1.0, colors.border))
                     .corner_radius(4)
                     .inner_margin(theme::margin(space::MD))
@@ -576,7 +581,7 @@ impl ClientApp {
                 CollapsingHeader::new(
                     RichText::new(format!("system message · {} part(s)", parts.len()))
                         .small()
-                        .color(colors.muted),
+                        .color(colors.text_muted),
                 )
                 .id_salt(("system", message.id.to_string()))
                 .default_open(false)
@@ -584,7 +589,7 @@ impl ClientApp {
             }
             MessageRole::Tool => {
                 Frame::new()
-                    .fill(colors.surface)
+                    .fill(colors.bg_panel)
                     .stroke(egui::Stroke::new(1.0, colors.border))
                     .corner_radius(4)
                     .inner_margin(theme::margin(space::SM))
@@ -633,7 +638,7 @@ impl ClientApp {
                 CollapsingHeader::new(
                     RichText::new(format!("REASONING · {} lines", text.lines().count()))
                         .small()
-                        .color(colors.muted),
+                        .color(colors.text_muted),
                 )
                 .id_salt(("reasoning", id.to_string()))
                 .default_open(false)
@@ -643,7 +648,7 @@ impl ClientApp {
                             RichText::new(truncate_text(text, 12_000))
                                 .small()
                                 .italics()
-                                .color(colors.muted),
+                                .color(colors.text_muted),
                         )
                         .wrap(),
                     );
@@ -701,11 +706,11 @@ impl ClientApp {
         let (status, status_color) = match result {
             Some(result) if result.is_error => ("ERROR", colors.danger),
             Some(_) => ("OK", colors.accent),
-            None => ("RUNNING", colors.warn),
+            None => ("RUNNING", colors.warning),
         };
 
         Frame::new()
-            .fill(colors.surface)
+            .fill(colors.bg_panel)
             .stroke(egui::Stroke::new(
                 1.0,
                 if result.is_some_and(|result| result.is_error) {
@@ -736,7 +741,7 @@ impl ClientApp {
                             RichText::new(truncate_text(&pretty, 20_000))
                                 .small()
                                 .monospace()
-                                .color(colors.muted),
+                                .color(colors.text_muted),
                         )
                         .selectable(true)
                         .wrap(),
@@ -771,7 +776,7 @@ impl ClientApp {
         colors: &Colors,
     ) {
         Frame::new()
-            .fill(colors.surface)
+            .fill(colors.bg_panel)
             .stroke(egui::Stroke::new(
                 1.0,
                 if is_error {
@@ -793,7 +798,7 @@ impl ClientApp {
                     .color(if is_error {
                         colors.danger
                     } else {
-                        colors.muted
+                        colors.text_muted
                     }),
                 )
                 .id_salt(("tool-result", call_id))

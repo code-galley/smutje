@@ -139,6 +139,19 @@ jobs:
       - name: Run the scripted agent acceptance test
         run: bash scripts/agent-e2e.sh
 
+  handoff-e2e:
+    name: handoff e2e
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.95.0"
+      - uses: Swatinem/rust-cache@v2
+      - name: Run the executor handoff acceptance test
+        run: bash scripts/handoff-e2e.sh
+
   mcp-e2e:
     name: mcp e2e
     runs-on: ubuntu-latest

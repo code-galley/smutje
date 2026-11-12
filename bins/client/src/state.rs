@@ -43,6 +43,9 @@ pub struct Persisted {
     pub compact_diffs: bool,
     /// Whether Vim key handling is enabled.
     pub vim_mode: bool,
+    /// Whether this device offers itself as an executor (desktop only).
+    #[serde(default)]
+    pub act_as_executor: bool,
     /// Whether files are formatted before saving.
     pub format_on_save: bool,
     /// Whether editor diagnostics are requested.
@@ -69,6 +72,7 @@ impl Default for Persisted {
             show_reasoning: true,
             compact_diffs: true,
             vim_mode: false,
+            act_as_executor: false,
             format_on_save: false,
             diagnostics_enabled: true,
             completion_enabled: true,
@@ -129,6 +133,10 @@ pub enum Dialog {
     Settings,
     /// Confirm a jj undo.
     ConfirmUndo,
+    /// The component gallery from `docs/ui-design.md` §7.
+    Gallery,
+    /// The executor switcher from `docs/ui-design.md` §4.4.
+    Executors,
 }
 
 /// Right context panel tab.
@@ -324,7 +332,30 @@ pub type SyncActionTask = Promise<(
     ApiResult<Option<SyncCheckpointResponse>>,
 )>;
 
-/// jj panel state for the selected project.
+/// Executor switcher state (`docs/ui-design.md` §4.4).
+pub struct ExecutorsState {
+    /// Executors the account can move the session to.
+    pub items: Vec<smutje_protocol::ExecutorInfo>,
+    /// Listing request in flight.
+    pub pending: Option<Promise<ApiResult<Vec<smutje_protocol::ExecutorInfo>>>>,
+    /// Move request in flight.
+    pub move_pending: Option<Promise<ApiResult<smutje_protocol::Session>>>,
+    /// Target highlighted in the dialog.
+    pub selected: smutje_protocol::ExecutorTarget,
+}
+
+impl Default for ExecutorsState {
+    fn default() -> Self {
+        Self {
+            items: Vec::new(),
+            pending: None,
+            move_pending: None,
+            selected: smutje_protocol::ExecutorTarget::Server,
+        }
+    }
+}
+
+/// Jujutsu sync state for the selected project.
 #[derive(Default)]
 pub struct SyncState {
     /// Sync status.
@@ -366,6 +397,8 @@ pub enum SettingsCategory {
     Account,
     /// Providers and models.
     Providers,
+    /// This device's executor role.
+    Executor,
     /// Theme and typography.
     Appearance,
     /// Server and token.
@@ -379,6 +412,7 @@ impl SettingsCategory {
         match self {
             Self::Account => "Account & devices",
             Self::Providers => "Providers & models",
+            Self::Executor => "Executor",
             Self::Appearance => "Appearance",
             Self::Connection => "Connection",
         }

@@ -2,11 +2,12 @@
 
 # Smutje — Current State (handoff for another model)
 
-_Last updated: 2026-11-10 · HEAD `df337ff` · 373 workspace tests passing_
+_Last updated: 2026-11-11 · 448 workspace tests passing_
 
 This document is the fastest way to load the repository into context. Read it
-first, then `AGENTS.md`, `docs/spec.md`, `docs/decisions.md`, and
-`docs/progress.md`. The spec is the long-term contract; this file is what is
+first, then `AGENTS.md`, `docs/spec.md`, `docs/ui-design.md`,
+`docs/decisions.md`, and `docs/progress.md`. The spec is the long-term product
+contract and `docs/ui-design.md` is the visual one; this file is what is
 actually built, how it fits together, and what remains.
 
 ## 1. What Smutje is
@@ -34,13 +35,22 @@ Implemented: **Phases 1–7**.
 | 5 | AT Proto + OIDC/GitHub auth, identities, devices, tokens | Done (ID-token verification gap) |
 | 6 | egui desktop + web clients, branding, static hosting | Done (desktop executor embedding gap) |
 | 7 | Editor + terminal, LSP endpoints, PTY streaming | Done (UI/visual acceptance gap) |
-| 8 | Debugger (DAP) | **Next — `crates/debug` is a stub** |
-| 9 | Executor handoff | Not started |
+| 8 | Debugger (DAP) | `crates/debug` is a stub |
+| 9 | Executor handoff | Mostly done (cross-machine workspace gap) |
 | 10 | Mobile | Not started |
 
-Recently added outside the phase lists: Smutje artboard branding + `Artboard` /
-`Artboard Dark` themes, spacing system, Enter-to-send, optional/empty provider
-API keys, platform-default data directory.
+Outside the phase lists, `docs/ui-design.md` arrived as the UI contract and its
+build order (§8) started: design tokens, the two themes, the shared component
+library in `bins/client/src/ui/`, and a component gallery. The application icon
+was rebuilt from the Smutje avatar. Earlier additions: spacing system,
+Enter-to-send, optional/empty provider API keys, platform-default data
+directory.
+
+**Open tracks.** `docs/ui-design.md` §8 steps 2–7 (re-laying out the screens
+against the mockups), spec Phase 8 (the DAP debugger, untouched), and the last
+Phase 9 gap: an executor on a *different* machine has no way to fetch the
+project, because Phase 4's jj remote is a bare repo on the server's filesystem
+with nothing serving it over HTTP.
 
 ## 3. Repository layout
 
@@ -48,11 +58,12 @@ API keys, platform-default data directory.
 crates/   protocol config providers agent tools mcp lsp sync auth storage
           sandbox editor terminal debug plugins forge
 bins/     server client devcli mock-auth mock-mcp
-docs/     spec.md decisions.md progress.md state.md releasing.md
+docs/     spec.md ui-design.md decisions.md progress.md state.md releasing.md
 deploy/   Containerfile, compose (Docker/Podman), Traefik, Quadlet
 scripts/  e2e.sh agent-e2e.sh mcp-e2e.sh lsp-e2e.sh sync-e2e.sh
           auth-e2e.sh web-e2e.sh editor-e2e.sh
-assets/   branding (artboard SVG/PNGs)
+          branding.sh bundle-macos.sh
+assets/   branding (artboard + app icon SVGs, PNG/ICNS renditions)
 tests/    fixtures for scripted mock providers
 ```
 
@@ -167,6 +178,36 @@ pyright-langserver, gopls, clangd), OpenCode `lsp` overrides. Server exposes
 `/projects/{id}/lsp/{completion,hover,definition,references,rename,format,diagnostics}`;
 protocol positions are 0-based. Live rust-analyzer tests pass.
 
+### Executors (`bins/server/src/{executors,handoff}.rs`, `bins/client/src/executor/`)
+
+Registration is in-memory, keyed by device: an executor is live only while
+connected, so a restart correctly forgets every device. Assignment lives in
+`sessions.executor_device_id`, so it survives. `POST /executors/register` and
+`/heartbeat` return the sessions the server believes the executor owns; a
+reaper retires anything silent past `SMUTJE_EXECUTOR_TIMEOUT` (45s) and, with
+`SMUTJE_EXECUTOR_FALLBACK` on, moves its sessions back to the server with a
+warning that the working copy came from the last checkpoint.
+
+`handoff.rs` runs pause → push → migrate → start → resume, appending a
+`handoff_progress` event per step so a reconnecting controller replays what it
+missed. `turn.rs` declines to run a session assigned to a live remote executor.
+
+The desktop client's executor role (`bins/client/src/executor/`, native-only)
+registers, heartbeats at a third of the timeout, and runs assigned sessions
+through `HttpAgentStore`/`HttpPermissionBroker` against the executor ingest
+API, so a remote turn lands in the same event log as a local one. Every ingest
+route requires a device-bound token, a live registration, and that the session
+is assigned to that device. Provider keys come from `GET /executors/secrets`
+per turn and are held in memory.
+
+The server serves each project's bare remote over Git smart HTTP
+(`/api/v1/projects/{id}/git/...`), delegating the protocol to `git
+upload-pack`/`receive-pack --stateless-rpc`. Git clients authenticate with HTTP
+Basic using the access token as the password. The executor clones from there
+into `<data dir>/executor/<project>` and fetches on later turns; its token
+reaches Git through `GIT_CONFIG_*` so it is never written into a repository
+config.
+
 ### Sync (`crates/sync`)
 
 **Deviation:** wraps the `jj` CLI (tested 0.34.0), not `jj-lib`, because
@@ -201,8 +242,28 @@ todos/usage), files + editor (tabs, LSP completion/hover/definition/rename/
 format/diagnostics, fuzzy finder, Vim subset, hunk accept/reject, agent-edit
 reload), jj log, terminal panel (VT rendering, input/resize/replay), settings
 (account/devices/providers/models/theme/editor/terminal), command palette,
-responsive narrow tabs, `Artboard`/`Artboard Dark` themes, emblem/favicon.
-Composer sends on Enter, Shift+Enter newline.
+responsive narrow tabs, emblem/favicon. Composer sends on Enter, Shift+Enter
+newline.
+
+`theme.rs` carries the `docs/ui-design.md` §2 tokens: one `Colors` field per
+token, a separate `Syntax` code palette, presence colours, radii, chrome sizes.
+Two palettes — `Dark` ("Galley Night", default) and `Light` ("Galley Day") —
+plus `System`; old `artboard`/`artboard_dark` settings load as aliases. A unit
+test holds every text token to 4.5:1 on its ground in both themes.
+
+`bins/client/src/ui/` is the §3 component library, one module per component,
+each a data struct with a `show(ui, colors)` method and no application state.
+`ui::Gallery` draws them all from fixtures and opens from the command palette
+("Component gallery"), and `ui::gallery::tests` runs that gallery through real
+headless egui frames in both themes and at phone width — the layout smoke test
+for the whole widget set.
+
+The shell's chrome is now the components: `TopBar` (wordmark, breadcrumb,
+palette button, presence stack, view buttons), `StatusBar` (executor pill plus
+borrowed `StatusItem` facts), and `Sidebar` (projects, sessions with a state
+sub-line, pinned dashed "+ New session"). The **screens inside** that chrome —
+chat stream, context panel, editor, terminal — have not been re-laid out
+against §4/§9 yet; they use the new tokens but the old layout.
 
 **Client gaps:** desktop is controller-only (no embedded executor); project
 upload missing (new + Git URL import exist); editor text mirror/undo trade-offs,
@@ -219,27 +280,32 @@ ship `jj`, `git`, language servers, or the built web client; set
 
 ## 5. Key commands
 
+Build commands go through **`mbx`**, not plain `cargo`: `target/` is a symlink
+into mbx's cache and the Cargo shim is not installed, so plain `cargo` runs
+outside mbx's accounting and its gc can evict the live target directory
+mid-build (observed on 2026-11-11).
+
 ```sh
 # local server (requires Postgres; data dir defaults to platform path)
 docker run --rm -d --name smutje-db -e POSTGRES_USER=smutje \
   -e POSTGRES_PASSWORD=smutje -e POSTGRES_DB=smutje -p 5432:5432 postgres:16-alpine
 DATABASE_URL=postgres://smutje:smutje@localhost:5432/smutje \
-SMUTJE_DEV_TOKEN=dev-token cargo run -p smutje-server
+SMUTJE_DEV_TOKEN=dev-token mbx run -p smutje-server
 
 # desktop client
-cargo run -p smutje-client
+mbx run -p smutje-client
 
 # web client
 (cd bins/client && trunk build --dist dist)   # trunk 0.22.1
-SMUTJE_WEB_DIR=bins/client/dist cargo run -p smutje-server
+SMUTJE_WEB_DIR=bins/client/dist mbx run -p smutje-server
 
 # agent/protocol checks
-cargo fmt --all
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace                      # 373 tests
-cargo build -p smutje-protocol --target wasm32-unknown-unknown
-cargo build -p smutje-client --target wasm32-unknown-unknown
-cargo deny check
+mbx fmt --all
+mbx clippy --workspace --all-targets -- -D warnings
+mbx test --workspace                        # 411 tests
+mbx build -p smutje-protocol --target wasm32-unknown-unknown
+mbx build -p smutje-client --target wasm32-unknown-unknown
+mbx deny check
 ```
 
 On macOS with Rancher Desktop, export
@@ -258,6 +324,17 @@ Acceptance scripts (each starts throwaway Postgres/server unless noted):
   project, refresh rotation, device revocation, logout.
 - `scripts/web-e2e.sh` — trunk build, serve wasm, SPA fallback, favicon/emblem.
 - `scripts/editor-e2e.sh` — diagnostics, completion, formatting, PTY command.
+- `scripts/handoff-e2e.sh` — executor registration, a session move with its
+  step sequence, the ingest claim boundary, secrets, and the reaper's fallback.
+  Build commands honour `$CARGO`, so `CARGO=mbx scripts/handoff-e2e.sh` works
+  locally while CI keeps plain cargo.
+
+Not acceptance scripts, but worth knowing:
+
+- `scripts/branding.sh` — regenerates the icon renditions from
+  `assets/branding/*.svg` (librsvg + ImageMagick; `.icns` needs macOS).
+- `scripts/bundle-macos.sh` — builds `target/macos/Smutje.app` so the Dock
+  shows the real icon.
 
 CI jobs in `.github/workflows/ci.yml`: fmt, clippy, tests (Postgres service),
 wasm, cargo-deny, compose e2e, agent/mcp/lsp/sync/auth/web/editor e2e. LSP/web
@@ -292,7 +369,14 @@ with the offending path).
 ## 8. Known limitations / traps
 
 - Visual browser+desktop acceptance is not automated; UI behavior is covered by
-  reducer/unit tests, compile checks, and web hosting e2e.
+  reducer/unit tests, compile checks, and web hosting e2e. The component
+  gallery is the manual check for the widget set.
+- The icon renditions in `assets/branding` are committed build output of
+  `scripts/branding.sh`; editing a PNG by hand will be overwritten. Edit the
+  SVG and re-run the script (needs librsvg, ImageMagick, and `iconutil` for the
+  `.icns`).
+- `with_icon` does nothing on macOS. The Dock icon only appears when running
+  `Smutje.app` from `scripts/bundle-macos.sh`.
 - `crates/protocol` must stay wasm-safe; adding tokio/native deps there breaks CI.
 - All jj access must remain in `crates/sync`; use `Sandbox` for process
   spawning; no project commands outside the sandbox.
@@ -305,12 +389,33 @@ with the offending path).
 - Terminal: viewport only, approximate bold, container PTY untested beyond
   command construction.
 - Tooling/MCP/LSP caches live for the process; config changes need a restart.
-- `target/debug` grows fast (wasm+egui); if linking fails with “No space left”,
-  remove `target/debug/incremental` (safe) or run `cargo clean`.
+- `target/` is mbx-managed; it prunes itself (`mbx gc`, `mbx stats`). Do not
+  run `cargo clean` — use `mbx clean` if a workspace really needs resetting.
 - `.env` created from `.env.example` is container-oriented; for local runs keep
   `SMUTJE_DATA_DIR` empty.
 
-## 9. Next: Phase 8 (Debugger, DAP)
+## 9. Next
+
+Two tracks, in this order unless the priority changes:
+
+### A. `docs/ui-design.md` §8 steps 2–7 (in progress)
+
+Step 1 (tokens, components, gallery) is done. What remains:
+
+1. Session view (§4.1) and Agent chat (§4.2) rebuilt on the components and
+   wired to the event stream. §9.1/§9.2 and Appendix A hold the mockups. The
+   chat stream should move onto `ToolLine`/`ToolCard`/`ShellBlock`/`TaskCard`/
+   `ThinkingBlock`/`TodoList`/`PermissionPrompt`/`Composer`, which exist and
+   are unused outside the gallery.
+3. Settings (§4.5) with the Form/JSON toggle and scope control, and First run
+   (§4.6).
+4. Editor and terminal (§4.3): presence carets, hunk toolbar, hover cards.
+5. Executor switcher and handoff (§4.4) — this needs Phase 9 to mean anything.
+6. Phone screens (§4.7–§4.9) — Phase 10.
+7. Accessibility pass (AccessKit roles and labels on every custom widget) and
+   bundled JetBrains Mono with complex-script shaping.
+
+### B. Phase 8 (Debugger, DAP)
 
 `crates/debug` is an empty stub. Planned contract (from `docs/spec.md`):
 
@@ -336,11 +441,13 @@ release packaging, text shaping/accessibility/translations.
 
 1. This file.
 2. `AGENTS.md` (rules and required checks).
-3. `docs/spec.md` (full contract; Phase 8 next).
-4. `docs/decisions.md` (why things are the way they are, deviations).
-5. `docs/progress.md` (phase checklists, verification, gaps).
-6. Code: `crates/protocol/src/lib.rs` → `bins/server/src/{lib,app,state,turn}.rs`
-   → `crates/agent/src/run.rs` → relevant crate.
+3. `docs/spec.md` (the product contract).
+4. `docs/ui-design.md` (the visual contract; §8 is the build order).
+5. `docs/decisions.md` (why things are the way they are, deviations).
+6. `docs/progress.md` (phase checklists, verification, gaps).
+7. Code: `crates/protocol/src/lib.rs` → `bins/server/src/{lib,app,state,turn}.rs`
+   → `crates/agent/src/run.rs` → relevant crate. For UI work:
+   `bins/client/src/theme.rs` → `bins/client/src/ui/` → `ui_main.rs`.
 
 Before changing anything: run the check suite in §5, keep changes phase-scoped,
 add tests, update `docs/progress.md`/`docs/decisions.md`, and preserve SPDX

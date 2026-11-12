@@ -182,6 +182,19 @@ pub trait SessionRepository: Send + Sync {
 
     /// Updates a session's lifecycle status and returns the new state.
     async fn set_session_status(&self, id: SessionId, status: SessionStatus) -> Result<Session>;
+
+    /// Assigns the session to an executor device, or to the server with
+    /// `None`, and returns the new state.
+    async fn set_session_executor(
+        &self,
+        id: SessionId,
+        device: Option<DeviceId>,
+    ) -> Result<Session>;
+
+    /// Lists sessions currently assigned to an executor device.
+    ///
+    /// Used when a device disappears and its work has to be reclaimed.
+    async fn list_sessions_for_executor(&self, device: DeviceId) -> Result<Vec<Session>>;
 }
 
 /// Message persistence.
@@ -411,6 +424,38 @@ impl SessionRepository for PgStore {
             .map(map_session)
             .transpose()?
             .ok_or(StorageError::NotFound("session"))
+    }
+
+    async fn set_session_executor(
+        &self,
+        id: SessionId,
+        device: Option<DeviceId>,
+    ) -> Result<Session> {
+        let row = sqlx::query(
+            "UPDATE sessions SET executor_device_id = $2, updated_at = now() WHERE id = $1 \
+             RETURNING id, project_id, title, status, executor_device_id, agent, model, \
+                       created_at, updated_at",
+        )
+        .bind(id.as_uuid())
+        .bind(device.map(DeviceId::as_uuid))
+        .fetch_optional(&self.pool)
+        .await?;
+        row.as_ref()
+            .map(map_session)
+            .transpose()?
+            .ok_or(StorageError::NotFound("session"))
+    }
+
+    async fn list_sessions_for_executor(&self, device: DeviceId) -> Result<Vec<Session>> {
+        let rows = sqlx::query(
+            "SELECT id, project_id, title, status, executor_device_id, agent, model, \
+                    created_at, updated_at \
+             FROM sessions WHERE executor_device_id = $1 ORDER BY updated_at DESC, id DESC",
+        )
+        .bind(device.as_uuid())
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter().map(map_session).collect()
     }
 }
 

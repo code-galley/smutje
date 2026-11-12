@@ -85,19 +85,33 @@ pub async fn list(
     Ok(Json(ProjectList { items }))
 }
 
+/// Loads a project, treating one owned by somebody else as missing.
+///
+/// Reporting "not found" rather than "forbidden" keeps the endpoint from
+/// confirming that a project id exists to a caller who cannot see it.
+pub async fn load_owned_project(
+    state: &AppState,
+    project_id: ProjectId,
+    user: smutje_protocol::UserId,
+) -> Result<Project, ApiError> {
+    let project = state
+        .store
+        .get_project(project_id)
+        .await?
+        .ok_or(ApiError::NotFound("project"))?;
+    if project.owner_id != user {
+        return Err(ApiError::NotFound("project"));
+    }
+    Ok(project)
+}
+
 /// `GET /api/v1/projects/{project_id}`
 pub async fn get(
     State(state): State<AppState>,
     Extension(context): Extension<AuthContext>,
     Path(project_id): Path<ProjectId>,
 ) -> Result<Json<Project>, ApiError> {
-    let project = state
-        .store
-        .get_project(project_id)
-        .await?
-        .ok_or(ApiError::NotFound("project"))?;
-    if project.owner_id != context.user.id {
-        return Err(ApiError::NotFound("project"));
-    }
-    Ok(Json(project))
+    Ok(Json(
+        load_owned_project(&state, project_id, context.user.id).await?,
+    ))
 }

@@ -39,13 +39,24 @@ pub async fn list(
 
     let mut items = Vec::new();
     for (id, name) in registry.providers() {
-        let models = match registry.get(&id) {
-            Some(provider) => tokio::time::timeout(MODEL_LIST_TIMEOUT, provider.list_models())
-                .await
-                .ok()
-                .and_then(Result::ok)
-                .unwrap_or_default(),
-            None => Vec::new(),
+        // A failed listing is reported rather than dropped: an empty list with
+        // no reason reads as "this provider has no models", when it almost
+        // always means a wrong base URL or a rejected key.
+        let (models, error) = match registry.get(&id) {
+            Some(provider) => {
+                match tokio::time::timeout(MODEL_LIST_TIMEOUT, provider.list_models()).await {
+                    Ok(Ok(models)) => (models, None),
+                    Ok(Err(error)) => {
+                        tracing::warn!(provider = %id, %error, "listing models failed");
+                        (Vec::new(), Some(error.to_string()))
+                    }
+                    Err(_) => (
+                        Vec::new(),
+                        Some(format!("timed out after {}s", MODEL_LIST_TIMEOUT.as_secs())),
+                    ),
+                }
+            }
+            None => (Vec::new(), None),
         };
         items.push(ProviderSummary {
             id,
@@ -54,6 +65,7 @@ pub async fn list(
             // config entry made it usable.
             configured: true,
             models,
+            error,
         });
     }
     Ok(Json(ProviderList { items }))

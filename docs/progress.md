@@ -414,6 +414,139 @@ Verified on 2026-11-10:
 - Project switching discards unsaved editor buffers without a prompt.
 - Per-hunk Reject keeps the hunk listed; it only leaves the buffer untouched.
 
+## Design system — `docs/ui-design.md` §8 step 1
+
+The UI design handoff landed in the repository as `docs/ui-design.md` and is now
+the visual contract. Its build order starts with tokens and shared components.
+
+- [x] Theme tokens (§2.1, §2.4): `Colors` carries one field per design token,
+      `Syntax` is a separate code palette, and `PRESENCE`/`PRESENCE_CURSOR`
+      hold the participant colours. Radii (§2.3) and chrome sizes are named
+      constants.
+- [x] Two themes: `Dark` ("Galley Night", the default) and `Light`
+      ("Galley Day"); `System` follows the OS. The earlier `Artboard` and
+      `Artboard Dark` choices are folded into them with serde aliases.
+- [x] Contrast floor: every text token is asserted at 4.5:1 against the ground
+      it is drawn on, in both themes.
+- [x] Shared components (§3) in `bins/client/src/ui/`, one module each:
+      primitives (status dot, avatar, chip, tag chip, pill, keycap, card,
+      accent card, inset bar, diff counts), `ToolLine`, `ToolCard`,
+      `ShellBlock`, `TaskCard`, `ThinkingBlock`, `TodoList`,
+      `PermissionPrompt`, message headers and blocks, `Composer`, `Tabs`,
+      `ModeToggle`, `JjLogItem`, `ExecutorOption`, `ProgressSteps`.
+- [x] Component gallery (§7) drawing every component and every builder variant
+      from fixtures, opened from the command palette.
+- [x] Existing screens moved onto the tokens where the mapping is exact: chrome
+      sizes, editor gutter and syntax colours, hunk Accept/Reject buttons, the
+      expanded credential form.
+- [x] `TopBar`, `StatusBar`, and `Sidebar` as components (§3), and the shell
+      draws itself through them: wordmark with the accent cursor block,
+      breadcrumb, command-palette button, overlapping presence stack, executor
+      pill, and session rows with a state sub-line ("running on desktop",
+      "waiting for you", "done · yesterday").
+- [ ] Screens §4.1–§4.9 re-laid out against the mockups in §9.
+- [ ] JetBrains Mono bundled (§2.2); egui's Hack is used in both families.
+- [ ] Ligature/complex-script shaping (§2.2) and the AccessKit pass (§7).
+
+**Application icon.** `assets/branding/smutje-app-icon.svg` is the avatar
+cropped to a bust on a navy rounded-square tile, rendered by
+`scripts/branding.sh` into PNG renditions, a favicon, an apple-touch-icon, and
+`smutje.icns`. The desktop binary embeds the 256 px PNG as its window icon;
+`scripts/bundle-macos.sh` wraps the binary in `Smutje.app` because winit
+ignores window icons on macOS.
+
+Deviations from §3/§9.1, with reasons, are in `docs/decisions.md`: the project
+picker became a breadcrumb, the panel toggles stayed in the bar, a "+" sits
+beside the PROJECTS label, and the executor pill does not open a switcher until
+Phase 9.
+
+Verified on 2026-11-11 (build commands run through `mbx`):
+
+- `mbx test --workspace` — 411 tests, 0 failed (60 in the client).
+- `mbx fmt --all`, `mbx clippy --workspace --all-targets -- -D warnings` clean.
+- `mbx build -p smutje-client --target wasm32-unknown-unknown` — success.
+- The gallery lays out every component in both themes and at phone width
+  (headless egui frames, `ui::gallery::tests`).
+- Icon renditions reviewed at 16/32/64/128/512 px and on light and dark
+  grounds; the desktop client was launched and the Galley Night palette
+  confirmed on screen.
+
+## Phase 9 — Executor Handoff
+
+Built out of spec order at the user's request; Phase 8 (debugger) is still a
+stub and nothing here depends on it.
+
+- [x] Executor registry: in-memory registration keyed by device, carrying
+      capabilities, reported runtime facts, load, and claimed sessions.
+- [x] Heartbeats and capability reporting: `POST /executors/register`,
+      `POST /executors/heartbeat`. The reply carries the sessions the server
+      believes the executor owns, so a missed assignment self-corrects.
+- [x] `SMUTJE_EXECUTOR_TIMEOUT` (default 45s) and a reaper that retires silent
+      executors at half that interval.
+- [x] Automatic fallback to server execution, configurable with
+      `SMUTJE_EXECUTOR_FALLBACK` (default on). Off, a session stays pinned to
+      its device and waits.
+- [x] `GET /executors`: the server executor first, then live devices, then
+      known-but-offline devices with their last-seen time. Controller-only
+      devices are never offered.
+- [x] Handoff flow: `POST /sessions/{id}/executor` runs pause → push → migrate
+      → start → resume, persisting a `handoff_progress` event per step so a
+      reconnecting controller replays what it missed. A failed push leaves the
+      session where it was.
+- [x] Offline-executor moves use the last checkpoint and warn that unpushed
+      edits are not included.
+- [x] Secrets: `GET /executors/secrets` serves provider credentials to a
+      registered executor's device token only; `ProviderSecret` redacts its key
+      in `Debug`.
+- [x] `turn.rs` declines to run a session assigned to a live remote executor.
+- [x] Client: executor switcher (§4.4) on the status-bar pill and the command
+      palette, with the handoff step list and warnings.
+- [x] Executor ingest API: append message, update message, append event, set
+      status, and a blocking permission prompt. Every route requires a
+      device-bound token, a live registration, and that the session is assigned
+      to that device.
+- [x] Desktop executor: `bins/client/src/executor/` registers, heartbeats at a
+      third of the server timeout, and runs assigned sessions through
+      `HttpAgentStore` / `HttpPermissionBroker`. Native-only; the browser build
+      says plainly that it cannot be an executor.
+- [x] Settings → Executor: a switch, the registration state, and the detected
+      runtime (podman/docker/jj/git).
+- [x] **Cross-machine execution.** `GET /projects/{id}/git/info/refs` plus
+      `git-upload-pack` and `git-receive-pack` serve each project's bare remote
+      over the authenticated API, delegating the protocol to `git
+      --stateless-rpc`. Git clients authenticate with HTTP Basic (the access
+      token as the password) and get a `WWW-Authenticate` challenge on 401.
+- [x] Credentials never reach disk: `SyncConfig::http_auth_header` is passed to
+      Git through `GIT_CONFIG_*`, setting `http.extraHeader` for that process
+      only. The e2e asserts the token is absent from a clone's config.
+- [x] The executor clones from the server instead of assuming a shared path;
+      its workspace moved to `<data dir>/executor/<project>` so it cannot
+      silently reuse the server's working copy.
+- [ ] Acceptance: start on the server from the phone UI, move to the desktop
+      mid-session, task continues. The transport is proven (a real `git clone`
+      over the API) but the whole flow has not been run with a desktop client
+      acting as the executor on a second machine.
+- [x] Live verification: `scripts/handoff-e2e.sh` passes against a running
+      server. It found that the five ingest routes were never registered (a
+      `cargo fmt` reflow had silently voided the edit that added them), that
+      sessions are created at `POST /api/v1/sessions`, and two script bugs.
+- [x] `scripts/handoff-e2e.sh` and a `handoff e2e` CI job: signs in twice
+      through the mock OIDC server for two device-bound tokens, registers an
+      executor, moves a session onto it, checks the recorded step sequence,
+      writes as the executor, proves a second executor and the dev token
+      cannot, fetches secrets, then stops heartbeating and watches the reaper
+      hand the session back with its warning.
+
+Verified on 2026-11-11:
+
+- `mbx test --workspace` — 448 tests, 0 failed. The 15 executor integration
+  tests run against a real Postgres: registration guards, listing, the full
+  step sequence, the vanished-executor fallback with warning, fallback
+  disabled, the secrets guard, and the ingest claim boundary.
+- `mbx fmt --all`, `mbx clippy --workspace --all-targets -- -D warnings` clean.
+- `mbx build -p smutje-client --target wasm32-unknown-unknown` — the executor
+  role is excluded from the browser build and it still compiles.
+
 ## Open follow-ups
 
 - SQLite support for `crates/storage` (schema translation, second migration set,

@@ -21,7 +21,7 @@ pub fn section(ui: &mut Ui, text: &str, colors: &Colors) {
         RichText::new(text.to_uppercase())
             .small()
             .strong()
-            .color(colors.muted),
+            .color(colors.text_muted),
     );
     // Small breathing room between a section header and the field beneath it.
     ui.add_space(space::XXS);
@@ -29,7 +29,7 @@ pub fn section(ui: &mut Ui, text: &str, colors: &Colors) {
 
 /// Muted explanatory text.
 pub fn hint(ui: &mut Ui, text: &str, colors: &Colors) {
-    ui.label(RichText::new(text).small().color(colors.muted));
+    ui.label(RichText::new(text).small().color(colors.text_muted));
 }
 
 /// The circular Smutje emblem, embedded at compile time.
@@ -88,7 +88,7 @@ pub fn dot(ui: &mut Ui, color: Color32, label: &str, colors: &Colors) {
 /// Coloured status chip for a session.
 pub fn status_chip(ui: &mut Ui, status: SessionStatus, colors: &Colors) {
     let (label, color) = session_status_style(status, colors);
-    chip(ui, label, color, colors.surface_alt);
+    chip(ui, label, color, colors.bg_raised);
 }
 
 /// Label and colour for a session status.
@@ -96,10 +96,10 @@ pub fn status_chip(ui: &mut Ui, status: SessionStatus, colors: &Colors) {
 pub fn session_status_style(status: SessionStatus, colors: &Colors) -> (&'static str, Color32) {
     match status {
         SessionStatus::Active => ("WORKING", colors.accent),
-        SessionStatus::Idle => ("IDLE", colors.muted),
-        SessionStatus::WaitingForPermission => ("PERMISSION", colors.warn),
+        SessionStatus::Idle => ("IDLE", colors.text_muted),
+        SessionStatus::WaitingForPermission => ("PERMISSION", colors.warning),
         SessionStatus::Migrating => ("MIGRATING", colors.info),
-        SessionStatus::Archived => ("ARCHIVED", colors.muted),
+        SessionStatus::Archived => ("ARCHIVED", colors.text_muted),
     }
 }
 
@@ -131,7 +131,7 @@ pub fn platform_name(platform: Platform) -> &'static str {
 
 /// Primary action button.
 pub fn primary_button(text: impl Into<String>, colors: &Colors) -> egui::Button<'static> {
-    egui::Button::new(RichText::new(text.into()).color(colors.bg).strong())
+    egui::Button::new(RichText::new(text.into()).color(colors.bg_app).strong())
         .fill(colors.accent)
         .stroke(Stroke::NONE)
         .corner_radius(3)
@@ -145,7 +145,7 @@ pub fn secondary_button(text: impl Into<String>) -> egui::Button<'static> {
 /// Destructive action button.
 pub fn danger_button(text: impl Into<String>, colors: &Colors) -> egui::Button<'static> {
     egui::Button::new(RichText::new(text.into()).color(colors.danger))
-        .fill(colors.surface_alt)
+        .fill(colors.bg_raised)
         .stroke(Stroke::new(1.0, colors.danger))
         .corner_radius(3)
 }
@@ -161,9 +161,9 @@ pub fn clickable_row<R>(
     let width = ui.available_width().max(1.0);
     let (rect, response) = ui.allocate_exact_size(vec2(width, height), egui::Sense::click());
     let fill = if selected {
-        colors.accent_weak
+        colors.accent_tint
     } else if response.hovered() {
-        colors.surface_alt
+        colors.bg_raised
     } else {
         Color32::TRANSPARENT
     };
@@ -183,7 +183,7 @@ pub fn clickable_row<R>(
 /// Prominent error banner.
 pub fn error_banner(ui: &mut Ui, colors: &Colors, text: &str) {
     egui::Frame::new()
-        .fill(colors.surface_alt)
+        .fill(colors.bg_raised)
         .stroke(Stroke::new(1.0, colors.danger))
         .corner_radius(3)
         .inner_margin(theme::margin(space::SM))
@@ -198,7 +198,7 @@ pub fn error_banner(ui: &mut Ui, colors: &Colors, text: &str) {
 /// Informational banner.
 pub fn notice_banner(ui: &mut Ui, colors: &Colors, text: &str) {
     egui::Frame::new()
-        .fill(colors.surface_alt)
+        .fill(colors.bg_raised)
         .stroke(Stroke::new(1.0, colors.info))
         .corner_radius(3)
         .inner_margin(theme::margin(space::SM))
@@ -210,12 +210,12 @@ pub fn notice_banner(ui: &mut Ui, colors: &Colors, text: &str) {
 /// Keyboard hint such as `⌘K`.
 pub fn keycap(ui: &mut Ui, text: &str, colors: &Colors) {
     egui::Frame::new()
-        .fill(colors.surface_alt)
+        .fill(colors.bg_raised)
         .stroke(Stroke::new(1.0, colors.border))
         .corner_radius(3)
         .inner_margin(theme::margin_xy(space::XS, space::XXS))
         .show(ui, |ui| {
-            ui.label(RichText::new(text).small().color(colors.muted));
+            ui.label(RichText::new(text).small().color(colors.text_muted));
         });
 }
 
@@ -452,11 +452,11 @@ pub fn render_diff(ui: &mut Ui, patch: &str, compact: bool, colors: &Colors) {
 
     for line in lines.iter().take(MAX_DIFF_LINES) {
         let (color, background) = match line.kind {
-            DiffKind::Add => (colors.add, colors.add_bg),
-            DiffKind::Del => (colors.del, colors.del_bg),
+            DiffKind::Add => (colors.success_fg, colors.success_bg),
+            DiffKind::Del => (colors.danger_fg, colors.danger_bg),
             DiffKind::Hunk => (colors.info, Color32::TRANSPARENT),
-            DiffKind::File => (colors.muted, Color32::TRANSPARENT),
-            DiffKind::Note => (colors.muted, Color32::TRANSPARENT),
+            DiffKind::File => (colors.text_muted, Color32::TRANSPARENT),
+            DiffKind::Note => (colors.text_muted, Color32::TRANSPARENT),
             DiffKind::Context => (colors.text, Color32::TRANSPARENT),
         };
         let old = line.old.map(|value| value.to_string()).unwrap_or_default();
@@ -465,7 +465,7 @@ pub fn render_diff(ui: &mut Ui, patch: &str, compact: bool, colors: &Colors) {
         job.append(
             &prefix,
             0.0,
-            format_text(font.clone(), colors.muted, background, false),
+            format_text(font.clone(), colors.text_muted, background, false),
         );
         job.append(
             &format!("{}\n", line.text),
@@ -481,12 +481,12 @@ pub fn render_diff(ui: &mut Ui, patch: &str, compact: bool, colors: &Colors) {
                 lines.len().saturating_sub(MAX_DIFF_LINES)
             ),
             0.0,
-            format_text(font, colors.muted, Color32::TRANSPARENT, true),
+            format_text(font, colors.text_muted, Color32::TRANSPARENT, true),
         );
     }
 
     Frame::new()
-        .fill(colors.surface_alt)
+        .fill(colors.bg_raised)
         .stroke(Stroke::new(1.0, colors.border))
         .corner_radius(3)
         .inner_margin(theme::margin(space::SM))

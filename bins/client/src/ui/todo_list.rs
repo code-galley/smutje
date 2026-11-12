@@ -1,0 +1,104 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! The agent's checklist (`docs/ui-design.md` §3).
+//!
+//! Done items are struck through and faint; the one item in progress is the
+//! only thing in the list wearing the accent.
+
+use egui::{RichText, Ui};
+
+use crate::theme::{Colors, space};
+
+/// State of a single checklist entry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TodoState {
+    /// Not started.
+    Pending,
+    /// Being worked on now.
+    InProgress,
+    /// Finished.
+    Done,
+}
+
+/// One checklist entry.
+#[derive(Debug, Clone)]
+pub struct TodoItem {
+    /// What the entry says.
+    pub text: String,
+    /// Where it stands.
+    pub state: TodoState,
+}
+
+impl TodoItem {
+    /// A checklist entry.
+    #[must_use]
+    pub fn new(text: impl Into<String>, state: TodoState) -> Self {
+        Self {
+            text: text.into(),
+            state,
+        }
+    }
+}
+
+/// The agent's checklist.
+#[derive(Debug, Clone)]
+pub struct TodoList<'a> {
+    items: &'a [TodoItem],
+}
+
+impl<'a> TodoList<'a> {
+    /// A list over `items`.
+    #[must_use]
+    pub const fn new(items: &'a [TodoItem]) -> Self {
+        Self { items }
+    }
+
+    /// Paints the list.
+    pub fn show(self, ui: &mut Ui, colors: &Colors) {
+        for item in self.items {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = space::XS;
+                let (marker, color) = match item.state {
+                    TodoState::Done => ("[x]", colors.text_faint),
+                    TodoState::InProgress => ("[~]", colors.accent),
+                    TodoState::Pending => ("[ ]", colors.text_muted),
+                };
+                ui.label(RichText::new(marker).monospace().small().color(color));
+                let mut text = RichText::new(&item.text).small().color(color);
+                if item.state == TodoState::Done {
+                    text = text.strikethrough();
+                }
+                ui.label(text);
+            });
+        }
+    }
+}
+
+/// Progress summary, e.g. "2 of 5 done".
+#[must_use]
+pub fn todo_progress(items: &[TodoItem]) -> String {
+    let done = items
+        .iter()
+        .filter(|item| item.state == TodoState::Done)
+        .count();
+    format!("{done} of {} done", items.len())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn progress_counts_only_finished_items() {
+        let items = vec![
+            TodoItem::new("a", TodoState::Done),
+            TodoItem::new("b", TodoState::InProgress),
+            TodoItem::new("c", TodoState::Pending),
+        ];
+        assert_eq!(todo_progress(&items), "1 of 3 done");
+    }
+
+    #[test]
+    fn an_empty_list_reports_nothing_done() {
+        assert_eq!(todo_progress(&[]), "0 of 0 done");
+    }
+}

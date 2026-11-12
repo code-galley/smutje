@@ -90,7 +90,7 @@ printf '%s' "$body" | grep -qi '<html' || { echo "index.html not served" >&2; ex
 printf '%s' "$body" | grep -qi '<script' || { echo "script bootstrap missing from index.html" >&2; exit 1; }
 fallback=$(curl -sS "$base_url/projects/does-not-exist")
 printf '%s' "$fallback" | grep -qi '<html' || { echo "SPA fallback not served" >&2; exit 1; }
-for asset in favicon.png smutje-emblem.png; do
+for asset in favicon.png apple-touch-icon.png smutje-emblem.png; do
   status=$(curl -sS -o /dev/null -w '%{http_code}' "$base_url/$asset")
   [[ "$status" == "200" ]] || { echo "asset $asset returned $status" >&2; exit 1; }
 done

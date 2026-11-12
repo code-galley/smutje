@@ -22,6 +22,7 @@ async fn main() -> Result<()> {
     let state = AppState::init(settings)
         .await
         .context("initializing server state")?;
+    smutje_server::executors::spawn_reaper(state.clone());
     let app = build_app(state);
 
     let listener = TcpListener::bind(listen)

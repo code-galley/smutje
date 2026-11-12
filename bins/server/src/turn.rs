@@ -21,6 +21,19 @@ pub async fn maybe_start(state: &AppState, session: &Session) {
     if session.model.is_none() && state.settings.default_model.is_none() {
         return;
     }
+    // A session assigned to a device runs there, not here. The executor picks
+    // the work up from its heartbeat; the server only steps in when the
+    // device is gone and the reaper has reclaimed the session.
+    if let Some(device) = session.executor_device_id
+        && state.executors.is_online(device).await
+    {
+        tracing::debug!(
+            session_id = %session.id,
+            %device,
+            "session is assigned to a remote executor; not running it here"
+        );
+        return;
+    }
     let session_id = session.id;
     {
         let Ok(mut active) = state.active_sessions.lock() else {
