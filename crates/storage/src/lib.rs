@@ -195,6 +195,14 @@ pub trait SessionRepository: Send + Sync {
     ///
     /// Used when a device disappears and its work has to be reclaimed.
     async fn list_sessions_for_executor(&self, device: DeviceId) -> Result<Vec<Session>>;
+
+    /// Lists assigned sessions whose newest message is from the user.
+    ///
+    /// Heartbeat responses carry these as the device's assignments. A finished
+    /// turn leaves an assistant message last, so the executor is not asked to
+    /// answer the same user message again on every beat; a new user message
+    /// makes the session runnable again.
+    async fn list_sessions_awaiting_turn(&self, device: DeviceId) -> Result<Vec<Session>>;
 }
 
 /// Message persistence.
@@ -451,6 +459,28 @@ impl SessionRepository for PgStore {
             "SELECT id, project_id, title, status, executor_device_id, agent, model, \
                     created_at, updated_at \
              FROM sessions WHERE executor_device_id = $1 ORDER BY updated_at DESC, id DESC",
+        )
+        .bind(device.as_uuid())
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter().map(map_session).collect()
+    }
+
+    async fn list_sessions_awaiting_turn(&self, device: DeviceId) -> Result<Vec<Session>> {
+        // The newest message decides whether there is work: after a turn the
+        // assistant speaks last, and a new user message re-arms the session.
+        let rows = sqlx::query(
+            "SELECT s.id, s.project_id, s.title, s.status, s.executor_device_id, s.agent, \
+                    s.model, s.created_at, s.updated_at \
+             FROM sessions s \
+             WHERE s.executor_device_id = $1 \
+               AND ( \
+                 SELECT m.role FROM messages m \
+                 WHERE m.session_id = s.id \
+                 ORDER BY m.created_at DESC, m.id DESC \
+                 LIMIT 1 \
+               ) = 'user' \
+             ORDER BY s.updated_at DESC, s.id DESC",
         )
         .bind(device.as_uuid())
         .fetch_all(&self.pool)

@@ -5504,6 +5504,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "smutje-mock-llm"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "axum",
+ "http-body-util",
+ "serde_json",
+ "tokio",
+ "tower",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "smutje-mock-mcp"
 version = "0.1.0"
 dependencies = [

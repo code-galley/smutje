@@ -357,9 +357,12 @@ async fn assignments(
     state: &AppState,
     device: DeviceId,
 ) -> Result<Json<ExecutorHeartbeatResponse>, ApiError> {
+    // Only sessions with an unanswered user message are work. Returning every
+    // assigned session made the executor answer the same message again on each
+    // heartbeat, because a finished turn is still "assigned".
     let sessions = state
         .store
-        .list_sessions_for_executor(device)
+        .list_sessions_awaiting_turn(device)
         .await
         .map_err(ApiError::internal)?
         .into_iter()

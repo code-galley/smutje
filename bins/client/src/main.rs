@@ -54,6 +54,19 @@ fn app_icon() -> Option<egui::IconData> {
 
 #[cfg(not(target_arch = "wasm32"))]
 fn main() -> eframe::Result {
+    // `--executor` runs the same executor role the settings switch starts,
+    // without the window, so a headless machine can serve sessions.
+    if std::env::args()
+        .skip(1)
+        .any(|argument| argument == "--executor")
+    {
+        let settings = executor::headless::ExecutorSettings::from_env().unwrap_or_else(|error| {
+            eprintln!("smutje-client --executor: {error}");
+            std::process::exit(2);
+        });
+        executor::headless::run(settings);
+    }
+
     let mut viewport = egui::ViewportBuilder::default()
         .with_inner_size([1280.0, 820.0])
         .with_min_inner_size([420.0, 540.0])

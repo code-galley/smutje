@@ -152,6 +152,23 @@ jobs:
       - name: Run the executor handoff acceptance test
         run: bash scripts/handoff-e2e.sh
 
+  cross-machine-e2e:
+    name: cross-machine e2e
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.95.0"
+      - uses: Swatinem/rust-cache@v2
+      - name: Install jj
+        run: |
+          curl -fsSL https://github.com/jj-vcs/jj/releases/download/v0.34.0/jj-v0.34.0-x86_64-unknown-linux-musl.tar.gz | sudo tar -xz -C /usr/local/bin
+          jj --version
+      - name: Run the desktop-executor acceptance test
+        run: bash scripts/cross-machine-e2e.sh
+
   mcp-e2e:
     name: mcp e2e
     runs-on: ubuntu-latest

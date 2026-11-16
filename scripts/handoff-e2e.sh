@@ -24,7 +24,10 @@ set -Eeuo pipefail
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$repo_root"
 
-CARGO="${CARGO:-cargo}"
+# mbx resolves its own cargo from $CARGO, so forwarding "mbx" would make it
+# invoke itself. Keep the wrapper in a private variable instead.
+cargo_cmd="${CARGO:-cargo}"
+unset CARGO
 base_url="${SMUTJE_HANDOFF_URL:-http://127.0.0.1:18090}"
 port="${base_url##*:}"
 db_port="${SMUTJE_DB_PORT:-55442}"
@@ -87,13 +90,13 @@ kind = "oidc"
 EOF
 
 echo "==> building mock auth and server"
-"$CARGO" build -q -p smutje-mock-auth -p smutje-server
+"$cargo_cmd" build -q -p smutje-mock-auth -p smutje-server
 
 echo "==> starting the mock authorization server on $mock_url"
 MOCK_AUTH_BIND="127.0.0.1:${mock_port}" \
 MOCK_AUTH_PUBLIC_URL="$mock_url" \
 RUST_LOG="${RUST_LOG:-warn}" \
-  "$CARGO" run -q -p smutje-mock-auth >"$data_dir/mock-auth.log" 2>&1 &
+  "$cargo_cmd" run -q -p smutje-mock-auth >"$data_dir/mock-auth.log" 2>&1 &
 mock_pid=$!
 
 wait_for() {
@@ -128,7 +131,7 @@ SMUTJE_AUTH_CONFIG="$data_dir/auth.toml" \
 SMUTJE_PUBLIC_URL="$base_url" \
 SMUTJE_DATA_DIR="$data_dir" \
 RUST_LOG="${RUST_LOG:-smutje_server=info}" \
-  "$CARGO" run -q -p smutje-server >"$data_dir/server.log" 2>&1 &
+  "$cargo_cmd" run -q -p smutje-server >"$data_dir/server.log" 2>&1 &
 server_pid=$!
 
 wait_for "$base_url/healthz" "liveness"
@@ -224,6 +227,12 @@ assert steps == want, f"steps {steps} != {want}"
 assert done, "the handoff never reported done"
 PY
 
+echo "==> the controller continues the session; the executor is now the one with work"
+curl -sS -o /dev/null -X POST -H "authorization: Bearer $exec_token" \
+  -H 'content-type: application/json' \
+  -d '{"text":"continue on the executor"}' \
+  "$base_url/api/v1/sessions/$session_id/messages"
+
 echo "==> the heartbeat returns the assignment"
 curl -sS -X POST -H "authorization: Bearer $exec_token" \
   -H 'content-type: application/json' -d '{"load":0.25,"sessions":[]}' \
@@ -248,6 +257,16 @@ status=$(curl -sS -o /dev/null -w '%{http_code}' -X PATCH \
   -H "authorization: Bearer $exec_token" -H 'content-type: application/json' \
   -d '{"status":"active"}' "$base_url/api/v1/executors/sessions/$session_id/status")
 [[ "$status" == "200" ]] || { echo "status update returned $status" >&2; exit 1; }
+
+echo "==> an answered session is no longer handed out as work"
+curl -sS -X POST -H "authorization: Bearer $exec_token" \
+  -H 'content-type: application/json' -d '{"sessions":[]}' \
+  "$base_url/api/v1/executors/heartbeat" >"$data_dir/beat2.json"
+python3 - "$session_id" "$data_dir/beat2.json" <<'PY' || exit 1
+import json, sys
+sessions = json.load(open(sys.argv[2]))["sessions"]
+assert sys.argv[1] not in sessions, f"the answered session is still assigned: {sessions}"
+PY
 
 echo "==> a different executor cannot write to that session"
 curl -sS -o /dev/null -X POST -H "authorization: Bearer $other_token" \

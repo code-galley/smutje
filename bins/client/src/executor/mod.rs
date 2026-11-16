@@ -11,6 +11,7 @@
 //! decides what this executor owns; this side never assigns itself work.
 
 pub mod control;
+pub mod headless;
 pub mod runtime;
 pub mod store;
 pub mod turn;

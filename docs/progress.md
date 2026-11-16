@@ -522,10 +522,14 @@ stub and nothing here depends on it.
 - [x] The executor clones from the server instead of assuming a shared path;
       its workspace moved to `<data dir>/executor/<project>` so it cannot
       silently reuse the server's working copy.
-- [ ] Acceptance: start on the server from the phone UI, move to the desktop
-      mid-session, task continues. The transport is proven (a real `git clone`
-      over the API) but the whole flow has not been run with a desktop client
-      acting as the executor on a second machine.
+- [x] Acceptance: start on the server, move to the desktop mid-session, and
+      continue there. `scripts/cross-machine-e2e.sh` runs the real desktop
+      client binary in `--executor` mode with its own data directory (the
+      closest stand-in for a second machine available on one host), a mock
+      model endpoint, and a server that answers the first message; it then
+      moves the session, checks the executor cloned the project over the API
+      into its own workspace, that the second answer reached the same event
+      log, and that the answered session is not handed out again.
 - [x] Live verification: `scripts/handoff-e2e.sh` passes against a running
       server. It found that the five ingest routes were never registered (a
       `cargo fmt` reflow had silently voided the edit that added them), that
@@ -546,6 +550,45 @@ Verified on 2026-11-11:
 - `mbx fmt --all`, `mbx clippy --workspace --all-targets -- -D warnings` clean.
 - `mbx build -p smutje-client --target wasm32-unknown-unknown` — the executor
   role is excluded from the browser build and it still compiles.
+
+Verified on 2026-11-16 (cross-machine acceptance, `--executor` mode):
+
+- `CARGO=mbx scripts/cross-machine-e2e.sh` — pass. The desktop client
+  registered, the session moved with all four handoff steps, the executor
+  cloned the project over the API into `<executor data dir>/executor/<project>`
+  (outside the server's data directory) including the checkpointed
+  `hello.txt`, the second answer reached the controller's event log, and the
+  model was called exactly twice across several heartbeats. With the previous
+  assignment query the same script failed after five duplicate executor
+  answers, which is the defect the fix removes.
+- `CARGO=mbx scripts/handoff-e2e.sh` — pass with the new work-list semantics:
+  a pending user message is assigned, an answered session is not.
+- The full run also caught a latent bug in the existing
+  `ingest_is_refused_without_a_device_token` test: its `session_updated`
+  payload was `null`, so serde rejected the request with 422 before the
+  handler could refuse the token. The test now sends a real session, and the
+  handler's 400 is what is asserted.
+- `auth_states_are_single_use_and_expire` was flaky against Postgres: it
+  compared a nanosecond `Utc::now()` against the microsecond value the database
+  round-trips. The test now truncates to microseconds before inserting.
+- `mbx test --workspace` — 465 tests, 0 failed (adds the storage assignment
+  test and four mock-LLM tests).
+- `mbx fmt --all`, `mbx clippy --workspace --all-targets -- -D warnings`,
+  `mbx build -p smutje-protocol --target wasm32-unknown-unknown`,
+  `mbx build -p smutje-client --target wasm32-unknown-unknown`, `mbx deny
+  check` — clean.
+
+### Deviations and gaps
+
+- True second hardware is still not available in CI: the "other machine" is a
+  second process with its own data directory on the same host. The network
+  path is real (the executor clones over Git smart HTTP), the filesystem path
+  is not shared, but a genuinely separate host has not been exercised.
+- The executor's workspace is cloned with jj, so an executor machine needs
+  `jj` and `git`; a headless executor still runs `probe_runtime` for the
+  switcher's detail line.
+- A failing executor turn leaves the user message unanswered, so the next
+  heartbeat retries it. There is no backoff yet.
 
 ## Open follow-ups
 

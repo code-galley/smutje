@@ -15,12 +15,13 @@ use axum::{
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
 use smutje_protocol::{
-    DeviceCapabilities, EventPayload, ExecutorState, ExecutorTarget, Platform, SessionStatus,
+    DeviceCapabilities, EventPayload, ExecutorState, ExecutorTarget, MessageRole, Part, PartId,
+    Platform, SessionId, SessionStatus,
 };
 use smutje_server::{Settings, build_app, handoff, state::AppState};
 use smutje_storage::{
-    DeviceRepository, EventRepository, NewDevice, NewProject, NewSession, PgStore,
-    ProjectRepository, SessionRepository,
+    DeviceRepository, EventRepository, MessageRepository, NewDevice, NewMessage, NewProject,
+    NewSession, PgStore, ProjectRepository, SessionRepository,
 };
 use testcontainers::ContainerAsync;
 use testcontainers::runners::AsyncRunner;
@@ -346,6 +347,98 @@ async fn a_registered_executor_is_listed_and_can_take_a_session() {
     assert!(steps.last().unwrap().contains("done"), "{steps:?}");
 }
 
+/// A heartbeat is a work list, not a roster: the executor must not be asked to
+/// answer the same user message again once it has answered.
+#[tokio::test]
+async fn only_sessions_with_an_unanswered_message_are_assigned() {
+    let Some(harness) = harness().await else {
+        return;
+    };
+    let (_, session_id) = session(&harness.state).await;
+    let device = harness
+        .state
+        .store
+        .create_device(
+            harness.state.dev_user.id,
+            NewDevice {
+                name: "desktop".to_owned(),
+                platform: Platform::Macos,
+                capabilities: DeviceCapabilities::desktop_executor(),
+            },
+        )
+        .await
+        .expect("device");
+    harness
+        .state
+        .store
+        .set_session_executor(session_id, Some(device.id))
+        .await
+        .expect("assignment");
+
+    async fn awaiting(state: &AppState, device: smutje_protocol::DeviceId) -> Vec<SessionId> {
+        state
+            .store
+            .list_sessions_awaiting_turn(device)
+            .await
+            .expect("assignments")
+            .into_iter()
+            .map(|session| session.id)
+            .collect()
+    }
+
+    async fn say(state: &AppState, session: SessionId, role: MessageRole, text: &str) {
+        state
+            .store
+            .append_message_with_event(
+                session,
+                NewMessage {
+                    role,
+                    parts: vec![Part::Text {
+                        id: PartId::from_uuid(uuid::Uuid::new_v4()),
+                        text: text.to_owned(),
+                    }],
+                    author: None,
+                },
+            )
+            .await
+            .expect("message");
+    }
+
+    assert!(
+        awaiting(&harness.state, device.id).await.is_empty(),
+        "an empty session has no work to hand out"
+    );
+
+    say(&harness.state, session_id, MessageRole::User, "hello").await;
+    assert_eq!(awaiting(&harness.state, device.id).await, vec![session_id]);
+
+    say(&harness.state, session_id, MessageRole::Assistant, "ahoy").await;
+    assert!(
+        awaiting(&harness.state, device.id).await.is_empty(),
+        "an answered session must not be handed out again"
+    );
+
+    say(&harness.state, session_id, MessageRole::User, "and again").await;
+    assert_eq!(
+        awaiting(&harness.state, device.id).await,
+        vec![session_id],
+        "a new user message re-arms the session"
+    );
+
+    // The reaper still sees the session in every state above: reclaiming is
+    // about ownership, not about pending work.
+    assert_eq!(
+        harness
+            .state
+            .store
+            .list_sessions_for_executor(device.id)
+            .await
+            .expect("owned")
+            .len(),
+        1
+    );
+}
+
 #[tokio::test]
 async fn a_vanished_executor_hands_its_sessions_back_to_the_server() {
     let Some(harness) = harness().await else {
@@ -596,13 +689,22 @@ async fn ingest_is_refused_without_a_device_token() {
         return;
     };
     let (_, session_id) = session(&harness.state).await;
+    let stored = harness
+        .state
+        .store
+        .get_session(session_id)
+        .await
+        .expect("load")
+        .expect("session");
 
     // Every ingest route is behind the same claim check.
     for (method, uri, body) in [
         (
             Method::POST,
             format!("/api/v1/executors/sessions/{session_id}/events"),
-            json!({ "payload": { "type": "session_updated", "session": null } }),
+            // A payload the event extractor accepts, so the request reaches
+            // the handler and is refused there rather than by serde (422).
+            json!({ "payload": { "type": "session_updated", "session": stored } }),
         ),
         (
             Method::PATCH,

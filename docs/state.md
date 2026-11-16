@@ -2,7 +2,7 @@
 
 # Smutje — Current State (handoff for another model)
 
-_Last updated: 2026-11-11 · 448 workspace tests passing_
+_Last updated: 2026-11-16 · 465 workspace tests passing_
 
 This document is the fastest way to load the repository into context. Read it
 first, then `AGENTS.md`, `docs/spec.md`, `docs/ui-design.md`,
@@ -24,7 +24,8 @@ Dependencies are enforced with `cargo-deny`.
 
 ## 2. Status
 
-Implemented: **Phases 1–7**.
+Implemented: **Phases 1–7 and 9**. Phase 8 (debugger) is a stub; Phase 10
+(mobile) is not started.
 
 | Phase | Scope | State |
 |---|---|---|
@@ -36,7 +37,7 @@ Implemented: **Phases 1–7**.
 | 6 | egui desktop + web clients, branding, static hosting | Done (desktop executor embedding gap) |
 | 7 | Editor + terminal, LSP endpoints, PTY streaming | Done (UI/visual acceptance gap) |
 | 8 | Debugger (DAP) | `crates/debug` is a stub |
-| 9 | Executor handoff | Mostly done (cross-machine workspace gap) |
+| 9 | Executor handoff | Done (desktop client as executor proven by `scripts/cross-machine-e2e.sh`) |
 | 10 | Mobile | Not started |
 
 Outside the phase lists, `docs/ui-design.md` arrived as the UI contract and its
@@ -47,17 +48,18 @@ Enter-to-send, optional/empty provider API keys, platform-default data
 directory.
 
 **Open tracks.** `docs/ui-design.md` §8 steps 2–7 (re-laying out the screens
-against the mockups), spec Phase 8 (the DAP debugger, untouched), and the last
-Phase 9 gap: an executor on a *different* machine has no way to fetch the
-project, because Phase 4's jj remote is a bare repo on the server's filesystem
-with nothing serving it over HTTP.
+against the mockups) and spec Phase 8 (the DAP debugger, untouched). The last
+Phase 9 gap — a desktop client on another machine fetching the project — is
+closed: the server serves the bare remote over Git smart HTTP and
+`scripts/cross-machine-e2e.sh` runs the real client binary in `--executor`
+mode against it.
 
 ## 3. Repository layout
 
 ```
 crates/   protocol config providers agent tools mcp lsp sync auth storage
           sandbox editor terminal debug plugins forge
-bins/     server client devcli mock-auth mock-mcp
+bins/     server client devcli mock-auth mock-mcp mock-llm
 docs/     spec.md ui-design.md decisions.md progress.md state.md releasing.md
 deploy/   Containerfile, compose (Docker/Podman), Traefik, Quadlet
 scripts/  e2e.sh agent-e2e.sh mcp-e2e.sh lsp-e2e.sh sync-e2e.sh
@@ -71,7 +73,7 @@ Crate status:
 
 - **Implemented:** `protocol`, `config`, `providers`, `agent`, `tools`, `mcp`,
   `lsp`, `sync`, `auth`, `storage`, `sandbox`, `editor`, `terminal`, `server`,
-  `client`, `devcli`, `mock-auth`, `mock-mcp`.
+  `client`, `devcli`, `mock-auth`, `mock-mcp`, `mock-llm`.
 - **Stubs:** `debug` (Phase 8), `plugins` (Phase 9/plugin phase), `forge`
   (Git forge integration section).
 
@@ -198,7 +200,9 @@ through `HttpAgentStore`/`HttpPermissionBroker` against the executor ingest
 API, so a remote turn lands in the same event log as a local one. Every ingest
 route requires a device-bound token, a live registration, and that the session
 is assigned to that device. Provider keys come from `GET /executors/secrets`
-per turn and are held in memory.
+per turn and are held in memory. `smutje-client --executor` runs the same role
+without a window, configured from `SMUTJE_SERVER`/`SMUTJE_TOKEN`/
+`SMUTJE_DATA_DIR`.
 
 The server serves each project's bare remote over Git smart HTTP
 (`/api/v1/projects/{id}/git/...`), delegating the protocol to `git
@@ -295,6 +299,10 @@ SMUTJE_DEV_TOKEN=dev-token mbx run -p smutje-server
 # desktop client
 mbx run -p smutje-client
 
+# the same client as a headless executor (no window, env-configured)
+SMUTJE_SERVER=http://127.0.0.1:8080 SMUTJE_TOKEN=<device-token> \
+SMUTJE_DATA_DIR=/var/lib/smutje-executor mbx run -p smutje-client -- --executor
+
 # web client
 (cd bins/client && trunk build --dist dist)   # trunk 0.22.1
 SMUTJE_WEB_DIR=bins/client/dist mbx run -p smutje-server
@@ -302,7 +310,7 @@ SMUTJE_WEB_DIR=bins/client/dist mbx run -p smutje-server
 # agent/protocol checks
 mbx fmt --all
 mbx clippy --workspace --all-targets -- -D warnings
-mbx test --workspace                        # 411 tests
+mbx test --workspace                        # 465 tests
 mbx build -p smutje-protocol --target wasm32-unknown-unknown
 mbx build -p smutje-client --target wasm32-unknown-unknown
 mbx deny check
@@ -328,6 +336,11 @@ Acceptance scripts (each starts throwaway Postgres/server unless noted):
   step sequence, the ingest claim boundary, secrets, and the reaper's fallback.
   Build commands honour `$CARGO`, so `CARGO=mbx scripts/handoff-e2e.sh` works
   locally while CI keeps plain cargo.
+- `scripts/cross-machine-e2e.sh` — starts the server, a mock model endpoint,
+  and the desktop client in `--executor` mode with its own data directory,
+  then moves a session mid-session and checks the clone, the answer, and that
+  the answered session is not handed out again. Needs jj 0.34; the same
+  `CARGO=mbx` convention applies.
 
 Not acceptance scripts, but worth knowing:
 
@@ -356,15 +369,16 @@ with the offending path).
 
 ## 7. Verification snapshot
 
-- `cargo test --workspace` — **373 passed, 0 failed**.
-- `cargo fmt` clean, `clippy -D warnings` clean, wasm32 protocol/client clean.
-- `cargo deny check` — advisories/bans/licenses/sources ok (documented ignores:
+- `mbx test --workspace` — **465 passed, 0 failed** (2026-11-16).
+- `mbx fmt --all` clean, `clippy --workspace --all-targets -D warnings` clean,
+  wasm32 protocol/client clean.
+- `mbx deny check` — advisories/bans/licenses/sources ok (documented ignores:
   dev-only `astral-tokio-tar`, `unsafe-libyaml`, and eframe UI crates
   `ttf-parser`/`zbus` split crates).
-- The agent/MCP/LSP/sync/auth/web/editor scripts pass locally (rust-analyzer
-  1.95, jj 0.34, trunk 0.22.1 in `.tools/`, ignored by git). The compose e2e last
-  passed before the Phase 7 UI changes; the CI `e2e` job is the authoritative
-  run for the current image.
+- The agent/MCP/LSP/sync/auth/web/editor/handoff/cross-machine scripts pass
+  locally (rust-analyzer 1.95, jj 0.34 in `.tools/`, ignored by git; trunk
+  0.22.1 for the web build). The compose e2e last passed before the Phase 7 UI
+  changes; the CI `e2e` job is the authoritative run for the current image.
 
 ## 8. Known limitations / traps
 
@@ -432,10 +446,11 @@ Suggested order: protocol DTOs/events → `crates/debug` DAP transport/client wi
 a mock adapter test → sandbox adapter launch → server endpoints/registry →
 client panel → agent tools → e2e script → docs.
 
-After Phase 8: Phase 9 handoff (executor migration, capability heartbeats,
-secrets delivery) and Phase 10 mobile. Cross-cutting: OpenCode plugin host, Git
-forges, backups, cost limits, notifications, sharing/multiplayer, secrets,
-release packaging, text shaping/accessibility/translations.
+After Phase 8: Phase 10 mobile. Phase 9 (executor migration, capability
+heartbeats, secrets delivery, the cross-machine run) is done.
+Cross-cutting: OpenCode plugin host, Git forges, backups, cost limits,
+notifications, sharing/multiplayer, secrets, release packaging, text
+shaping/accessibility/translations.
 
 ## 10. Reading order for a new model
 

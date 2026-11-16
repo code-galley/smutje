@@ -268,6 +268,13 @@ bash scripts/editor-e2e.sh   # diagnostics, completion, format, PTY command
 `scripts/web-e2e.sh` builds and serves the wasm client and checks the SPA entry
 point and fallback. `scripts/e2e.sh` runs the compose deployment end to end.
 
+Executor handoff and cross-machine acceptance (requires jj 0.34):
+
+```sh
+bash scripts/handoff-e2e.sh          # registration, moves, ingest, reaper
+bash scripts/cross-machine-e2e.sh    # the desktop client as a second executor
+```
+
 ## Local development
 
 Requirements: Rust 1.95 (installed by `rustup` from `rust-toolchain.toml`), a
@@ -311,11 +318,12 @@ On macOS with Rancher Desktop the testcontainers-based integration tests need
 ```
 crates/   protocol, config, providers, agent, tools, mcp, lsp, sync, auth,
           storage, sandbox, editor, terminal, debug, plugins, forge
-bins/     server, client, devcli, mock-mcp, mock-auth (test helpers)
+bins/     server, client, devcli, mock-mcp, mock-auth, mock-llm (test helpers)
 deploy/   Containerfile, compose files, Traefik and Quadlet examples
 docs/     spec.md, decisions.md, progress.md, state.md, releasing.md
 scripts/  e2e.sh, agent-e2e.sh, mcp-e2e.sh, lsp-e2e.sh, sync-e2e.sh,
-          auth-e2e.sh, web-e2e.sh, editor-e2e.sh
+          auth-e2e.sh, web-e2e.sh, editor-e2e.sh, handoff-e2e.sh,
+          cross-machine-e2e.sh
 tests/    fixtures (scripted mock provider)
 ```
 

@@ -6,7 +6,7 @@
 //! testcontainers. When neither is available the tests skip instead of failing,
 //! so `cargo test` stays usable on machines without Docker.
 
-use chrono::{Duration, Utc};
+use chrono::{Duration, Timelike, Utc};
 use smutje_protocol::{
     DeviceCapabilities, EventPayload, MessageRole, Platform, SessionId, SessionStatus, UserId,
 };
@@ -685,7 +685,12 @@ async fn auth_states_are_single_use_and_expire() {
     };
     let store = &harness.store;
     let suffix = Uuid::new_v4();
+    // Postgres keeps microseconds; a nanosecond-precision `Utc::now()` would
+    // come back truncated and fail the equality check below on most runs.
     let now = Utc::now();
+    let now = now
+        .with_nanosecond(now.nanosecond() / 1_000 * 1_000)
+        .expect("microsecond precision is valid");
 
     let state = format!("state-{suffix}");
     let record = AuthStateRecord {

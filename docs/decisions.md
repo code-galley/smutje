@@ -801,3 +801,65 @@ Verified in `scripts/handoff-e2e.sh`: a real `git clone` of a live project
 over the API returns the repository, an unauthenticated request gets 401, and
 a bogus service name gets 400. The script now runs with `SMUTJE_SYNC=1` so a
 bare remote exists to serve.
+
+## 2026-11-16 — Heartbeats assign work, not ownership
+
+A heartbeat response used to carry every session assigned to the device.
+Because the client's `claim_assignments` starts a turn for every assigned
+session it is not already running, a finished turn looked like new work on the
+very next beat: the agent loop re-answered the latest user message, appended
+another assistant message, and did it again. The cross-machine run showed five
+duplicate answers in six seconds before its "one call per message" assertion
+failed.
+
+`list_sessions_for_executor` stays what the reaper needs — ownership, in every
+state. A second query, `list_sessions_awaiting_turn`, filters to sessions whose
+newest message is from the user and is what `assignments()` now returns. A new
+user message re-arms an answered session, which is exactly the semantics an
+executor needs.
+
+The alternative — having the client remember which sessions it has already
+served — puts the truth in the wrong place: a controller that reconnects, or a
+second executor taking over, would not know. The latest-message rule is visible
+in one query and survives both.
+
+Known limitation: a turn that fails leaves the user message last, so the next
+heartbeat retries it with no backoff. Accepted for now; a failure counter
+belongs with the retry policy, not with assignment.
+
+## 2026-11-16 — A headless executor and a mock model make Phase 9 testable
+
+The last Phase 9 item needed a desktop client acting as an executor on another
+machine. Two things stood in the way of running it in CI: the client only
+started its executor role from the settings screen, and an executor builds its
+provider registry from stored credentials, so the server's scripted mock
+provider is invisible to it.
+
+`smutje-client --executor` runs the same `ExecutorHandle` without a window.
+Configuration is environment only (`SMUTJE_SERVER`, `SMUTJE_TOKEN`,
+`SMUTJE_EXECUTOR_MAX_SESSIONS`, `SMUTJE_DATA_DIR`) so a token never appears in
+a process listing. This is a durable capability, not a test shim: a machine
+without a display can now serve sessions.
+
+`bins/mock-llm` is an OpenAI-compatible endpoint that streams one reply and
+counts its calls. It is a test fixture, but it lives as a binary because the
+executor is a separate process and cannot share the in-process `MockProvider`;
+the existing `mock-auth` and `mock-mcp` binaries set the same precedent. The
+`{call}` placeholder in its reply lets a test tell the server's answer from the
+executor's.
+
+`scripts/cross-machine-e2e.sh` wires both together. The "other machine" is a
+second process with its own data directory on the same host — the network path
+is real (Git smart HTTP), the filesystem is not shared, but a genuinely
+separate host is still unexercised and is recorded as a gap.
+
+Two smaller traps surfaced while wiring it:
+
+- jj needs `user.name`/`user.email` before it will create or push a change.
+  The script writes a `JJ_CONFIG` file and exports it, as `sync-e2e.sh` already
+  does; without it, project sync setup fails and the checkpoint push is
+  rejected with "no author and/or committer set".
+- `CARGO=mbx scripts/...` exported `CARGO` to every child, and mbx resolves its
+  own cargo from `$CARGO` — so mbx invoked itself and failed with
+  "metadata probing failed". Both handoff and cross-machine scripts now keep
+  the wrapper in a private `cargo_cmd` variable and `unset CARGO`.
