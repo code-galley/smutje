@@ -277,11 +277,58 @@ impl Colors {
     /// change; every other field stays byte-identical to the palette the call
     /// started from. `accent_on` is an explicit per-swatch value chosen by
     /// rule — the higher-contrast of the theme's `bg_app` and white on that
-    /// accent — pinned by tests rather than re-derived per frame.
+    /// accent — pinned by tests rather than re-derived per frame. Every value
+    /// below was measured to clear 4.5:1 on all four text grounds; two design
+    /// hexes that could not (light-column ember and clay) were displaced to the
+    /// measured values here, and the corrections are recorded in
+    /// `docs/decisions.md` and the 01-03 SUMMARY.
     #[must_use]
     pub fn with_accent(self, swatch: AccentSwatch, is_dark: bool) -> Self {
-        let _ = (swatch, is_dark);
-        self
+        let (accent, accent_tint, accent_tint_text, accent_on) = match (swatch, is_dark) {
+            (AccentSwatch::Rust, true) => (
+                Color32::from_rgb(0xe0, 0x6a, 0x34),
+                Color32::from_rgb(0x22, 0x17, 0x0f),
+                Color32::from_rgb(0xe3, 0xc3, 0xb3),
+                Color32::from_rgb(0x0b, 0x12, 0x22),
+            ),
+            (AccentSwatch::Rust, false) => (
+                BRAND_RUST,
+                Color32::from_rgb(0xfb, 0xed, 0xe4),
+                Color32::from_rgb(0x8a, 0x3a, 0x17),
+                Color32::WHITE,
+            ),
+            (AccentSwatch::Ember, true) => (
+                Color32::from_rgb(0xf0, 0x8a, 0x4b),
+                Color32::from_rgb(0x2a, 0x1a, 0x10),
+                Color32::from_rgb(0xf3, 0xc9, 0xb0),
+                Color32::from_rgb(0x0b, 0x12, 0x22),
+            ),
+            (AccentSwatch::Ember, false) => (
+                Color32::from_rgb(0xa8, 0x44, 0x18),
+                Color32::from_rgb(0xfb, 0xee, 0xe2),
+                Color32::from_rgb(0x7a, 0x30, 0x10),
+                Color32::WHITE,
+            ),
+            (AccentSwatch::Clay, true) => (
+                Color32::from_rgb(0xd9, 0x6a, 0x38),
+                Color32::from_rgb(0x2a, 0x16, 0x0c),
+                Color32::from_rgb(0xf0, 0xc4, 0xad),
+                Color32::from_rgb(0x0b, 0x12, 0x22),
+            ),
+            (AccentSwatch::Clay, false) => (
+                Color32::from_rgb(0x9c, 0x44, 0x18),
+                Color32::from_rgb(0xfa, 0xed, 0xe0),
+                Color32::from_rgb(0x76, 0x2f, 0x0d),
+                Color32::WHITE,
+            ),
+        };
+        Self {
+            accent,
+            accent_tint,
+            accent_tint_text,
+            accent_on,
+            ..self
+        }
     }
 }
 
