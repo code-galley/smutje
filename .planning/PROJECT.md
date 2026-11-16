@@ -32,7 +32,7 @@ Pick up the same session on any device and keep working — same conversation, s
 - [ ] Session view (§4.1) rebuilt on the shared components and wired to the protocol event stream
 - [ ] Agent chat focus mode (§4.2) with the context / running-on / LSP sidebar
 - [ ] Chat stream components in use: `ToolLine`, `ToolCard`, `ShellBlock`, `TaskCard`, `ThinkingBlock`, `TodoList`, `PermissionPrompt`, `Composer`
-- [ ] Settings (§4.5) with the Form/JSON toggle, scope control and inline schema errors
+- [ ] Settings (§4.5) rebuilt as forms over the endpoints that exist: providers, devices, appearance, editor and terminal toggles
 - [ ] First run (§4.6) five-step wizard: sign in, provider, sandbox, project, make it yours
 - [ ] Editor and terminal (§4.3): presence carets, hunk toolbar, hover cards, terminal tabs, "send output to Smutje"
 - [ ] Accessibility pass (§7): AccessKit roles and labels on every custom widget, announcements for streamed output
@@ -46,6 +46,7 @@ Pick up the same session on any device and keep working — same conversation, s
 - Spec Phase 8 (debugger), Phase 10 (mobile) — separate milestones
 - Forge integration, backups, cost limits, notifications, plugin host, sharing/CRDT, release packaging — later milestones
 - New backend capability. A screen may only use events and endpoints that already exist; protocol changes are additive and only if a screen cannot be built without one
+- Settings' Form/JSON toggle, scope provenance and schema-validated JSONC editing — there is no config endpoint or schema; it becomes its own milestone
 
 ## Context
 
@@ -72,6 +73,7 @@ Pick up the same session on any device and keep working — same conversation, s
 | Acceptance is headless egui frame tests plus a manual pass | Frame tests catch layout and state regressions cheaply; visual taste still needs eyes | — Pending |
 | Keep the documented deviations from the mockups | They were deliberate and still hold; one is now stale and gets corrected in `docs/decisions.md` | — Pending |
 | Reuse the §3 component library rather than adding widgets | The library is complete and unused; new widgets would fork the design system | — Pending |
+| Settings is forms over existing endpoints; Form/JSON and scope provenance are deferred | §4.5's toggle needs a config API, a schema and validation that do not exist; that is a backend milestone, not a screen | — Pending |
 
 ## Evolution
 
