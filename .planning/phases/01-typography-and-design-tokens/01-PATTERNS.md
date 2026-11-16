@@ -27,7 +27,7 @@ starts with `// SPDX-License-Identifier: AGPL-3.0-or-later`.
 | `bins/client/src/platform.rs` | platform shim | cfg-split glue | itself (`take_login_code` 147-190) | role-match |
 | `bins/client/src/ui_terminal.rs` | renderer (allowed exception) | grid render / VT100 | itself (`cell_colors` 558-586) | exact (self) |
 | `bins/client/src/components.rs` | legacy vocabulary (Phase 2) | render | itself (`section`/`hint` 18-34) | rename-only |
-| `bins/client/src/{ui_main,ui_session,ui_login,ui_context,ui_editor,ui_settings}.rs` | screen | render | n/a — token call-site edits only | rename-only |
+| `bins/client/src/{ui_main,ui_session,ui_login,ui_context,ui_editor,ui_settings,ui_executor}.rs` | screen | render | n/a — token call-site edits only | rename-only |
 | `bins/client/Cargo.toml` | config | — | itself (`web-sys` features 44-50) | exact (self) |
 | `bins/client/index.html` | config (DOM shell) | — | itself (`#boot` 44-64, canvas 65-74) | read-only reference |
 | `docs/ui-design.md`, `docs/decisions.md` | docs | — | existing 2026-11-11 entries | exact |
@@ -321,8 +321,7 @@ shape, same "no runtime asset directory" rationale, `cfg`-gated when native-only
 #[cfg(not(target_arch = "wasm32"))]
 const APP_ICON_PNG: &[u8] = include_bytes!("../../../assets/branding/smutje-app-icon-256.png");
 ```
-Four faces at `include_bytes!("../../../assets/fonts/JetBrainsMonoNL-Regular.ttf")`
-etc. — the three-`..` depth is the invariant for `bins/client/src/**`.
+Four faces at `include_bytes!("../../../../assets/fonts/JetBrainsMonoNL-Regular.ttf")` etc. — from `bins/client/src/theme/fonts.rs` the depth is four `..` (one deeper than `main.rs`, which sits at `bins/client/src/main.rs`). Three `..` is the invariant for `bins/client/src/**`, not for `bins/client/src/theme/**`.
 
 Two API facts the implementation must not re-derive: `FontDefinitions::default()`
 keeps Hack/Ubuntu-Light/egui-icons (keep it), and each `FontFamily::Name` family
@@ -792,7 +791,11 @@ FOUND-03 scopes `bins/client/src/ui`). Touching them is out of scope.
 `ui_main.rs`, `ui_session.rs`, `ui_login.rs`, `ui_context.rs`, `ui_editor.rs`
 keep their layout numbers; they receive only the mechanical `space::` rename
 (36 / 29 / 22 / 27 / 17 sites) so the crate compiles after the six names are
-deleted.
+deleted. `ui_settings.rs` (41 sites) is in the same class. `bins/client/src/ui_executor.rs`
+— a screen-ish module that sits at `src/` rather than under `ui/` and holds
+6 `space::` uses at lines 102, 119, 122, 158, 160 and 217 — is also
+rename-only and belongs to that set; the phase's 30-file spacing inventory
+includes it.
 
 ---
 

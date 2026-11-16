@@ -806,7 +806,20 @@ if !self.probed {
 | A6 | A subset font (no hinting) is an acceptable *optional* optimisation, not a requirement | Standard Stack / Q6 | LOW — OFL permits it (no Reserved Font Name); the phase can ship full faces and still meet every criterion |
 | A7 | `mbx build -p smutje-client --target wasm32-unknown-unknown --release` produces the size number D-09 asks for, even though trunk is absent | Environment Availability | LOW — the cargo artefact is the honest available figure; a trunk-processed size is smaller (wasm-bindgen + strip) and can be quoted additionally |
 
-## Open Questions
+## Open Questions (all seven resolved)
+
+> Settled before planning; every answer below is implemented by a plan in this phase.
+> Q1–Q5 were settled by the orchestrator, Q6–Q7 by the planner, and none remains open.
+
+| # | Question | Resolved answer | Owner |
+|---|---|---|---|
+| Q1 | How does `theme::text(Weight, Role)` see the base size? | `theme::type_scale(ctx)` → `TypeScale::text(Weight, Role)`; the scale is written into `ctx.data` by `apply`, no global atomic. Deviation from FOUND-03's literal signature recorded in `docs/decisions.md`. | 01-01 |
+| Q2 | Dark accent `#C9562A` fails D-16 on every dark ground | Shipped `#D96A38` (min 4.52) as the nearest passing value; the correction is recorded in `docs/ui-design.md` §2.1 and `docs/decisions.md`. | 01-03 |
+| Q3 | Does D-22's contingency cover what actually fails? | No. Plan the browser observation first; bundle no CJK and no emoji face. CJK boxes arm the pre-authorised subset face; emoji-only boxes are a new decision to escalate. | 01-07 |
+| Q4 | The two `line_number` hexes must change but D-15/D-17 do not authorise hex edits | In-scope token correction: dark `#8591AC`, light `#5A6275`, recorded with the accent corrections. | 01-03 |
+| Q5 | D-07's `LayoutClass::Phone +1` has no `LayoutClass` yet | A width boolean (`viewport_rect().width() < 600.0`) is part of the applied-theme key, so Phase 2 only swaps the boolean for `LayoutClass::Phone`. | 01-03 |
+| Q6 | Full faces or subsets? | Full faces (D-09's literal reading); the measured wasm cost is recorded and subsetting stays a later optimisation with its own recipe. | 01-01, 01-08 |
+| Q7 | Where does the probe's line live for the gallery header? | A `ctx.data` temp entry read in the gallery header; no new `Gallery` field and no constructor change. | 01-07 |
 
 1. **How does `theme::text(Weight, Role)` see the base size?**
    - What we know: D-06 fixes the call-site shape; D-05/D-08 need the base *number* at call time; 25 existing call sites already take `ctx`.
