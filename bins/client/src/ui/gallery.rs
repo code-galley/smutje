@@ -8,7 +8,7 @@
 
 use egui::{RichText, Ui};
 
-use crate::theme::{self, Colors, Weight, space};
+use crate::theme::{self, Colors, Role, Weight, space};
 use crate::ui::{
     composer::Composer,
     executor_option::{ExecutorOption, ExecutorState},
@@ -36,6 +36,9 @@ const SAMPLE_PATCH: &str = "@@ -12,7 +12,8 @@\n fn main() {\n-    println!(\"hi\
 /// The glyphs the bundled faces must carry: letters, digits, an arrow, a
 /// diamond and a tick. Rendered in every face so a wrong face is visible.
 const WEIGHT_FIXTURE: &str = "Smutje sails 400/500/700 · → ◆ ✓";
+
+/// One line of prose per role, long enough to show the size and the spacing.
+const ROLE_FIXTURE: &str = "Smutje sails the code galley · → ◆ ✓";
 
 /// The gallery's own interaction state.
 #[derive(Debug, Default)]
@@ -104,7 +107,9 @@ impl Gallery {
     }
 
     fn typography(&mut self, ui: &mut Ui, colors: &Colors) {
+        let scale = theme::type_scale(ui.ctx());
         group(ui, "Type", colors, |ui| {
+            // The weight axis: one fixture, four faces, one body size.
             for weight in [Weight::Regular, Weight::Medium, Weight::Bold] {
                 ui.horizontal(|ui| {
                     ui.label(
@@ -113,8 +118,9 @@ impl Gallery {
                             .color(colors.text_muted),
                     );
                     ui.label(
-                        RichText::new(WEIGHT_FIXTURE)
-                            .font(egui::FontId::new(13.0, weight.family()))
+                        scale
+                            .text(weight, Role::Body)
+                            .rich(WEIGHT_FIXTURE)
                             .color(colors.text),
                     );
                 });
@@ -122,11 +128,50 @@ impl Gallery {
             ui.horizontal(|ui| {
                 ui.label(RichText::new("italic").small().color(colors.text_muted));
                 ui.label(
-                    RichText::new(WEIGHT_FIXTURE)
-                        .font(egui::FontId::new(
-                            13.0,
-                            egui::FontFamily::Name(theme::fonts::ITALIC_FAMILY.into()),
-                        ))
+                    scale
+                        .italic(Role::Body)
+                        .rich(WEIGHT_FIXTURE)
+                        .color(colors.text),
+                );
+            });
+
+            ui.add_space(space::SM);
+
+            // The role ramp: every role, its name and the point size it
+            // resolved to on the current scale.
+            for role in Role::ALL {
+                let text = scale.text(Weight::Regular, role);
+                let size = text.font_id().size;
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(format!("{role:?}").to_lowercase())
+                            .small()
+                            .color(colors.text_muted),
+                    );
+                    ui.label(
+                        RichText::new(format!("{size:.0}"))
+                            .small()
+                            .color(colors.text_muted),
+                    );
+                    ui.label(text.rich(ROLE_FIXTURE).color(colors.text));
+                });
+            }
+
+            ui.add_space(space::SM);
+
+            // The two tokens every later screen uses, side by side, so the
+            // weight difference is visible where it matters.
+            ui.horizontal(|ui| {
+                ui.label(
+                    scale
+                        .text(Weight::Medium, Role::Label)
+                        .rich("PROJECTS")
+                        .color(colors.text_muted),
+                );
+                ui.label(
+                    scale
+                        .text(Weight::Bold, Role::Wordmark)
+                        .rich("smutje")
                         .color(colors.text),
                 );
             });

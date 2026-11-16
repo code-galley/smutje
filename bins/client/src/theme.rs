@@ -493,7 +493,6 @@ pub enum Role {
 
 impl Role {
     /// Every role, in ladder order.
-    #[cfg_attr(not(test), allow(dead_code, reason = "used by the gallery ladder"))]
     pub const ALL: [Self; 8] = [
         Self::Label,
         Self::Meta,
@@ -557,7 +556,6 @@ pub struct Text {
 impl Text {
     /// The [`egui::RichText`] a label wants, with the text left to the caller.
     #[must_use]
-    #[cfg_attr(not(test), allow(dead_code, reason = "first consumer is the gallery"))]
     pub fn rich(self, text: impl Into<String>) -> egui::RichText {
         egui::RichText::new(text.into())
             .font(self.font_id)
@@ -608,7 +606,6 @@ pub struct TypeScale {
 
 impl TypeScale {
     /// The default base: §2.2's 13 px desktop body.
-    #[cfg_attr(not(test), allow(dead_code, reason = "read by type_scale's fallback"))]
     pub const DEFAULT_BASE: Self = Self { base: 13.0 };
 
     /// A scale over a base size, in points.
@@ -665,7 +662,6 @@ fn scale_id() -> egui::Id {
 /// Falls back to [`TypeScale::DEFAULT_BASE`] before `apply` has run, so a
 /// component rendered by a test needs no setup.
 #[must_use]
-#[cfg_attr(not(test), allow(dead_code, reason = "first consumer is the gallery"))]
 pub fn type_scale(ctx: &egui::Context) -> TypeScale {
     ctx.data(|data| data.get_temp::<TypeScale>(scale_id()))
         .unwrap_or(TypeScale::DEFAULT_BASE)
@@ -936,6 +932,56 @@ mod tests {
         let rich = text.rich("");
         assert_eq!(rich.text(), "");
         assert_eq!(rich, expected, "the resolved font, line height and spacing");
+    }
+
+    /// A bold run fits a fixed-height chrome row, and it is really a bold face.
+    ///
+    /// JetBrains Mono's four faces share their vertical metrics (ascent 1020,
+    /// descent -300, line gap 0 per 1000 units), so a line height cannot tell
+    /// the weights apart — the atlas footprint can. Equal footprints mean one
+    /// family is serving both weights, which is the Pitfall 1 regression.
+    #[test]
+    fn a_bold_run_fits_a_fixed_height_row() {
+        let mut fonts = egui::epaint::text::Fonts::new(
+            egui::epaint::text::TextOptions::default(),
+            font_definitions(),
+        );
+        let scale = TypeScale::new(13.0);
+        let mut footprints = Vec::new();
+        for weight in [Weight::Regular, Weight::Bold] {
+            let font_id = scale.text(weight, Role::Body).font_id();
+            let galley = fonts.with_pixels_per_point(1.0).layout_no_wrap(
+                "smutje".to_owned(),
+                font_id,
+                Color32::WHITE,
+            );
+            let height = galley.size().y;
+            assert!(
+                height <= size::STATUS_BAR,
+                "{weight:?} run is {height} high in a {} px bar",
+                size::STATUS_BAR
+            );
+            footprints.push(galley.rows[0].glyphs[0].uv_rect);
+        }
+        assert_ne!(
+            footprints[1], footprints[0],
+            "both weights rasterised from the same face; one family is serving every weight"
+        );
+    }
+
+    /// The clamp's ceiling has a measured budget, not a guess: at base 16 the
+    /// wordmark and the hero still fit the 48 px top bar.
+    #[test]
+    fn role_sizes_fit_the_chrome() {
+        let scale = TypeScale::new(16.0);
+        for role in [Role::Wordmark, Role::Hero] {
+            let height = scale.text(Weight::Bold, role).line_height();
+            assert!(
+                height <= size::TOP_BAR,
+                "{role:?} line height {height} does not fit the {} px top bar",
+                size::TOP_BAR
+            );
+        }
     }
 
     /// `apply` publishes the scale it resolved, clamped to the 11–16 ladder.
