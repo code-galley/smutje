@@ -8,7 +8,7 @@
 
 use egui::{Response, RichText, Stroke, Ui, vec2};
 
-use crate::theme::{self, Colors, radius, space};
+use crate::theme::{self, Colors, Role, Weight, radius, space};
 use crate::ui::primitives::{self, Avatar};
 
 /// Someone in this session.
@@ -134,14 +134,14 @@ impl<'a> TopBar<'a> {
 
 /// The wordmark: lowercase `smutje` followed by a solid accent block cursor.
 fn wordmark(ui: &mut Ui, compact: bool, colors: &Colors) {
+    let scale = theme::type_scale(ui.ctx());
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = space::XS;
         if !compact {
             ui.label(
-                RichText::new("smutje")
-                    .monospace()
-                    .strong()
-                    .size(16.0)
+                scale
+                    .text(Weight::Bold, Role::Wordmark)
+                    .rich("smutje")
                     .color(colors.text),
             );
         }

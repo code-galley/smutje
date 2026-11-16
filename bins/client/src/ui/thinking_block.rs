@@ -4,9 +4,9 @@
 //! Reasoning is dimmed and italic, collapsed by default once the answer has
 //! started, and summarised by how long it took.
 
-use egui::{RichText, Ui};
+use egui::Ui;
 
-use crate::theme::{Colors, space};
+use crate::theme::{self, Colors, Role, Weight, space};
 
 /// A reasoning block with a duration summary.
 #[derive(Debug, Clone)]
@@ -43,19 +43,26 @@ impl<'a> ThinkingBlock<'a> {
 
     /// Paints the block.
     pub fn show(self, ui: &mut Ui, colors: &Colors) {
+        let scale = theme::type_scale(ui.ctx());
         let summary = thinking_summary(self.seconds);
-        egui::CollapsingHeader::new(RichText::new(summary).small().color(colors.text_faint))
-            .id_salt("thinking")
-            .default_open(self.default_open)
-            .show(ui, |ui| {
-                ui.add_space(space::XXS);
-                ui.label(
-                    RichText::new(self.text)
-                        .small()
-                        .italics()
-                        .color(colors.text_faint),
-                );
-            });
+        egui::CollapsingHeader::new(
+            scale
+                .text(Weight::Regular, Role::Meta)
+                .rich(summary)
+                .color(colors.text_faint),
+        )
+        .id_salt("thinking")
+        .default_open(self.default_open)
+        .show(ui, |ui| {
+            ui.add_space(space::XXS);
+            // Dimmed reasoning is a real italic face, not a tessellator shear.
+            ui.label(
+                scale
+                    .italic(Role::Body)
+                    .rich(self.text)
+                    .color(colors.text_faint),
+            );
+        });
     }
 }
 

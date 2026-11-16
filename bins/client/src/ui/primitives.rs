@@ -6,7 +6,7 @@
 
 use egui::{Color32, Rect, Response, RichText, Stroke, Ui, vec2};
 
-use crate::theme::{self, Colors, radius, space};
+use crate::theme::{self, Colors, Role, Weight, radius, space};
 
 /// What a status dot reports.
 ///
@@ -163,11 +163,15 @@ pub fn on_fill(fill: Color32) -> Color32 {
 }
 
 /// An uppercase section label, e.g. "PROJECTS" or "CONTEXT".
+///
+/// §2.2 fixes the shape: 11 px, uppercase, 1 px letter-spacing, `text.muted`.
+/// Every screen shares this helper rather than re-deriving the shape.
 pub fn section_label(ui: &mut Ui, text: &str, colors: &Colors) {
+    let scale = theme::type_scale(ui.ctx());
     ui.label(
-        RichText::new(text.to_uppercase())
-            .small()
-            .strong()
+        scale
+            .text(Weight::Medium, Role::Label)
+            .rich(text.to_uppercase())
             .color(colors.text_muted),
     );
     ui.add_space(space::XXS);
@@ -180,12 +184,13 @@ pub fn tag_chip(ui: &mut Ui, text: &str, colors: &Colors) {
 
 /// A small filled chip.
 pub fn chip(ui: &mut Ui, text: &str, fg: Color32, bg: Color32) {
+    let scale = theme::type_scale(ui.ctx());
     egui::Frame::new()
         .fill(bg)
         .corner_radius(radius::CHIP)
         .inner_margin(theme::margin_xy(space::XS, space::XXS))
         .show(ui, |ui| {
-            ui.label(RichText::new(text).small().strong().color(fg));
+            ui.label(scale.text(Weight::Medium, Role::Label).rich(text).color(fg));
         });
 }
 
@@ -250,20 +255,22 @@ pub fn inset_bar(ui: &Ui, rect: Rect, color: Color32, width: f32) {
 ///
 /// The sign is part of the text, so the counts survive a greyscale print.
 pub fn diff_counts(ui: &mut Ui, added: u32, removed: u32, colors: &Colors) {
+    let scale = theme::type_scale(ui.ctx());
     ui.horizontal(|ui| {
         if added > 0 {
             ui.label(
-                RichText::new(format!("+{added}"))
-                    .small()
-                    .strong()
+                scale
+                    .text(Weight::Medium, Role::Meta)
+                    .rich(format!("+{added}"))
                     .color(colors.success),
             );
         }
         if removed > 0 {
+            // The design gives the removal count the heavier mark.
             ui.label(
-                RichText::new(format!("−{removed}"))
-                    .small()
-                    .strong()
+                scale
+                    .text(Weight::Bold, Role::Meta)
+                    .rich(format!("−{removed}"))
                     .color(colors.danger),
             );
         }
@@ -302,6 +309,26 @@ mod tests {
         for palette in [theme::dark(), theme::light()] {
             assert!(contrast(palette.accent_on, palette.accent) >= 4.5);
         }
+    }
+
+    /// The section label is §2.2's shape, asserted rather than eyeballed.
+    #[test]
+    fn section_labels_carry_one_pixel_of_letter_spacing() {
+        let text = theme::TypeScale::new(13.0).text(theme::Weight::Medium, theme::Role::Label);
+        assert!(
+            (text.letter_spacing() - 1.0).abs() < 0.001,
+            "a label resolved {} px of letter spacing, expected 1",
+            text.letter_spacing()
+        );
+        let expected = egui::RichText::new("PROJECTS")
+            .font(text.font_id())
+            .line_height(Some(text.line_height()))
+            .extra_letter_spacing(text.letter_spacing());
+        assert_eq!(
+            text.rich("PROJECTS"),
+            expected,
+            "Text::rich must carry the label's letter spacing"
+        );
     }
 
     fn contrast(a: Color32, b: Color32) -> f32 {
