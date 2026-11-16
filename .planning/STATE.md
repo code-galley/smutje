@@ -40,9 +40,9 @@ See: .planning/PROJECT.md (updated 2026-11-16)
 ## Current Position
 
 Phase: 01 (Typography and design tokens) — READY TO EXECUTE
-Plan: 0 of TBD in current phase
+Plan: 0 of 8 in current phase
 Status: Ready to execute
-Last activity: 2026-11-16 — Roadmap created from the 54 v1 requirements and the research synthesis
+Last activity: 2026-11-16 — Phase 1 planned: 8 plans across 7 waves (research, pattern map and validation strategy on disk)
 
 Progress: [░░░░░░░░░░] 0%
 
