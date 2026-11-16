@@ -7,7 +7,7 @@
 
 use egui::{RichText, Stroke, Ui};
 
-use crate::theme::{Colors, radius, space};
+use crate::theme::{self, Colors, Role, Weight, radius, space};
 use crate::ui::primitives;
 
 /// What the viewer chose.
@@ -78,11 +78,18 @@ impl<'a> PermissionPrompt<'a> {
     /// Paints the prompt and returns the answer the viewer picked, if any.
     pub fn show(self, ui: &mut Ui, colors: &Colors) -> Option<PermissionAnswer> {
         let mut picked = None;
+        let scale = theme::type_scale(ui.ctx());
         primitives::accent_card(colors).show(ui, |ui| {
-            ui.label(RichText::new(self.title).strong().color(colors.text));
             ui.label(
-                RichText::new(status_line(self.answered_by, self.answer))
-                    .small()
+                scale
+                    .text(Weight::Bold, Role::Body)
+                    .rich(self.title)
+                    .color(colors.text),
+            );
+            ui.label(
+                scale
+                    .text(Weight::Medium, Role::Meta)
+                    .rich(status_line(self.answered_by, self.answer))
                     .color(colors.accent_tint_text),
             );
             ui.add_space(space::XS);
@@ -107,9 +114,9 @@ impl<'a> PermissionPrompt<'a> {
                 for choice in choices {
                     let button = match choice {
                         PermissionAnswer::Once => egui::Button::new(
-                            RichText::new(choice.label())
-                                .small()
-                                .strong()
+                            scale
+                                .text(Weight::Bold, Role::Label)
+                                .rich(choice.label())
                                 .color(colors.accent_on),
                         )
                         .fill(colors.accent)

@@ -7,7 +7,7 @@
 
 use egui::{Response, RichText, Stroke, Ui};
 
-use crate::theme::{self, Colors, radius, space};
+use crate::theme::{self, Colors, Role, Weight, radius, space};
 use crate::ui::primitives;
 
 /// What the composer did this frame.
@@ -70,6 +70,7 @@ impl<'a> Composer<'a> {
     /// Paints the composer and reports what the viewer did.
     pub fn show(self, ui: &mut Ui, colors: &Colors) -> ComposerAction {
         let mut action = ComposerAction::default();
+        let scale = theme::type_scale(ui.ctx());
 
         if let Some(queued) = self.queued {
             ui.label(
@@ -92,7 +93,12 @@ impl<'a> Composer<'a> {
             .show(ui, |ui| {
                 ui.horizontal_top(|ui| {
                     if self.prompt_style {
-                        ui.label(RichText::new(">").monospace().strong().color(colors.accent));
+                        ui.label(
+                            scale
+                                .text(Weight::Bold, Role::Body)
+                                .rich(">")
+                                .color(colors.accent),
+                        );
                     }
                     ui.add_enabled(
                         self.enabled,
@@ -121,9 +127,9 @@ impl<'a> Composer<'a> {
                     }
                 } else {
                     let send = egui::Button::new(
-                        RichText::new("Send")
-                            .small()
-                            .strong()
+                        scale
+                            .text(Weight::Medium, Role::Label)
+                            .rich("Send")
                             .color(colors.accent_on),
                     )
                     .fill(colors.accent)

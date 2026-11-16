@@ -6,7 +6,7 @@
 
 use egui::{Response, RichText, Stroke, Ui};
 
-use crate::theme::{self, Colors, radius, size, space};
+use crate::theme::{self, Colors, Role, Weight, radius, size, space};
 use crate::ui::primitives::{StatusDot, StatusTone};
 
 /// Whether an executor can take the session.
@@ -78,6 +78,7 @@ impl<'a> ExecutorOption<'a> {
     /// Paints the row and returns its response; offline rows do not respond to
     /// clicks.
     pub fn show(self, ui: &mut Ui, colors: &Colors) -> Response {
+        let scale = theme::type_scale(ui.ctx());
         let selectable = self.state.selectable();
         let stroke = if self.selected {
             Stroke::new(size::EMPHASIS_STROKE, colors.accent)
@@ -108,7 +109,12 @@ impl<'a> ExecutorOption<'a> {
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.vertical(|ui| {
-                        ui.label(RichText::new(self.name).strong().color(ink));
+                        ui.label(
+                            scale
+                                .text(Weight::Medium, Role::Body)
+                                .rich(self.name)
+                                .color(ink),
+                        );
                         ui.label(RichText::new(self.detail).small().color(if selectable {
                             colors.text_muted
                         } else {

@@ -8,7 +8,7 @@
 
 use egui::{RichText, Ui};
 
-use crate::theme::{Colors, space};
+use crate::theme::{self, Colors, Role, Weight, space};
 
 /// One tool call rendered as `→ Verb target · detail`.
 #[derive(Debug, Clone)]
@@ -47,10 +47,16 @@ impl<'a> ToolLine<'a> {
 
     /// Paints the line.
     pub fn show(self, ui: &mut Ui, colors: &Colors) {
+        let scale = theme::type_scale(ui.ctx());
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = space::XS;
             ui.label(RichText::new("→").small().color(colors.text_faint));
-            ui.label(RichText::new(self.verb).small().strong().color(colors.info));
+            ui.label(
+                scale
+                    .text(Weight::Medium, Role::Code)
+                    .rich(self.verb)
+                    .color(colors.info),
+            );
             ui.label(RichText::new(self.target).small().color(colors.text));
             if let Some(detail) = self.detail {
                 ui.label(RichText::new("·").small().color(colors.text_faint));

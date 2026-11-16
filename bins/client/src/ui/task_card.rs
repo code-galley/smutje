@@ -6,7 +6,7 @@
 
 use egui::{RichText, Ui};
 
-use crate::theme::{Colors, space};
+use crate::theme::{self, Colors, Role, Weight, space};
 use crate::ui::primitives;
 
 /// Marker colour for subagent cards, matching the design's keyword violet.
@@ -35,11 +35,17 @@ impl<'a> TaskCard<'a> {
 
     /// Paints the card.
     pub fn show(self, ui: &mut Ui, colors: &Colors) {
+        let scale = theme::type_scale(ui.ctx());
         primitives::card(colors).show(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = space::XS;
                 ui.label(RichText::new("◆").small().color(TASK_MARKER));
-                ui.label(RichText::new("Task").small().strong().color(TASK_MARKER));
+                ui.label(
+                    scale
+                        .text(Weight::Bold, Role::Meta)
+                        .rich("Task")
+                        .color(TASK_MARKER),
+                );
                 ui.label(RichText::new(self.title).small().color(colors.text));
             });
             ui.label(

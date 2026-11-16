@@ -7,7 +7,7 @@
 
 use egui::{Response, RichText, Ui, vec2};
 
-use crate::theme::{self, Colors, radius, space};
+use crate::theme::{self, Colors, Role, Weight, radius, space};
 use crate::ui::primitives::{self, Avatar};
 
 /// The meta line above a person's message.
@@ -79,12 +79,13 @@ impl<'a> AgentMessageHeader<'a> {
 
     /// Paints the header.
     pub fn show(self, ui: &mut Ui, colors: &Colors) {
+        let scale = theme::type_scale(ui.ctx());
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = space::XS;
             ui.label(
-                RichText::new(self.mode)
-                    .small()
-                    .strong()
+                scale
+                    .text(Weight::Medium, Role::Meta)
+                    .rich(self.mode)
                     .color(colors.accent),
             );
             for part in ["smutje", self.model, self.time] {

@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! The build/plan segmented control (`docs/ui-design.md` §3).
 
-use egui::{RichText, Stroke, Ui};
+use egui::{Stroke, Ui};
 
-use crate::theme::{self, Colors, radius, space};
+use crate::theme::{self, Colors, Role, Weight, radius, space};
 
 /// Ground behind the active segment: the accent tint, warmed.
 const ACTIVE_GROUND: egui::Color32 = egui::Color32::from_rgb(0x2a, 0x1c, 0x17);
@@ -51,6 +51,7 @@ impl ModeToggle {
     /// Paints the toggle and returns the mode the viewer picked, if it changed.
     pub fn show(self, ui: &mut Ui, colors: &Colors) -> Option<AgentMode> {
         let mut picked = None;
+        let scale = theme::type_scale(ui.ctx());
         egui::Frame::new()
             .fill(colors.bg_raised)
             .stroke(Stroke::new(1.0, colors.border))
@@ -61,21 +62,23 @@ impl ModeToggle {
                     ui.spacing_mut().item_spacing.x = space::XXS;
                     for mode in AgentMode::all() {
                         let active = mode == self.mode;
-                        let button =
-                            egui::Button::new(RichText::new(mode.label()).small().strong().color(
-                                if active {
+                        let button = egui::Button::new(
+                            scale
+                                .text(Weight::Medium, Role::Label)
+                                .rich(mode.label())
+                                .color(if active {
                                     colors.accent
                                 } else {
                                     colors.text_muted
-                                },
-                            ))
-                            .fill(if active {
-                                active_ground(colors)
-                            } else {
-                                egui::Color32::TRANSPARENT
-                            })
-                            .stroke(Stroke::NONE)
-                            .corner_radius(radius::CHIP);
+                                }),
+                        )
+                        .fill(if active {
+                            active_ground(colors)
+                        } else {
+                            egui::Color32::TRANSPARENT
+                        })
+                        .stroke(Stroke::NONE)
+                        .corner_radius(radius::CHIP);
                         if ui.add(button).clicked() && !active {
                             picked = Some(mode);
                         }

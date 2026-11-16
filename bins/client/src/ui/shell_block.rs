@@ -6,7 +6,7 @@
 
 use egui::{RichText, Stroke, Ui};
 
-use crate::theme::{self, Colors, radius, space};
+use crate::theme::{self, Colors, Role, Weight, radius, space};
 
 /// A command, where it ran, and what it printed.
 #[derive(Debug, Clone)]
@@ -46,6 +46,7 @@ impl<'a> ShellBlock<'a> {
 
     /// Paints the block.
     pub fn show(self, ui: &mut Ui, colors: &Colors) {
+        let scale = theme::type_scale(ui.ctx());
         egui::Frame::new()
             .fill(colors.bg_terminal)
             .stroke(Stroke::new(1.0, colors.border))
@@ -54,8 +55,18 @@ impl<'a> ShellBlock<'a> {
             .show(ui, |ui| {
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing.x = space::XS;
-                    ui.label(RichText::new("$").monospace().strong().color(colors.accent));
-                    ui.label(RichText::new(self.command).monospace().color(colors.text));
+                    ui.label(
+                        scale
+                            .text(Weight::Bold, Role::Code)
+                            .rich("$")
+                            .color(colors.accent),
+                    );
+                    ui.label(
+                        scale
+                            .text(Weight::Medium, Role::Code)
+                            .rich(self.command)
+                            .color(colors.text),
+                    );
                     if let Some(meta) = self.meta {
                         ui.label(RichText::new("·").small().color(colors.text_faint));
                         ui.label(RichText::new(meta).small().color(colors.text_muted));
@@ -77,13 +88,7 @@ impl<'a> ShellBlock<'a> {
                     } else {
                         ("failed", colors.danger)
                     };
-                    ui.label(
-                        RichText::new(word)
-                            .monospace()
-                            .small()
-                            .strong()
-                            .color(color),
-                    );
+                    ui.label(scale.text(Weight::Bold, Role::Code).rich(word).color(color));
                 }
             });
     }
