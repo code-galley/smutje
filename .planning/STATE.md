@@ -3,16 +3,16 @@ gsd_state_version: "1.0"
 current_phase: 01
 current_phase_name: Typography and design tokens
 status: executing
-stopped_at: Phase 1 context gathered
-last_updated: "2026-11-16T21:04:26.656Z"
+stopped_at: Completed 01-01-PLAN.md
+last_updated: "2026-11-16T21:16:55.848Z"
 last_activity: 2026-11-16
-last_activity_desc: Roadmap created from the 54 v1 requirements and the research synthesis
-state_head: f4cd9658babcd7849b4a50998cb17c3569d20051
+last_activity_desc: Phase 01 execution started
+state_head: 06e5e12fbb16b4bde0101ac08af47268b4d906ce
 progress:
   total_phases: 9
   completed_phases: 0
   total_plans: 8
-  completed_plans: 0
+  completed_plans: 1
   percent: 0
 ---
 
@@ -35,14 +35,14 @@ progress:[░░░░░░░░░░] 0%
 See: .planning/PROJECT.md (updated 2026-11-16)
 
 **Core value:** Pick up the same session on any device and keep working — same conversation, same working copy, nothing lost in the handoff.
-**Current focus:** Phase 1 — Typography and design tokens
+**Current focus:** Phase 01 — Typography and design tokens
 
 ## Current Position
 
-Phase: 01 (Typography and design tokens) — READY TO EXECUTE
-Plan: 0 of 8 in current phase
+Phase: 01 (Typography and design tokens) — EXECUTING
+Plan: 2 of 8
 Status: Ready to execute
-Last activity: 2026-11-16 — Phase 1 planned: 8 plans across 7 waves (research, pattern map and validation strategy on disk)
+Last activity: 2026-11-16 — Phase 01 execution started
 
 Progress: [░░░░░░░░░░] 0%
 
@@ -64,6 +64,11 @@ Progress: [░░░░░░░░░░] 0%
 - Trend: —
 
 *Updated after each plan completion*
+**Per-Plan Metrics:**
+
+| Plan | Duration | Tasks | Files |
+|------|----------|-------|-------|
+| Phase 01 P01 | 10min | 3 tasks | 9 files |
 
 ## Accumulated Context
 
@@ -75,6 +80,10 @@ Decisions are logged in PROJECT.md Key Decisions table. Recent decisions affecti
 - Roadmap: zero protocol changes this milestone; the affordances that would need them are copy-edited out rather than faked.
 - Roadmap: Phase 8 (editor/terminal) is gated on a presence-caret spike — its scope is not fixed before that spike clears.
 - Roadmap: GSD phase numbers are milestone-scoped and unrelated to spec phases 1–9 in `docs/progress.md`.
+- [Phase 01]: Plan 01-01: weight is a family — one FontFamily::Name per weight, each repeating the full proportional fallback tail; Regular alone leads Proportional and Monospace (egui 0.37's FontId has no weight field).
+- [Phase 01]: Plan 01-01: Text derives Clone not Copy because epaint 0.37's FontId is not Copy; scale slots use Id::unique because Id::new is deprecated.
+- [Phase 01]: Plan 01-01: JetBrains Mono's four NL faces share vertical metrics, so a bold run is not taller than a regular one — the bold-fit test compares atlas footprints instead.
+- [Phase 01]: Plan 01-01: install_fonts is a wrapper in theme.rs over fonts::font_definitions(); a re-export used only from tests is an unused import in a bin crate.
 
 ### Pending Todos
 
@@ -97,6 +106,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-11-16T20:18:00.446Z
-Stopped at: Phase 1 context gathered
-Resume file: .planning/phases/01-typography-and-design-tokens/01-CONTEXT.md
+Last session: 2026-11-16T21:16:55.817Z
+Stopped at: Completed 01-01-PLAN.md
+Resume file: None

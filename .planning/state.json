@@ -6,7 +6,7 @@
     {
       "number": "1",
       "name": "Typography and design tokens",
-      "status": "pending"
+      "status": "in_progress"
     },
     {
       "number": "2",
@@ -54,5 +54,5 @@
     "label": "Advance to the next step",
     "reason": "Phase 1 of 9 · 0% · executing"
   },
-  "updated_at": "2026-11-16T21:04:26.670Z"
+  "updated_at": "2026-11-16T21:16:49.719Z"
 }
