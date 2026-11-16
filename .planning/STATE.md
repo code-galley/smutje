@@ -3,16 +3,16 @@ gsd_state_version: "1.0"
 current_phase: 01
 current_phase_name: Typography and design tokens
 status: executing
-stopped_at: Completed 01-01-PLAN.md
-last_updated: "2026-11-16T21:16:55.848Z"
+stopped_at: Completed 01-02-PLAN.md
+last_updated: "2026-11-16T21:24:49.807Z"
 last_activity: 2026-11-16
 last_activity_desc: Phase 01 execution started
-state_head: 06e5e12fbb16b4bde0101ac08af47268b4d906ce
+state_head: 33c9729df56399e31b920b4d1f216c2831ad747c
 progress:
   total_phases: 9
   completed_phases: 0
   total_plans: 8
-  completed_plans: 1
+  completed_plans: 2
   percent: 0
 ---
 
@@ -40,7 +40,7 @@ See: .planning/PROJECT.md (updated 2026-11-16)
 ## Current Position
 
 Phase: 01 (Typography and design tokens) — EXECUTING
-Plan: 2 of 8
+Plan: 3 of 8
 Status: Ready to execute
 Last activity: 2026-11-16 — Phase 01 execution started
 
@@ -69,6 +69,7 @@ Progress: [░░░░░░░░░░] 0%
 | Plan | Duration | Tasks | Files |
 |------|----------|-------|-------|
 | Phase 01 P01 | 10min | 3 tasks | 9 files |
+| Phase 01 P02 | 4min | 2 tasks | 12 files |
 
 ## Accumulated Context
 
@@ -84,6 +85,9 @@ Decisions are logged in PROJECT.md Key Decisions table. Recent decisions affecti
 - [Phase 01]: Plan 01-01: Text derives Clone not Copy because epaint 0.37's FontId is not Copy; scale slots use Id::unique because Id::new is deprecated.
 - [Phase 01]: Plan 01-01: JetBrains Mono's four NL faces share vertical metrics, so a bold run is not taller than a regular one — the bold-fit test compares atlas footprints instead.
 - [Phase 01]: Plan 01-01: install_fonts is a wrapper in theme.rs over fonts::font_definitions(); a re-export used only from tests is an unused import in a bin crate.
+- [Phase 01]: Plan 01-02: every emphasis in bins/client/src/ui is a real Weight at a Role; zero RichText::strong() remains, enforced by no_strong_in_ui.
+- [Phase 01]: Plan 01-02: diff_counts uses Role::Meta; shell_block ok/failed and permission_prompt Allow-once were the actual second strong() sites and got Bold/Code and Bold/Label.
+- [Phase 01]: Plan 01-02: rs_files_under lives in the cfg(test) ui::discipline module and is reused by plans 01-05 and 01-06.
 
 ### Pending Todos
 
@@ -106,6 +110,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-11-16T21:16:55.817Z
-Stopped at: Completed 01-01-PLAN.md
+Last session: 2026-11-16T21:24:49.776Z
+Stopped at: Completed 01-02-PLAN.md
 Resume file: None
