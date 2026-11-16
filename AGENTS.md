@@ -4,9 +4,10 @@
 A self-hosted, all-Rust coding-agent harness: an axum server (Docker/Podman, Postgres, Traefik) plus egui/eframe clients for desktop, web (WASM), Android, and iOS. Compatible with OpenCode config, agents, commands, themes, permissions, MCP, LSP, and plugins. Full spec: docs/spec.md.
 
 ## How to work
-- Work phase by phase from docs/spec.md. Never start a phase before the previous phase's acceptance check passes.
+- The product contract is `docs/spec.md`. **Current work is planned and tracked in `.planning/ROADMAP.md`** (GSD); its phase numbers are milestone-scoped and unrelated to the spec phase numbers. `docs/progress.md` is the record of spec phases 1–9, which are shipped.
+- Never start a phase before the previous phase's acceptance check passes.
 - UI work follows docs/ui-design.md; its §8 is the build order and it wins over the spec on visual detail.
-- Within a phase, follow its task list in order; tick tasks in docs/progress.md as you finish them.
+- Within a phase, follow its task list in order; GSD keeps state in `.planning/STATE.md`, and `docs/progress.md` stays the historical record for spec phases.
 - Keep changes small and focused; one task per change, with tests.
 - Run every Cargo command through `mbx` (`mbx build`, `mbx test`, `mbx clippy`, `mbx fmt`, `mbx run`, `mbx deny`). `target/` is a symlink into mbx's cache and the Cargo shim is not installed, so plain `cargo` runs outside mbx's accounting and its gc can evict the live target directory mid-build. Use `mbx clean`, never `cargo clean`.
 - Before finishing any task run: mbx fmt --all, mbx clippy --workspace --all-targets -- -D warnings, mbx test --workspace, and the wasm32 check for protocol and client.

@@ -863,3 +863,22 @@ Two smaller traps surfaced while wiring it:
   own cargo from `$CARGO` — so mbx invoked itself and failed with
   "metadata probing failed". Both handoff and cross-machine scripts now keep
   the wrapper in a private `cargo_cmd` variable and `unset CARGO`.
+
+## 2026-11-16 — GSD plans current work; the spec stays the product contract
+
+Three documents could each claim to say what to build next: `docs/spec.md`
+(product contract, phases 1–10), `docs/progress.md` (the record of phases 1–9,
+all shipped) and now `.planning/ROADMAP.md` (GSD's plan for the UI-contract
+milestone). The user chose one driver: the GSD roadmap governs current work,
+the spec remains the contract for what the product is, and `progress.md` is
+history.
+
+`AGENTS.md` is amended accordingly. Its first rule no longer says "work phase
+by phase from spec.md" — that instruction produced the shipped phases and
+would now conflict with the roadmap. GSD's phase numbers are milestone-scoped
+and start at 1, so a bare "Phase 1" is ambiguous: the roadmap says "Phase 1"
+and the history says "spec phase 1". The roadmap states this explicitly.
+
+The `.planning/` tree is committed (codebase map, research, PROJECT.md,
+REQUIREMENTS.md, ROADMAP.md, STATE.md) because `commit_docs` is on and the
+planning is worth reviewing in history alongside the code.
