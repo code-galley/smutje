@@ -44,13 +44,26 @@ Nine phases that finish `docs/ui-design.md` §8 steps 2, 3, 4 and 7 by composing
   5. The gallery still renders correctly in both themes at 1440 and 390 with the new metrics — no regression from the type and spacing change.
 **Plans:** 8 plans
 Plans:
+**Wave 1**
 - [ ] 01-01-PLAN.md — Bundle the four JetBrains Mono NL faces, the weight families and the role ramp, proven end to end in the gallery
+
+**Wave 2** *(blocked on Wave 1 completion)*
 - [ ] 01-02-PLAN.md — Migrate every `ui/` weight call site onto roles and forbid `strong()` with a source scan
+
+**Wave 3** *(blocked on Wave 2 completion)*
 - [ ] 01-03-PLAN.md — Three measured accent swatches, the corrected palette, the phone step and the applied-theme key
-- [ ] 01-04-PLAN.md — The contrast matrix as a declared-grounds table with a completeness assertion
 - [ ] 01-05-PLAN.md — Remove the two orphan colours and enforce FOUND-05 with a source scan
+
+**Wave 4** *(blocked on Wave 3 completion)*
+- [ ] 01-04-PLAN.md — The contrast matrix as a declared-grounds table with a completeness assertion
+
+**Wave 5** *(blocked on Wave 4 completion)*
 - [ ] 01-06-PLAN.md — The thirteen-rung spacing scale, the closed §2.3 table and the value-preserving rename
+
+**Wave 6** *(blocked on Wave 5 completion)*
 - [ ] 01-07-PLAN.md — The glyph probe, the wasm panic `<pre>` and the uncovered-glyph swap
+
+**Wave 7** *(blocked on Wave 6 completion)*
 - [ ] 01-08-PLAN.md — The four-case gallery pass, the measured wasm cost, the docs and `SKELETON.md`
 **UI hint**: yes
 **Notes**: JetBrains Mono **NL** faces only (no ligatures this milestone; a later swap is an asset change plus an overlay-test re-run). No CJK face and no Nerd Font symbols bundled — the `has_glyphs` test decides whether the browser gap is real, with a subset CJK face pre-authorised as the contingency. Decide the accent question here: either a runtime `Colors::with_accent` with an explicit `is_dark` flag and a three-swatch contrast loop, or "accent fixed this milestone" recorded. Record in `docs/decisions.md`: §2.2 shaping correction (harfrust, no cosmic-text/parley), no Nerd Font, NL faces, accent scope, and the measured font-size cost.

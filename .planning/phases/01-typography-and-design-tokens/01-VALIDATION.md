@@ -60,7 +60,7 @@ Populated by the planner. The requirement → proof mapping fixed by research:
 
 ## Wave 0 Requirements
 
-- [ ] `bins/client/src/theme.rs` `#[cfg(test)]` — grow `text_tokens_meet_contrast_floor` into the declared-grounds table + completeness assertion (FOUND-07/D-15), add the three-swatch loop (D-01) and the eight-colour syntax matrix (D-17).
+- `bins/client/src/theme.rs` `#[cfg(test)]` — replace `text_tokens_meet_contrast_floor` with the declared-grounds table tests: `every_text_token_clears_4_5_on_its_declared_grounds`, `every_text_token_and_ground_appears_in_the_contrast_table` (FOUND-07/D-15), the three-swatch loop (D-01) and `every_syntax_colour_clears_4_5_on_the_code_grounds` (D-17).
 - [ ] `bins/client/src/theme.rs` — `weights_are_distinct_families` (three `FontFamily::Name` values differ; Regular alone leads `Proportional`/`Monospace`) and `named_families_repeat_the_fallback_tail`.
 - [ ] a new source-scan test (D-12) — recursive walk from `env!("CARGO_MANIFEST_DIR")/src`; allowlist `theme.rs` + `ui_terminal.rs`; assert the `Color32::from_rgb` count and that `space::{XXS,XS,SM,MD,LG,XL}` no longer occur.
 - [ ] `bins/client/src/ui/gallery.rs` — add the 1440×900 case and light-at-390 to `lay_out` (`gallery.rs:412-432`); it must keep clearing `textures_delta` or epaint panics.
