@@ -629,4 +629,111 @@ mod tests {
             serde_json::from_str("\"artboard_dark\"").expect("artboard_dark");
         assert_eq!(artboard_dark, ThemeChoice::Dark);
     }
+
+    /// §2.2's ladder is one ratio table over a single body size (D-05/D-06).
+    #[test]
+    fn role_sizes_follow_the_design_ratios() {
+        let scale = TypeScale::new(13.0);
+        for (role, expected) in [
+            (Role::Label, 11.0),
+            (Role::Meta, 11.0),
+            (Role::Code, 12.0),
+            (Role::Body, 13.0),
+            (Role::Wordmark, 16.0),
+            (Role::DialogTitle, 18.0),
+            (Role::PageTitle, 20.0),
+            (Role::Hero, 24.0),
+        ] {
+            let size = scale.text(Weight::Regular, role).font_id().size;
+            assert!(
+                (size - expected).abs() < 0.001,
+                "{role:?} resolved {size} at base 13, expected {expected}"
+            );
+        }
+        assert!(
+            (scale.text(Weight::Regular, Role::Body).font_id().size - 13.0).abs() < 0.001,
+            "the body role at the default base is the body size"
+        );
+    }
+
+    /// A small preference must not produce a sub-pixel font, and the largest
+    /// role must stay inside the bar it is drawn in.
+    #[test]
+    fn a_role_never_resolves_below_nine_points() {
+        for base in [11.0, 13.0, 16.0] {
+            let scale = TypeScale::new(base);
+            for role in Role::ALL {
+                let size = scale.text(Weight::Regular, role).font_id().size;
+                assert!(size >= 9.0, "{role:?} resolved {size} at base {base}");
+            }
+        }
+        let hero = TypeScale::new(16.0)
+            .text(Weight::Regular, Role::Hero)
+            .font_id()
+            .size;
+        assert!(hero <= 30.0, "hero resolved {hero} at base 16");
+    }
+
+    /// Line height and letter spacing are properties of the role (D-08).
+    #[test]
+    fn line_heights_and_letter_spacing_come_from_the_role() {
+        let scale = TypeScale::new(13.0);
+        for role in Role::ALL {
+            let text = scale.text(Weight::Regular, role);
+            let size = text.font_id().size;
+            let ratio = if role == Role::Code { 1.7 } else { 1.6 };
+            assert!(
+                (text.line_height() - size * ratio).abs() <= 0.5,
+                "{role:?} line height {} is not {ratio} x {size}",
+                text.line_height()
+            );
+            let spacing = if role == Role::Label { 1.0 } else { 0.0 };
+            assert!(
+                (text.letter_spacing() - spacing).abs() < 0.001,
+                "{role:?} letter spacing is {}, expected {spacing}",
+                text.letter_spacing()
+            );
+        }
+    }
+
+    /// A zero-length label is a legal call site and keeps its resolved font.
+    #[test]
+    fn rich_text_keeps_the_resolved_font() {
+        let text = TypeScale::new(13.0).text(Weight::Medium, Role::Label);
+        let font = text.font_id();
+        let rich = text.rich("");
+        assert_eq!(rich.text, "");
+        assert_eq!(rich.size, Some(font.size));
+        assert_eq!(rich.family, Some(font.family));
+    }
+
+    /// `apply` publishes the scale it resolved, clamped to the 11–16 ladder.
+    #[test]
+    fn apply_clamps_the_preference_to_the_ladder() {
+        let ctx = egui::Context::default();
+        let _ = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1280.0, 900.0),
+                )),
+                ..Default::default()
+            },
+            |_| {},
+        );
+        assert!(
+            (type_scale(&ctx).base() - 13.0).abs() < 0.001,
+            "an unapplied context falls back to the default base"
+        );
+        apply(&ctx, ThemeChoice::Dark, 20.0);
+        assert!(
+            (type_scale(&ctx).base() - 16.0).abs() < 0.001,
+            "the preference was not clamped to 16"
+        );
+        apply(&ctx, ThemeChoice::Dark, 4.0);
+        assert!(
+            (type_scale(&ctx).base() - 11.0).abs() < 0.001,
+            "the preference was not floored at 11"
+        );
+    }
 }
