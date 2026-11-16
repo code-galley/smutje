@@ -452,9 +452,236 @@ impl Weight {
     }
 }
 
+/// The smallest point size any role may resolve to.
+const MIN_POINTS: f32 = 9.0;
+
+/// The narrowest window still laid out as a desktop: below it the phone step
+/// adds a point to the base, which is where §2.2's 14 px phone body comes from.
+const PHONE_WIDTH: f32 = 600.0;
+
+/// The eight roles `docs/ui-design.md` §2.2 names.
+///
+/// A call site names a role, never a number: `scale.text(Weight::Medium,
+/// Role::Label)`. The list is closed — adding a variant breaks every exhaustive
+/// match over it, including the gallery's role ladder.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(
+    not(test),
+    allow(
+        dead_code,
+        reason = "the gallery ladder constructs every role next task"
+    )
+)]
+pub enum Role {
+    /// 11 px uppercase section label ("PROJECTS", "CONTEXT").
+    Label,
+    /// 11 px metadata: timestamps, counts, a row's second line.
+    Meta,
+    /// 12 px code in cards, diffs and the terminal.
+    Code,
+    /// 13 px body text at the default base.
+    Body,
+    /// 16 px logo wordmark.
+    Wordmark,
+    /// 18 px dialog titles.
+    DialogTitle,
+    /// 20 px page titles.
+    PageTitle,
+    /// 24 px hero headings.
+    Hero,
+}
+
+impl Role {
+    /// Every role, in ladder order.
+    #[cfg_attr(not(test), allow(dead_code, reason = "used by the gallery ladder"))]
+    pub const ALL: [Self; 8] = [
+        Self::Label,
+        Self::Meta,
+        Self::Code,
+        Self::Body,
+        Self::Wordmark,
+        Self::DialogTitle,
+        Self::PageTitle,
+        Self::Hero,
+    ];
+
+    /// §2.2's size as a fraction of the 13 px default (D-05).
+    #[must_use]
+    pub const fn ratio(self) -> f32 {
+        match self {
+            Self::Label | Self::Meta => 11.0 / 13.0,
+            Self::Code => 12.0 / 13.0,
+            Self::Body => 1.0,
+            Self::Wordmark => 16.0 / 13.0,
+            Self::DialogTitle => 18.0 / 13.0,
+            Self::PageTitle => 20.0 / 13.0,
+            Self::Hero => 24.0 / 13.0,
+        }
+    }
+
+    /// D-08: prose sits on 1.6, code and diffs on 1.7.
+    #[must_use]
+    pub const fn line_ratio(self) -> f32 {
+        match self {
+            Self::Code => 1.7,
+            _ => 1.6,
+        }
+    }
+
+    /// §2.2: section labels carry 1 px letter-spacing; nothing else does.
+    #[must_use]
+    pub const fn letter_spacing(self) -> f32 {
+        match self {
+            Self::Label => 1.0,
+            _ => 0.0,
+        }
+    }
+
+    /// The role's size at a base, rounded to whole points and floored.
+    fn size(self, base: f32) -> f32 {
+        (base * self.ratio()).round().max(MIN_POINTS)
+    }
+}
+
+/// One resolved role on one scale: a font, a line height, letter spacing.
+///
+/// `Clone` rather than `Copy` because [`FontId`] is not `Copy` in egui 0.37 —
+/// its [`FontFamily::Name`] holds an `Arc<str>`.
+#[derive(Debug, Clone)]
+pub struct Text {
+    font_id: FontId,
+    line_height: f32,
+    letter_spacing: f32,
+}
+
+impl Text {
+    /// The [`egui::RichText`] a label wants, with the text left to the caller.
+    #[must_use]
+    #[cfg_attr(not(test), allow(dead_code, reason = "first consumer is the gallery"))]
+    pub fn rich(self, text: impl Into<String>) -> egui::RichText {
+        egui::RichText::new(text.into())
+            .font(self.font_id)
+            .line_height(Some(self.line_height))
+            .extra_letter_spacing(self.letter_spacing)
+    }
+
+    /// The resolved font, for painters, galleys and the style map.
+    #[must_use]
+    pub fn font_id(&self) -> FontId {
+        self.font_id.clone()
+    }
+
+    /// The resolved line height in points.
+    #[must_use]
+    #[cfg_attr(not(test), allow(dead_code, reason = "read by tests and painters"))]
+    pub fn line_height(&self) -> f32 {
+        self.line_height
+    }
+
+    /// The resolved extra letter spacing in points.
+    #[must_use]
+    #[cfg_attr(not(test), allow(dead_code, reason = "read by tests and painters"))]
+    pub fn letter_spacing(&self) -> f32 {
+        self.letter_spacing
+    }
+
+    /// The same size with a different line-height ratio.
+    ///
+    /// Phase 8's editor asks for 1.85 without reopening the role table (D-08).
+    #[must_use]
+    #[allow(dead_code, reason = "first consumer is the editor in Phase 8")]
+    pub fn with_line_ratio(mut self, ratio: f32) -> Self {
+        self.line_height = (self.font_id.size * ratio).round();
+        self
+    }
+}
+
+/// The body-size preference resolved into §2.2's whole ramp.
+///
+/// Read it once per screen — `let scale = theme::type_scale(ui.ctx());` — then
+/// ask for a [`Text`] per (weight, role) pair. Pure and `Copy`, so a test can
+/// build any base without touching the context.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TypeScale {
+    base: f32,
+}
+
+impl TypeScale {
+    /// The default base: §2.2's 13 px desktop body.
+    #[cfg_attr(not(test), allow(dead_code, reason = "read by type_scale's fallback"))]
+    pub const DEFAULT_BASE: Self = Self { base: 13.0 };
+
+    /// A scale over a base size, in points.
+    #[must_use]
+    pub const fn new(base: f32) -> Self {
+        Self { base }
+    }
+
+    /// The base body size this scale resolves from.
+    #[must_use]
+    #[cfg_attr(
+        not(test),
+        allow(dead_code, reason = "read by tests and later screens")
+    )]
+    pub const fn base(self) -> f32 {
+        self.base
+    }
+
+    /// The resolved text tokens for a weight and a role.
+    #[must_use]
+    pub fn text(&self, weight: Weight, role: Role) -> Text {
+        let size = role.size(self.base);
+        Text {
+            font_id: FontId::new(size, weight.family()),
+            line_height: (size * role.line_ratio()).round(),
+            letter_spacing: role.letter_spacing(),
+        }
+    }
+
+    /// The role's size in the bundled italic face.
+    ///
+    /// `RichText::italics()` is a tessellator shear; this is a real face (D-09).
+    #[must_use]
+    #[allow(dead_code, reason = "first consumer is ThinkingBlock in plan 01-02")]
+    pub fn italic(&self, role: Role) -> Text {
+        let mut text = self.text(Weight::Regular, role);
+        text.font_id = FontId::new(
+            text.font_id.size,
+            FontFamily::Name(fonts::ITALIC_FAMILY.into()),
+        );
+        text
+    }
+}
+
+/// The context slot the resolved scale is published in.
+///
+/// `Id::new` is deprecated in egui 0.37; `Id::unique` is its replacement.
+fn scale_id() -> egui::Id {
+    egui::Id::unique("smutje-type-scale")
+}
+
+/// The type scale [`apply`] installed for this context.
+///
+/// Falls back to [`TypeScale::DEFAULT_BASE`] before `apply` has run, so a
+/// component rendered by a test needs no setup.
+#[must_use]
+#[cfg_attr(not(test), allow(dead_code, reason = "first consumer is the gallery"))]
+pub fn type_scale(ctx: &egui::Context) -> TypeScale {
+    ctx.data(|data| data.get_temp::<TypeScale>(scale_id()))
+        .unwrap_or(TypeScale::DEFAULT_BASE)
+}
+
 /// Applies theme choice, palette, and type scale.
 pub fn apply(ctx: &egui::Context, choice: ThemeChoice, font_size: f32) {
-    let font_size = font_size.clamp(10.0, 22.0);
+    let base = font_size.clamp(11.0, 16.0)
+        + if ctx.viewport_rect().width() < PHONE_WIDTH {
+            1.0
+        } else {
+            0.0
+        };
+    let scale = TypeScale::new(base);
+    ctx.data_mut(|data| data.insert_temp(scale_id(), scale));
+
     ctx.set_theme(choice.preference());
 
     let mut dark_visuals = Visuals::dark();
@@ -465,27 +692,29 @@ pub fn apply(ctx: &egui::Context, choice: ThemeChoice, font_size: f32) {
     style_visuals(&mut light_visuals, &light(), false);
     ctx.set_visuals_of(Theme::Light, light_visuals);
 
+    // The five style entries feed egui's own widgets; every other call site
+    // asks the scale for a role. Nothing here is a literal size (D-05).
     ctx.all_styles_mut(|style| {
         style.text_styles = [
             (
                 TextStyle::Heading,
-                FontId::new(font_size + 5.0, FontFamily::Proportional),
+                scale.text(Weight::Bold, Role::PageTitle).font_id(),
             ),
             (
                 TextStyle::Body,
-                FontId::new(font_size, FontFamily::Proportional),
+                scale.text(Weight::Regular, Role::Body).font_id(),
             ),
             (
                 TextStyle::Monospace,
-                FontId::new(font_size, FontFamily::Monospace),
+                scale.text(Weight::Regular, Role::Code).font_id(),
             ),
             (
                 TextStyle::Button,
-                FontId::new(font_size, FontFamily::Proportional),
+                scale.text(Weight::Medium, Role::Body).font_id(),
             ),
             (
                 TextStyle::Small,
-                FontId::new((font_size - 1.5).max(8.0), FontFamily::Proportional),
+                scale.text(Weight::Regular, Role::Label).font_id(),
             ),
         ]
         .into();
@@ -700,18 +929,20 @@ mod tests {
     #[test]
     fn rich_text_keeps_the_resolved_font() {
         let text = TypeScale::new(13.0).text(Weight::Medium, Role::Label);
-        let font = text.font_id();
+        let expected = egui::RichText::new("")
+            .font(text.font_id())
+            .line_height(Some(text.line_height()))
+            .extra_letter_spacing(text.letter_spacing());
         let rich = text.rich("");
-        assert_eq!(rich.text, "");
-        assert_eq!(rich.size, Some(font.size));
-        assert_eq!(rich.family, Some(font.family));
+        assert_eq!(rich.text(), "");
+        assert_eq!(rich, expected, "the resolved font, line height and spacing");
     }
 
     /// `apply` publishes the scale it resolved, clamped to the 11–16 ladder.
     #[test]
     fn apply_clamps_the_preference_to_the_ladder() {
         let ctx = egui::Context::default();
-        let _ = ctx.run_ui(
+        let mut output = ctx.run_ui(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,
@@ -721,6 +952,7 @@ mod tests {
             },
             |_| {},
         );
+        output.textures_delta.clear();
         assert!(
             (type_scale(&ctx).base() - 13.0).abs() < 0.001,
             "an unapplied context falls back to the default base"

@@ -800,7 +800,7 @@ impl ClientApp {
         ui.add_space(space::XS);
         components::section(ui, "Type", colors);
         let response = ui.add(
-            Slider::new(&mut self.persisted.font_size, 10.0..=20.0)
+            Slider::new(&mut self.persisted.font_size, 11.0..=16.0)
                 .step_by(0.5)
                 .text("body size (px)"),
         );
@@ -809,9 +809,13 @@ impl ClientApp {
         }
         components::hint(
             ui,
-            "The client is monospace-first; the bundled Hack face is used for both UI and code.",
+            "JetBrains Mono NL, three weights. The size scales the whole ramp: labels, \
+             code, body, titles.",
             colors,
         );
+        // The terminal's font size is not part of the prose ramp: it sizes a
+        // character grid, keeps its own 9–20 range and is deliberately not
+        // clamped by the type scale (D-11). Do not unify the two numbers.
 
         ui.add_space(space::MD);
         ui.separator();
