@@ -151,6 +151,54 @@ impl ThemeChoice {
     }
 }
 
+/// A user-selectable accent swatch (`docs/ui-design.md` §2.1, D-01/D-02).
+///
+/// Each swatch carries an explicit dark and light hex measured against the
+/// real grounds; [`Colors::with_accent`] holds the measured table. The
+/// persisted preference stores one of these and the gallery row lists
+/// [`AccentSwatch::ALL`]; a swatch is always identified by its label as well
+/// as its colour.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum AccentSwatch {
+    /// The design's rust accent — the palettes `dark()`/`light()` carry it.
+    #[default]
+    Rust,
+    /// A brighter ember.
+    Ember,
+    /// A deeper clay.
+    Clay,
+}
+
+impl AccentSwatch {
+    /// Every swatch, in settings/gallery order.
+    pub const ALL: [Self; 3] = [Self::Rust, Self::Ember, Self::Clay];
+
+    /// Short label for the settings row and the gallery swatch.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Rust => "Rust",
+            Self::Ember => "Ember",
+            Self::Clay => "Clay",
+        }
+    }
+
+    /// One line describing the swatch, for the settings form.
+    #[must_use]
+    #[cfg_attr(
+        not(test),
+        allow(dead_code, reason = "the Phase 6 settings form reads it")
+    )]
+    pub const fn description(self) -> &'static str {
+        match self {
+            Self::Rust => "The design's rust accent.",
+            Self::Ember => "A brighter, warmer take on the rust.",
+            Self::Clay => "A deeper, earthier take on the rust.",
+        }
+    }
+}
+
 /// Brand navy from the artboard; the light theme's ink.
 pub const BRAND_NAVY: Color32 = Color32::from_rgb(0x14, 0x21, 0x3d);
 /// Brand cream from the artboard; the light theme's paper.
@@ -220,6 +268,21 @@ pub struct Colors {
     pub user_bubble: Color32,
     /// Inset bar on user messages in the agent chat.
     pub user_bar: Color32,
+}
+
+impl Colors {
+    /// Re-colours the four accent fields to a swatch (D-01/D-02/D-03).
+    ///
+    /// Only `accent`, `accent_tint`, `accent_tint_text` and `accent_on`
+    /// change; every other field stays byte-identical to the palette the call
+    /// started from. `accent_on` is an explicit per-swatch value chosen by
+    /// rule — the higher-contrast of the theme's `bg_app` and white on that
+    /// accent — pinned by tests rather than re-derived per frame.
+    #[must_use]
+    pub fn with_accent(self, swatch: AccentSwatch, is_dark: bool) -> Self {
+        let _ = (swatch, is_dark);
+        self
+    }
 }
 
 /// Syntax highlighting colours for the active theme.
@@ -1013,5 +1076,248 @@ mod tests {
             (type_scale(&ctx).base() - 11.0).abs() < 0.001,
             "the preference was not floored at 11"
         );
+    }
+
+    /// Every `Colors` field, paired with its name, so a new field breaks the
+    /// byte-identity assertions here instead of drifting past them.
+    fn color_fields(colors: &Colors) -> [(&'static str, Color32); 28] {
+        [
+            ("bg_app", colors.bg_app),
+            ("bg_panel", colors.bg_panel),
+            ("bg_raised", colors.bg_raised),
+            ("bg_terminal", colors.bg_terminal),
+            ("bg_muted", colors.bg_muted),
+            ("border", colors.border),
+            ("border_strong", colors.border_strong),
+            ("text", colors.text),
+            ("text_muted", colors.text_muted),
+            ("text_faint", colors.text_faint),
+            ("accent", colors.accent),
+            ("accent_tint", colors.accent_tint),
+            ("accent_tint_text", colors.accent_tint_text),
+            ("accent_on", colors.accent_on),
+            ("success", colors.success),
+            ("success_bg", colors.success_bg),
+            ("success_fg", colors.success_fg),
+            ("success_button_bg", colors.success_button_bg),
+            ("success_button_fg", colors.success_button_fg),
+            ("danger", colors.danger),
+            ("danger_bg", colors.danger_bg),
+            ("danger_fg", colors.danger_fg),
+            ("danger_border", colors.danger_border),
+            ("warning", colors.warning),
+            ("info", colors.info),
+            ("info_bg", colors.info_bg),
+            ("user_bubble", colors.user_bubble),
+            ("user_bar", colors.user_bar),
+        ]
+    }
+
+    /// D-01/D-02: exactly three named swatches, Rust is the default, and each
+    /// carries a distinct label with a one-line description for the settings
+    /// form.
+    #[test]
+    fn the_swatch_table_has_three_entries_with_rust_as_default() {
+        assert_eq!(AccentSwatch::ALL.len(), 3);
+        assert_eq!(AccentSwatch::default(), AccentSwatch::Rust);
+        let labels: Vec<&str> = AccentSwatch::ALL.iter().map(|s| s.label()).collect();
+        for (index, label) in labels.iter().enumerate() {
+            assert!(!label.is_empty());
+            assert!(
+                !labels[..index].contains(label),
+                "duplicate swatch label {label}"
+            );
+        }
+        for swatch in AccentSwatch::ALL {
+            assert!(!swatch.description().is_empty());
+            assert!(
+                !swatch.description().contains('\n'),
+                "{swatch:?} description must be one line"
+            );
+        }
+    }
+
+    /// The measured swatch table (D-02), verbatim: accent, accent_tint,
+    /// accent_tint_text and accent_on per swatch per theme.
+    #[test]
+    fn the_swatches_are_the_measured_hexes() {
+        let rgb = Color32::from_rgb;
+        let cases: [(AccentSwatch, bool, [Color32; 4]); 6] = [
+            (AccentSwatch::Rust, true, [
+                rgb(0xe0, 0x6a, 0x34),
+                rgb(0x22, 0x17, 0x0f),
+                rgb(0xe3, 0xc3, 0xb3),
+                rgb(0x0b, 0x12, 0x22),
+            ]),
+            (AccentSwatch::Rust, false, [
+                rgb(0xb7, 0x41, 0x0e),
+                rgb(0xfb, 0xed, 0xe4),
+                rgb(0x8a, 0x3a, 0x17),
+                Color32::WHITE,
+            ]),
+            (AccentSwatch::Ember, true, [
+                rgb(0xf0, 0x8a, 0x4b),
+                rgb(0x2a, 0x1a, 0x10),
+                rgb(0xf3, 0xc9, 0xb0),
+                rgb(0x0b, 0x12, 0x22),
+            ]),
+            (AccentSwatch::Ember, false, [
+                rgb(0xa8, 0x44, 0x18),
+                rgb(0xfb, 0xee, 0xe2),
+                rgb(0x7a, 0x30, 0x10),
+                Color32::WHITE,
+            ]),
+            (AccentSwatch::Clay, true, [
+                rgb(0xd9, 0x6a, 0x38),
+                rgb(0x2a, 0x16, 0x0c),
+                rgb(0xf0, 0xc4, 0xad),
+                rgb(0x0b, 0x12, 0x22),
+            ]),
+            (AccentSwatch::Clay, false, [
+                rgb(0x9c, 0x44, 0x18),
+                rgb(0xfa, 0xed, 0xe0),
+                rgb(0x76, 0x2f, 0x0d),
+                Color32::WHITE,
+            ]),
+        ];
+        for (swatch, dark_flag, [accent, tint, tint_text, on]) in cases {
+            let base = if dark_flag { dark() } else { light() };
+            let palette = base.with_accent(swatch, dark_flag);
+            assert_eq!(
+                (palette.accent, palette.accent_tint, palette.accent_tint_text, palette.accent_on),
+                (accent, tint, tint_text, on),
+                "{swatch:?} (dark={dark_flag}) is not the measured row"
+            );
+        }
+    }
+
+    /// `with_accent` recolours exactly the four accent fields (D-01/D-03).
+    #[test]
+    fn with_accent_keeps_the_grounds() {
+        for swatch in AccentSwatch::ALL {
+            for (base, dark_flag) in [(dark(), true), (light(), false)] {
+                let patched = base.with_accent(swatch, dark_flag);
+                for ((name, before), (_, after)) in
+                    color_fields(&base).into_iter().zip(color_fields(&patched))
+                {
+                    match name {
+                        "accent" | "accent_tint" | "accent_tint_text" | "accent_on" => {}
+                        _ => assert_eq!(
+                            before, after,
+                            "{swatch:?} (dark={dark_flag}) changed non-accent field {name}"
+                        ),
+                    }
+                }
+            }
+        }
+    }
+
+    /// Rust is the accent the design started from: recolouring to it is the
+    /// identity on both palettes, including `accent_on` (D-02/D-03).
+    #[test]
+    fn with_accent_of_rust_is_field_identical_to_the_palettes() {
+        for ((name, rust), (_, plain)) in
+            color_fields(&dark().with_accent(AccentSwatch::Rust, true))
+                .into_iter()
+                .zip(color_fields(&dark()))
+        {
+            assert_eq!(rust, plain, "dark field {name} diverges from Rust");
+        }
+        for ((name, rust), (_, plain)) in
+            color_fields(&light().with_accent(AccentSwatch::Rust, false))
+                .into_iter()
+                .zip(color_fields(&light()))
+        {
+            assert_eq!(rust, plain, "light field {name} diverges from Rust");
+        }
+    }
+
+    /// Recolouring never touches `bg_app`, so the palettes stay distinguishable.
+    #[test]
+    fn is_dark_still_distinguishes_every_swatch() {
+        for swatch in AccentSwatch::ALL {
+            assert!(
+                is_dark(&dark().with_accent(swatch, true)),
+                "{swatch:?} on dark"
+            );
+            assert!(
+                !is_dark(&light().with_accent(swatch, false)),
+                "{swatch:?} on light"
+            );
+        }
+    }
+
+    /// D-16's floor for every swatch on every text ground, both themes.
+    #[test]
+    fn every_swatch_clears_4_5_on_every_ground() {
+        for swatch in AccentSwatch::ALL {
+            for (base, dark_flag, theme_name) in
+                [(dark(), true, "dark"), (light(), false, "light")]
+            {
+                let palette = base.with_accent(swatch, dark_flag);
+                for (ground_name, ground) in [
+                    ("bg_app", palette.bg_app),
+                    ("bg_panel", palette.bg_panel),
+                    ("bg_raised", palette.bg_raised),
+                    ("bg_terminal", palette.bg_terminal),
+                ] {
+                    let ratio = contrast(palette.accent, ground);
+                    assert!(
+                        ratio >= 4.5,
+                        "{theme_name}/{swatch:?} accent on {ground_name}: \
+                         contrast {ratio:.2} is below 4.5:1"
+                    );
+                }
+            }
+        }
+    }
+
+    /// D-03: `accent_tint_text` clears the floor on its `accent_tint`.
+    #[test]
+    fn every_tint_pair_clears_4_5() {
+        for swatch in AccentSwatch::ALL {
+            for (base, dark_flag, theme_name) in
+                [(dark(), true, "dark"), (light(), false, "light")]
+            {
+                let palette = base.with_accent(swatch, dark_flag);
+                let ratio = contrast(palette.accent_tint_text, palette.accent_tint);
+                assert!(
+                    ratio >= 4.5,
+                    "{theme_name}/{swatch:?} tint text on tint: \
+                     contrast {ratio:.2} is below 4.5:1"
+                );
+            }
+        }
+    }
+
+    /// D-03's rule: `accent_on` is the higher-contrast of the theme's
+    /// `bg_app` and white on the accent, and it clears the floor.
+    #[test]
+    fn accent_on_is_the_higher_contrast_ink() {
+        for swatch in AccentSwatch::ALL {
+            for (base, dark_flag, theme_name) in
+                [(dark(), true, "dark"), (light(), false, "light")]
+            {
+                let palette = base.with_accent(swatch, dark_flag);
+                let by_bg_app = contrast(base.bg_app, palette.accent);
+                let by_white = contrast(Color32::WHITE, palette.accent);
+                let expected = if by_bg_app >= by_white {
+                    base.bg_app
+                } else {
+                    Color32::WHITE
+                };
+                assert_eq!(
+                    palette.accent_on, expected,
+                    "{theme_name}/{swatch:?} accent_on is not the higher-contrast ink \
+                     (bg_app {by_bg_app:.2} vs white {by_white:.2})"
+                );
+                let ratio = contrast(palette.accent_on, palette.accent);
+                assert!(
+                    ratio >= 4.5,
+                    "{theme_name}/{swatch:?} accent_on on accent: \
+                     contrast {ratio:.2} is below 4.5:1"
+                );
+            }
+        }
     }
 }
