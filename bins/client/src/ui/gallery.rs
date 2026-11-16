@@ -8,7 +8,7 @@
 
 use egui::{RichText, Ui};
 
-use crate::theme::{self, Colors, space};
+use crate::theme::{self, Colors, Weight, space};
 use crate::ui::{
     composer::Composer,
     executor_option::{ExecutorOption, ExecutorState},
@@ -33,6 +33,10 @@ use crate::ui::{
 /// A sample patch, small enough to read and large enough to show both signs.
 const SAMPLE_PATCH: &str = "@@ -12,7 +12,8 @@\n fn main() {\n-    println!(\"hi\");\n+    println!(\"ahoy\");\n+    sail();\n }\n";
 
+/// The glyphs the bundled faces must carry: letters, digits, an arrow, a
+/// diamond and a tick. Rendered in every face so a wrong face is visible.
+const WEIGHT_FIXTURE: &str = "Smutje sails 400/500/700 · → ◆ ✓";
+
 /// The gallery's own interaction state.
 #[derive(Debug, Default)]
 pub struct Gallery {
@@ -55,6 +59,7 @@ impl Gallery {
             ui.add_space(space::LG);
 
             self.palette(ui, colors);
+            self.typography(ui, colors);
             self.shell(ui, colors);
             self.chrome(ui, colors);
             self.conversation(ui, colors);
@@ -94,6 +99,36 @@ impl Gallery {
                     primitives::Avatar::new(&message::initials(name), chip).show(ui, colors);
                 }
                 primitives::Avatar::agent(colors).show(ui, colors);
+            });
+        });
+    }
+
+    fn typography(&mut self, ui: &mut Ui, colors: &Colors) {
+        group(ui, "Type", colors, |ui| {
+            for weight in [Weight::Regular, Weight::Medium, Weight::Bold] {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(format!("{} {weight:?}", weight.points()))
+                            .small()
+                            .color(colors.text_muted),
+                    );
+                    ui.label(
+                        RichText::new(WEIGHT_FIXTURE)
+                            .font(egui::FontId::new(13.0, weight.family()))
+                            .color(colors.text),
+                    );
+                });
+            }
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("italic").small().color(colors.text_muted));
+                ui.label(
+                    RichText::new(WEIGHT_FIXTURE)
+                        .font(egui::FontId::new(
+                            13.0,
+                            egui::FontFamily::Name(theme::fonts::ITALIC_FAMILY.into()),
+                        ))
+                        .color(colors.text),
+                );
             });
         });
     }
@@ -411,6 +446,10 @@ mod tests {
     /// font atlas have to be dropped explicitly; epaint panics otherwise.
     fn lay_out(width: f32, height: f32, palette: &Colors) {
         let ctx = egui::Context::default();
+        // The gallery paints the bundled faces by name, so the test installs the
+        // same definitions the client installs at startup; without them every
+        // named family is missing and the weight ladder cannot be laid out.
+        ctx.set_fonts(theme::font_definitions());
         let mut gallery = Gallery::default();
         let input = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(

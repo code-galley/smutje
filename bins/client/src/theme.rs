@@ -15,6 +15,19 @@
 use egui::{Color32, FontFamily, FontId, Stroke, TextStyle, Theme, ThemePreference, Visuals, vec2};
 use serde::{Deserialize, Serialize};
 
+pub mod fonts;
+
+pub use fonts::font_definitions;
+
+/// Installs the bundled JetBrains Mono NL faces and their fallback chains.
+///
+/// Called once from `ClientApp::new`: `Context::set_fonts` rebuilds the glyph
+/// atlas, so this must never run per preference change — sizes live in the
+/// style map, not here.
+pub fn install_fonts(ctx: &egui::Context) {
+    ctx.set_fonts(font_definitions());
+}
+
 /// One spacing scale shared by every panel.
 ///
 /// `docs/ui-design.md` §2.3 lists a fine-grained scale (2…48); these are the
@@ -397,22 +410,46 @@ pub const fn light_syntax() -> Syntax {
     }
 }
 
-/// Installs a monospace-first font stack.
+/// The three weights the bundled faces carry (`docs/ui-design.md` §2.2).
 ///
-/// The design document asks for bundled JetBrains Mono; until that font (and
-/// its licence) ships in the repository, egui's built-in Hack carries the same
-/// dense terminal feel in both families without extra files.
-pub fn install_fonts(ctx: &egui::Context) {
-    let mut definitions = egui::FontDefinitions::default();
-    if let Some(family) = definitions.families.get_mut(&FontFamily::Proportional) {
-        family.insert(0, "Hack".to_owned());
+/// egui 0.37's [`FontId`] has no weight field, so each weight is its own named
+/// family — see [`fonts`]. A call site never builds a family itself; it names a
+/// [`Weight`] and lets the type scale resolve one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Weight {
+    /// 400: body text, prose, code.
+    Regular,
+    /// 500: section labels, buttons, row names.
+    Medium,
+    /// 700: page titles and the wordmark.
+    Bold,
+}
+
+impl Weight {
+    /// The family that carries this weight.
+    ///
+    /// Not a `const fn`: [`FontFamily::Name`] holds an `Arc<str>`.
+    #[must_use]
+    pub fn family(self) -> FontFamily {
+        FontFamily::Name(
+            match self {
+                Self::Regular => fonts::REGULAR_FAMILY,
+                Self::Medium => fonts::MEDIUM_FAMILY,
+                Self::Bold => fonts::BOLD_FAMILY,
+            }
+            .into(),
+        )
     }
-    if let Some(family) = definitions.families.get_mut(&FontFamily::Monospace)
-        && !family.iter().any(|name| name == "Hack")
-    {
-        family.insert(0, "Hack".to_owned());
+
+    /// The numeric weight, for tests and for `docs/ui-design.md` §2.2.
+    #[must_use]
+    pub const fn points(self) -> u16 {
+        match self {
+            Self::Regular => 400,
+            Self::Medium => 500,
+            Self::Bold => 700,
+        }
     }
-    ctx.set_fonts(definitions);
 }
 
 /// Applies theme choice, palette, and type scale.
