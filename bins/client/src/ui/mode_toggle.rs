@@ -1,12 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! The build/plan segmented control (`docs/ui-design.md` §3).
 
-use egui::{Stroke, Ui};
+use egui::{Color32, Stroke, Ui};
 
 use crate::theme::{self, Colors, Role, Weight, radius, space};
-
-/// Ground behind the active segment: the accent tint, warmed.
-const ACTIVE_GROUND: egui::Color32 = egui::Color32::from_rgb(0x2a, 0x1c, 0x17);
 
 /// What the agent is allowed to do this turn.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -32,6 +29,25 @@ impl AgentMode {
     #[must_use]
     pub const fn all() -> [Self; 2] {
         [Self::Build, Self::Plan]
+    }
+}
+
+/// The (fill, stroke, ink) of one segment.
+///
+/// D-14: the active segment follows the same selected convention as the
+/// executor rows — an `accent_tint` fill, a 1 px `accent` border — except the
+/// ink is `accent_tint_text` because a segment is a smaller target than a row.
+/// The inactive segment is transparent with muted ink.
+#[must_use]
+pub fn segment_style(active: bool, colors: &Colors) -> (Color32, Stroke, Color32) {
+    if active {
+        (
+            colors.accent_tint,
+            Stroke::new(1.0, colors.accent),
+            colors.accent_tint_text,
+        )
+    } else {
+        (Color32::TRANSPARENT, Stroke::NONE, colors.text_muted)
     }
 }
 
@@ -62,22 +78,15 @@ impl ModeToggle {
                     ui.spacing_mut().item_spacing.x = space::XXS;
                     for mode in AgentMode::all() {
                         let active = mode == self.mode;
+                        let (fill, stroke, ink) = segment_style(active, colors);
                         let button = egui::Button::new(
                             scale
                                 .text(Weight::Medium, Role::Label)
                                 .rich(mode.label())
-                                .color(if active {
-                                    colors.accent
-                                } else {
-                                    colors.text_muted
-                                }),
+                                .color(ink),
                         )
-                        .fill(if active {
-                            active_ground(colors)
-                        } else {
-                            egui::Color32::TRANSPARENT
-                        })
-                        .stroke(Stroke::NONE)
+                        .fill(fill)
+                        .stroke(stroke)
                         .corner_radius(radius::CHIP);
                         if ui.add(button).clicked() && !active {
                             picked = Some(mode);
@@ -86,19 +95,6 @@ impl ModeToggle {
                 });
             });
         picked
-    }
-}
-
-/// The ground behind the active segment.
-///
-/// Dark themes use the design's warmed tint; on light grounds that would be a
-/// black smear, so the light theme uses its own accent tint.
-#[must_use]
-pub fn active_ground(colors: &Colors) -> egui::Color32 {
-    if theme::is_dark(colors) {
-        ACTIVE_GROUND
-    } else {
-        colors.accent_tint
     }
 }
 
@@ -113,8 +109,18 @@ mod tests {
     }
 
     #[test]
-    fn the_active_ground_follows_the_theme() {
-        assert_eq!(active_ground(&theme::dark()), ACTIVE_GROUND);
-        assert_eq!(active_ground(&theme::light()), theme::light().accent_tint);
+    fn the_mode_toggle_uses_the_selected_convention() {
+        for palette in [theme::dark(), theme::light()] {
+            let (fill, stroke, ink) = segment_style(true, &palette);
+            assert_eq!(fill, palette.accent_tint);
+            assert_eq!(stroke.width, 1.0);
+            assert_eq!(stroke.color, palette.accent);
+            assert_eq!(ink, palette.accent_tint_text);
+
+            let (fill, stroke, ink) = segment_style(false, &palette);
+            assert_eq!(fill, Color32::TRANSPARENT);
+            assert_eq!(stroke, Stroke::NONE);
+            assert_eq!(ink, palette.text_muted);
+        }
     }
 }
