@@ -1,0 +1,194 @@
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+# Roadmap: Smutje
+
+## Overview
+
+Nine phases that finish `docs/ui-design.md` §8 steps 2, 3, 4 and 7 by composing an already-complete component library onto an already-complete event stream. Two phases buy the seams every screen depends on (a type scale that does not flatten, a complete colour set, one router, one diff model, one frame-test harness, an accessibility-carrying component contract); six phases rebuild or build the screens in dependency order (Session transcript, Session interaction, Agent chat, Settings, First run, Editor/terminal); one phase consolidates accessibility, reduced motion and the both-theme sweep. No protocol or server work: every screen composes events and endpoints that exist today, and anything the backend cannot answer renders as an honest absence rather than a control that lies.
+
+**Milestone:** UI contract — `docs/ui-design.md` §8 steps 2, 3, 4, 7. Brownfield client rebuild; foundation already shipped through spec phase 9.
+
+### Structural deviations from the research
+
+- **Nine phases, not the research's seven** (granularity `fine` asks for 8–12). Two splits, both explicitly pre-authorised by the research rather than invented here:
+  - **Foundation A and B** — the research's own escape hatch: "if the foundation phase starts pulling in screen work, split it (fonts+tokens) from (routing+harness)". Phase 1 is what makes text and colour correct in every later screen; Phase 2 is what makes screens routable, testable and accessibility-bearing. Both stay ahead of the first rebuilt screen, so nothing lands on the wrong side of the seam.
+  - **Session transcript (Phase 3) and Session interaction (Phase 4)** — the largest requirement group (nine). Phase 3 delivers the derived stream model and the read side; Phase 4 adds the authoring and shell side (composer, permission answering, panels, acceptance test). The composer is still built inside the Session work, as D8 requires; it is not a standalone phase with no screen to test.
+- Nothing else is split. Settings, First run, Editor/terminal and Accessibility stay single phases because the research fixes their internal order for good reasons (§4.6 step 2 *is* the Settings provider form; the editor consumes three earlier exports and nothing consumes it; the announcement policy cannot be written before all five screens exist).
+- **Numbering caveat:** these phase numbers are GSD-milestone-scoped and start at 1. They are unrelated to the spec phases 1–9 recorded in `docs/progress.md`, which are already shipped. Where both need to be named, the spec phases are written as "spec phase N".
+- **Plan budget:** every phase is expected to decompose into roughly 5–10 plans. `TBD` below is deliberate — plan-phase decides the split once it reads the phase.
+- **Acceptance pattern, identical in every screen phase:** a headless egui frame test over representative states × both themes × phone width, plus a manual pass on desktop **and** browser.
+
+## Phases
+
+- [ ] **Phase 1: Typography and design tokens** - Real 400/500/700 faces, a complete colour set and the thirteen-rung spacing scale, proven in both themes
+- [ ] **Phase 2: Routing, layout class and frame-test harness** - One router, three layout classes, one diff model and a harness that can see a wrong screen
+- [ ] **Phase 3: Session transcript** - The live turn: streaming text, tool rows and cards, markdown, honest header, state-aware scroll
+- [ ] **Phase 4: Session interaction and shell** - Composer, inline permission answers, resizable panels, and the session frame test
+- [ ] **Phase 5: Agent chat focus mode** - The same stream at compact density under a 44 px header, with a sidebar that only says what it knows
+- [ ] **Phase 6: Settings** - Provider, model, device and appearance forms over the endpoints that exist
+- [ ] **Phase 7: First run** - The five-step wizard that proves server, provider, project and sandbox before the first prompt
+- [ ] **Phase 8: Editor and terminal** - Presence carets, hunk toolbar, hover cards, terminal tabs, send-output-to-agent — behind a spike
+- [ ] **Phase 9: Accessibility and the both-theme sweep** - Live regions, alert dialogs, keyboard-only flows, reduced motion, screen-reader evidence
+
+## Phase Details
+
+### Phase 1: Typography and design tokens
+**Goal**: Every later screen inherits a real three-weight type scale, a complete colour token set and the full spacing scale, in both themes — so layout work is never fighting flat text or a hardcoded colour.
+**Mode:** mvp
+**Depends on**: Nothing (first phase)
+**Requirements**: FOUND-03, FOUND-04, FOUND-05, FOUND-06, FOUND-07, FOUND-12
+**Success Criteria** (what must be TRUE):
+  1. A section label and the wordmark are visibly heavier than body text — three distinct weights, not one weight at three brightnesses — and a bold run inside a fixed-height row does not clip.
+  2. Switching theme recolours every surface, including the task-card marker and the mode-toggle ground that are hardcoded today, with nothing left outside `theme::Colors`.
+  3. The contrast matrix passes for every text token against every ground it is drawn on, in both themes, including the tokens added this phase.
+  4. The bundled faces cover the fixture strings (letters, arrows, ticks, CJK, emoji) on both native and wasm, and a wasm panic leaves a diagnosable canvas instead of a blank one.
+  5. The gallery still renders correctly in both themes at 1440 and 390 with the new metrics — no regression from the type and spacing change.
+**Plans**: TBD
+**UI hint**: yes
+**Notes**: JetBrains Mono **NL** faces only (no ligatures this milestone; a later swap is an asset change plus an overlay-test re-run). No CJK face and no Nerd Font symbols bundled — the `has_glyphs` test decides whether the browser gap is real, with a subset CJK face pre-authorised as the contingency. Decide the accent question here: either a runtime `Colors::with_accent` with an explicit `is_dark` flag and a three-swatch contrast loop, or "accent fixed this milestone" recorded. Record in `docs/decisions.md`: §2.2 shaping correction (harfrust, no cosmic-text/parley), no Nerd Font, NL faces, accent scope, and the measured font-size cost.
+
+### Phase 2: Routing, layout class and frame-test harness
+**Goal**: Every destination is a screen behind one router, width collapses to exactly three layout classes, diffs have one row model, and a headless frame test can fail a screen that draws the wrong thing.
+**Mode:** mvp
+**Depends on**: Phase 1
+**Requirements**: FOUND-01, FOUND-02, FOUND-08, FOUND-09, FOUND-10, FOUND-11
+**Success Criteria** (what must be TRUE):
+  1. Navigating to Settings, Agent chat or First run replaces the whole screen — no destination floats as a window or dialog over a still-streaming session — and returning restores the previous screen with its state intact.
+  2. Resizing the window resolves to exactly one of Desktop / Compact / Phone, and the panels reflow at ~900 and ~600 instead of at today's six different thresholds.
+  3. A frame test that renders an empty screen fails, so no screen can pass acceptance by drawing nothing.
+  4. Every interactive component in the gallery exposes a role and a label, and its accessibility check stays on: an icon-only button and a selected tab are both discoverable and operable by keyboard.
+  5. The tool card, the session diff tab, the editor hunk view and the gallery paint diffs from the same module, and a rebuilt screen imports only `ui::` — no second component vocabulary survives.
+**Plans**: TBD
+**UI hint**: yes
+**Notes**: `ui/test_harness.rs` must be a `#[cfg(test)] pub(crate) mod` inside the bin crate (`bins/client` declares only `[[bin]]`). The `Screen` enum lands here with all five routes; `Dialog::Settings` is deleted in Phase 6 when the screen it duplicates exists. Record in `docs/decisions.md`: §7 `Panel`/`show_collapsible`/`corner_radius`/`egui::Modal`, and that collapsing six thresholds to 900/600 moves today's 720 boundary (user-visible; manual pass at 700–900 px).
+
+### Phase 3: Session transcript
+**Goal**: A user watching a turn sees the conversation as it happens — streamed prose, tools pairing with their results, and a header that reports the real turn instead of inventing activity.
+**Mode:** mvp
+**Depends on**: Phase 2
+**Requirements**: SESSION-01, SESSION-02, SESSION-03, SESSION-06, SESSION-07
+**Success Criteria** (what must be TRUE):
+  1. While a turn runs, assistant text streams in and each tool call appears as a compact row that resolves into a card or shell block with its result, with no reload.
+  2. A session opened mid-turn, after a compaction, or with a tool result whose call is missing still reads in the right order, with the orphan and the compaction marker in their real places.
+  3. Agent prose renders as markdown for the documented subset — paragraphs, lists, inline code, fenced code with syntax colour, links, blockquotes — and an unsupported block renders as preformatted text rather than disappearing.
+  4. The header reports `turn N · jj <change>` from the last checkpoint and shows no activity when the session is idle.
+  5. The transcript follows new output only while the user is already at the bottom, and otherwise offers a jump-to-latest control that does not yank the view.
+**Plans**: TBD
+**UI hint**: yes
+**Notes**: `chat_stream::items(&SessionState) -> Vec<StreamItem>` is the phase's real deliverable — pure, unit-tested, and the single mapping from protocol parts to components. Focus mode consumes it in Phase 5 and must never fork it. Copy fixes land here: no `esc interrupt` hint, no `!` advertisement.
+
+### Phase 4: Session interaction and shell
+**Goal**: The session screen becomes usable rather than readable — a user can answer a permission, send and queue a message, and arrange the panels they need.
+**Mode:** mvp
+**Depends on**: Phase 3
+**Requirements**: SESSION-04, SESSION-05, SESSION-08, SESSION-09
+**Success Criteria** (what must be TRUE):
+  1. A user answers a permission prompt inline; the resolved prompt shows who decided, and reloading the session's history keeps it answered rather than asking again.
+  2. The composer sends on Enter, inserts a newline on Shift+Enter, offers `@` file mentions through a keyboard-navigable popup and `/` for client-local actions only, queues a message while the agent runs with its author shown, and keeps a draft per session.
+  3. The context panel (Files / Diff / jj log / Todo) and the bottom panel (Terminal / Problems) resize, collapse, and come back at the same size after a restart on the same device class.
+  4. The session screen draws in both themes at 1440×900 and at 390×844 with the composer above the status bar, and empty, mid-stream and permission-pending states all render legibly.
+  5. At phone width every hit target still meets the minimum touch size and nothing overlaps the composer.
+**Plans**: TBD
+**UI hint**: yes
+**Notes**: Correct the terminal height to the design's 168 (session) / 230 (editor) from today's 280 and record it. Ids must be salted by screen from this phase on — two mounted chat screens must not share a scroll offset or a composer focus. `FocusRequest { target, token }` replaces the single `focus_composer` bool; the global Cmd/Ctrl+Enter path becomes composer-scoped.
+
+### Phase 5: Agent chat focus mode
+**Goal**: A user can drop the surrounding chrome and work in a narrow, centred conversation whose sidebar tells them only what the system actually knows.
+**Mode:** mvp
+**Depends on**: Phase 4
+**Requirements**: CHAT-01, CHAT-02, CHAT-03, CHAT-04, CHAT-05
+**Success Criteria** (what must be TRUE):
+  1. Focus mode shows the same conversation at compact density, centred at 880 px under a 44 px header, with the same tool rows, markdown and permission prompts as the session screen.
+  2. The sidebar reports context usage, what the turn is running on, and the modified files; any section the backend cannot answer says "not reported" rather than showing a plausible number.
+  3. A thinking block collapses on its own when the answer starts, and stays open when the user opened it.
+  4. A message sent in focus mode appears in the session screen (and vice versa) with no second renderer behind it — one stream implementation serves both.
+  5. Both a populated and a sparse sidebar draw correctly in both themes and at phone width.
+**Plans**: TBD
+**UI hint**: yes
+**Notes**: This phase is a recomposition of Phase 3/4's exports, not new rendering. If it starts needing a second message walk, stop — that is the failure this phase exists to prevent.
+
+### Phase 6: Settings
+**Goal**: A user can manage providers, models, devices and appearance as a real settings screen over the endpoints that exist — and sees an honest absence where the surface has no data.
+**Mode:** mvp
+**Depends on**: Phase 2
+**Requirements**: SETTINGS-01, SETTINGS-02, SETTINGS-03, SETTINGS-04, SETTINGS-05, SETTINGS-06, SETTINGS-07, SETTINGS-08
+**Success Criteria** (what must be TRUE):
+  1. Settings opens as a full screen with a category nav and a content column, and searching for a label finds the category and lands on it.
+  2. A user can add a provider — including a custom id and base URL — test its connection, edit it and remove it, and the list shows the status the server actually reports.
+  3. An API key is write-only: an existing key reads as "unchanged" and is never echoed back, and save and cancel are explicit with dirty state visible.
+  4. A user can choose the default and small model from what the server reports, list devices and revoke one, and change theme, accent and body size with the contrast test still passing.
+  5. The provider list, the expanded provider form and the appearance category draw in both themes at phone width, and every other §4.5 category reads as server-managed instead of offering a control that does nothing.
+**Plans**: TBD
+**UI hint**: yes
+**Notes**: The provider form is exported here for Phase 7 to reuse verbatim — building it twice is the alternative. Secret field is three-state (`Absent | Unchanged | New`). `PROJECT.md` is already amended: Settings is forms only, and **no JSON view ships in this milestone** — the Form/JSON toggle, schema validation and scope provenance are deferred with the config API they need. Record in `docs/decisions.md` that providers are form-only, that the write target is shown as a fact rather than a scope control, and that a disabled-looking or fake JSON tab is out of bounds.
+
+### Phase 7: First run
+**Goal**: A new user reaches a working session through five ordered steps, and every failure is named accurately enough to fix.
+**Mode:** mvp
+**Depends on**: Phase 6
+**Requirements**: ONBOARD-01, ONBOARD-02, ONBOARD-03, ONBOARD-04, ONBOARD-05, ONBOARD-06
+**Success Criteria** (what must be TRUE):
+  1. A fresh client walks five steps in order — sign in, provider, project, sandbox, make it yours — with the project step before the sandbox step, and any step can be skipped and returned to.
+  2. The server step reports distinct DNS, TLS, wrong-path and 401 failures against `/healthz` instead of one generic error.
+  3. The provider step reuses the Settings provider form and tests the connection before letting the user continue.
+  4. The sandbox step reports only what the executor reports and offers the terminal probe; it never shows a success state the system has not produced.
+  5. Completion is remembered across restarts, setup can be re-run from Account, and each step draws in both themes at phone width.
+**Plans**: TBD
+**UI hint**: yes
+**Notes**: The step order in the design is corrected (provider → **project** → sandbox): the terminal route needs a project before it can prove the sandbox. Route is derived once per frame from `(is_authed, onboarding_complete, projects.is_empty())`, not bolted onto the login path. `Persisted` gains `onboarding_complete` / `onboarding_step` with a frozen-blob test parsing a checked-in previous-release JSON.
+
+### Phase 8: Editor and terminal
+**Goal**: The editor stops being a text box with an agent beside it — changes are reviewable in place, a diagnostic says what it is, and terminal output can become conversation input.
+**Mode:** mvp
+**Depends on**: Phase 4
+**Requirements**: EDITOR-01, EDITOR-02, EDITOR-03, EDITOR-04, EDITOR-05, EDITOR-06, EDITOR-07
+**Success Criteria** (what must be TRUE):
+  1. The spike is answered before scope is fixed: one presence caret painted from galley geometry is placed correctly over a ligature line and over a CJK line, or the phase is narrowed to a read-only painted viewer with the narrowing recorded.
+  2. A floating hunk toolbar reads "agent change N of M" over the current change with accept and reject, reading the same hunk store as the chat tool card so the two never disagree.
+  3. A diagnostic hover card shows the message, its source, and only actions that exist.
+  4. The file tree shows modified and added badges and offers find-file; terminals are tabbed per terminal; "send output to the agent" puts the output in the composer with its origin recorded.
+  5. The overlay geometry frame test passes for a caret after a ligature, a caret on a CJK line, the hunk band and the current-line highlight — all inside the text clip rect.
+**Plans**: TBD
+**UI hint**: yes
+**Notes**: **Spike gate — do not plan this phase's remaining scope before it clears.** The spike decides between (a) carets plus wavy underlines and (b) a read-only painted viewer for hunk review. Record the outcome in `docs/decisions.md` and amend this phase here rather than carrying an unresolved scope forward. Geometry comes from `TextEditOutput`, never column arithmetic; a wrap-or-horizontal-scroll choice must be written down; no CRDT badge (`AF-10`).
+
+### Phase 9: Accessibility and the both-theme sweep
+**Goal**: The primary flows are operable without a mouse and announced to a screen reader, and every screen is verified in both themes at phone width — the last half of §7 and §8 step 7.
+**Mode:** mvp
+**Depends on**: Phase 8
+**Requirements**: A11Y-01, A11Y-02, A11Y-03, A11Y-04, A11Y-05, A11Y-06, A11Y-07
+**Success Criteria** (what must be TRUE):
+  1. Each screen announces what is happening on one throttled live line, updated at turn boundaries ("finished · 3 tools, 1 file changed"), never per token.
+  2. A permission prompt is an alert dialog inside a modal with a live region, so it is announced and focus is trapped.
+  3. Every custom-painted hit target — top-bar toggles, executor pill, sidebar rows, jj nodes, presence carets, hunk buttons, terminal cells, diff rows — has a role and a label.
+  4. A keyboard-only user can compose and send, answer a permission, switch tabs and open the palette end to end, with no mouse event involved.
+  5. Reduced motion is honoured (zero animation time, no pulsing, no 60 Hz repaint), all five screens pass the both-themes phone-width sweep with the contrast matrix covering every new pairing, and a screen-reader pass on macOS or Windows is written down with the web build on `web_screen_reader`.
+**Plans**: TBD
+**UI hint**: yes
+**Notes**: Labels and roles were added inside each screen phase; this phase adds the announcement policy and the cross-screen evidence, not a retrofit. CI can only prove that a labelled status node exists — the AT-SPI behaviour needs the manual pass, and a Linux dev box cannot verify it.
+
+## Progress
+
+**Execution Order:**
+Phases execute in numeric order: 1 → 2 → 3 → 4 → 5 → 6 → 7 → 8 → 9
+
+| Phase | Plans Complete | Status | Completed |
+|-------|----------------|--------|-----------|
+| 1. Typography and design tokens | 0/TBD | Not started | - |
+| 2. Routing, layout class and frame-test harness | 0/TBD | Not started | - |
+| 3. Session transcript | 0/TBD | Not started | - |
+| 4. Session interaction and shell | 0/TBD | Not started | - |
+| 5. Agent chat focus mode | 0/TBD | Not started | - |
+| 6. Settings | 0/TBD | Not started | - |
+| 7. First run | 0/TBD | Not started | - |
+| 8. Editor and terminal | 0/TBD | Not started | - |
+| 9. Accessibility and the both-theme sweep | 0/TBD | Not started | - |
+
+## Backlog (post-milestone)
+
+Not phases. Parked here so they are not re-invented or faked inside one.
+
+- **First v1.x protocol batch:** `esc` interrupt (cancel route + cancelled status), mid-session model/agent switch (`PATCH /sessions/{id}`), provider key-source field. Each is copy-edited out of this milestone instead.
+- **Settings milestone:** Form/JSON toggle with schema validation, inline errors and scope provenance — needs a config API, a schema and a validator.
+- **Editor:** CRDT co-editing of open buffers.
+- **Mobile:** phone chat, phone diff review, phone executor switcher (§4.7–§4.9, after spec phase 10).
+- **Session/chat:** presence panel and carets for other participants (needs a presence channel).

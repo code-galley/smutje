@@ -3,7 +3,7 @@
 **Defined:** 2026-11-16
 **Core Value:** Pick up the same session on any device and keep working — same conversation, same working copy, nothing lost in the handoff.
 
-Scope: `docs/ui-design.md` §8 steps 2, 3, 4 and 7, delivered as the research's seven phases (foundation, Session, Agent chat, Settings, First run, Editor/terminal, accessibility). No protocol or backend change: every screen composes existing events and endpoints, and anything the backend cannot answer renders as an honest absence.
+Scope: `docs/ui-design.md` §8 steps 2, 3, 4 and 7, delivered as nine phases (typography/tokens, routing/harness, Session transcript, Session interaction, Agent chat, Settings, First run, Editor/terminal, accessibility). No protocol or backend change: every screen composes existing events and endpoints, and anything the backend cannot answer renders as an honest absence.
 
 ## v1 Requirements
 
@@ -122,20 +122,70 @@ Deferred; tracked so they are not re-invented or faked.
 
 ## Traceability
 
+The research's seven phases were split into nine at roadmap time (granularity `fine`): the foundation into tokens (1) and routing/harness (2), and Session into transcript (3) and interaction (4). Both splits are the research's own pre-authorised escape hatches; see `.planning/ROADMAP.md` → "Structural deviations from the research".
+
 | Requirement | Phase | Status |
 |-------------|-------|--------|
-| FOUND-01 … FOUND-12 | Phase 1 — Foundation and enablers | Pending |
-| SESSION-01 … SESSION-09 | Phase 2 — Session view | Pending |
-| CHAT-01 … CHAT-05 | Phase 3 — Agent chat focus mode | Pending |
-| SETTINGS-01 … SETTINGS-08 | Phase 4 — Settings (forms) | Pending |
-| ONBOARD-01 … ONBOARD-06 | Phase 5 — First run | Pending |
-| EDITOR-01 … EDITOR-07 | Phase 6 — Editor and terminal | Pending |
-| A11Y-01 … A11Y-07 | Phase 7 — Accessibility and light theme | Pending |
+| FOUND-01 | Phase 2 — Routing, layout class and frame-test harness | Pending |
+| FOUND-02 | Phase 2 — Routing, layout class and frame-test harness | Pending |
+| FOUND-03 | Phase 1 — Typography and design tokens | Pending |
+| FOUND-04 | Phase 1 — Typography and design tokens | Pending |
+| FOUND-05 | Phase 1 — Typography and design tokens | Pending |
+| FOUND-06 | Phase 1 — Typography and design tokens | Pending |
+| FOUND-07 | Phase 1 — Typography and design tokens | Pending |
+| FOUND-08 | Phase 2 — Routing, layout class and frame-test harness | Pending |
+| FOUND-09 | Phase 2 — Routing, layout class and frame-test harness | Pending |
+| FOUND-10 | Phase 2 — Routing, layout class and frame-test harness | Pending |
+| FOUND-11 | Phase 2 — Routing, layout class and frame-test harness | Pending |
+| FOUND-12 | Phase 1 — Typography and design tokens | Pending |
+| SESSION-01 | Phase 3 — Session transcript | Pending |
+| SESSION-02 | Phase 3 — Session transcript | Pending |
+| SESSION-03 | Phase 3 — Session transcript | Pending |
+| SESSION-04 | Phase 4 — Session interaction and shell | Pending |
+| SESSION-05 | Phase 4 — Session interaction and shell | Pending |
+| SESSION-06 | Phase 3 — Session transcript | Pending |
+| SESSION-07 | Phase 3 — Session transcript | Pending |
+| SESSION-08 | Phase 4 — Session interaction and shell | Pending |
+| SESSION-09 | Phase 4 — Session interaction and shell | Pending |
+| CHAT-01 | Phase 5 — Agent chat focus mode | Pending |
+| CHAT-02 | Phase 5 — Agent chat focus mode | Pending |
+| CHAT-03 | Phase 5 — Agent chat focus mode | Pending |
+| CHAT-04 | Phase 5 — Agent chat focus mode | Pending |
+| CHAT-05 | Phase 5 — Agent chat focus mode | Pending |
+| SETTINGS-01 | Phase 6 — Settings | Pending |
+| SETTINGS-02 | Phase 6 — Settings | Pending |
+| SETTINGS-03 | Phase 6 — Settings | Pending |
+| SETTINGS-04 | Phase 6 — Settings | Pending |
+| SETTINGS-05 | Phase 6 — Settings | Pending |
+| SETTINGS-06 | Phase 6 — Settings | Pending |
+| SETTINGS-07 | Phase 6 — Settings | Pending |
+| SETTINGS-08 | Phase 6 — Settings | Pending |
+| ONBOARD-01 | Phase 7 — First run | Pending |
+| ONBOARD-02 | Phase 7 — First run | Pending |
+| ONBOARD-03 | Phase 7 — First run | Pending |
+| ONBOARD-04 | Phase 7 — First run | Pending |
+| ONBOARD-05 | Phase 7 — First run | Pending |
+| ONBOARD-06 | Phase 7 — First run | Pending |
+| EDITOR-01 | Phase 8 — Editor and terminal | Pending |
+| EDITOR-02 | Phase 8 — Editor and terminal | Pending |
+| EDITOR-03 | Phase 8 — Editor and terminal | Pending |
+| EDITOR-04 | Phase 8 — Editor and terminal | Pending |
+| EDITOR-05 | Phase 8 — Editor and terminal | Pending |
+| EDITOR-06 | Phase 8 — Editor and terminal | Pending |
+| EDITOR-07 | Phase 8 — Editor and terminal | Pending |
+| A11Y-01 | Phase 9 — Accessibility and the both-theme sweep | Pending |
+| A11Y-02 | Phase 9 — Accessibility and the both-theme sweep | Pending |
+| A11Y-03 | Phase 9 — Accessibility and the both-theme sweep | Pending |
+| A11Y-04 | Phase 9 — Accessibility and the both-theme sweep | Pending |
+| A11Y-05 | Phase 9 — Accessibility and the both-theme sweep | Pending |
+| A11Y-06 | Phase 9 — Accessibility and the both-theme sweep | Pending |
+| A11Y-07 | Phase 9 — Accessibility and the both-theme sweep | Pending |
 
 **Coverage:**
 - v1 requirements: 54 total
 - Mapped to phases: 54
 - Unmapped: 0
+- Phases: 9 (foundation ×2, screens ×6, consolidation ×1)
 
 ---
 *Requirements defined: 2026-11-16*
