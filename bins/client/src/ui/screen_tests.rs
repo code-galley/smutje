@@ -387,3 +387,61 @@ fn a_phone_destination_draws_over_any_selected_tab() {
         &["Account & devices"],
     );
 }
+
+/// SESSION-06: the header reports the last checkpoint as `turn N · jj <change>`.
+///
+/// The exact composed string is asserted, in both themes: the separator, the
+/// order and the four-character width are what §4.1 specifies, and two separate
+/// substring checks would pass on a header that printed them in the wrong
+/// order.
+#[test]
+fn the_header_reports_the_last_checkpoint() {
+    let size = egui::vec2(1440.0, 900.0);
+    for theme in [ThemeChoice::Dark, ThemeChoice::Light] {
+        let case = format!("checkpointed Session 1440×900 {theme:?}");
+        Harness::render(&fixtures::checkpointed(), Screen::Session, size, theme).assert_drew(
+            &case,
+            1,
+            &["turn 1 · jj kxqz"],
+        );
+    }
+}
+
+/// A session with no checkpoint paints no turn label at all.
+///
+/// This is the only assertion that catches a fabricated default: `turn 0` or
+/// `jj —` would be an invented fact (SESSION-06), and any presence assertion
+/// is blind to one.
+#[test]
+fn a_session_without_a_checkpoint_paints_no_turn_label() {
+    let size = egui::vec2(1440.0, 900.0);
+    let theme = ThemeChoice::Dark;
+    let capture = Harness::render(&fixtures::mid_stream(), Screen::Session, size, theme);
+    assert!(
+        !capture.texts.iter().any(|text| text.contains("turn ")),
+        "a checkpoint-less session must paint no turn label: {:?}",
+        capture.texts
+    );
+}
+
+/// An idle session that finished a turn paints its turn and the server's
+/// status, and invents no activity of its own.
+#[test]
+fn an_idle_finished_turn_paints_no_activity() {
+    let size = egui::vec2(1440.0, 900.0);
+    let theme = ThemeChoice::Dark;
+    let capture = Harness::render(&fixtures::idle_finished(), Screen::Session, size, theme);
+    capture.assert_drew(
+        "idle_finished Session 1440×900",
+        1,
+        &["turn 2 · jj rtwv", "IDLE"],
+    );
+    assert!(
+        !capture.texts.iter().any(|text| {
+            let lower = text.to_ascii_lowercase();
+            lower.contains("streaming") || lower.contains("working")
+        }),
+        "an idle finished session must paint no activity word: {:?}",
+        capture.texts
+    );
+}
