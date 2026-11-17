@@ -407,4 +407,39 @@ mod discipline {
             offenders.join("\n")
         );
     }
+
+    /// FOUND-02 / D-28: the shell has exactly one width breakpoint, and it is
+    /// the layout class.
+    ///
+    /// Two halves, both needed: the shell must *derives* its class from the
+    /// router, and it must no longer carry the retired 720 px comparison. The
+    /// needle is the comparison (threshold plus the expression it guarded), not
+    /// the bare number — `ui_main.rs` also sizes the gallery window with
+    /// `default_width(720.0)`, which is a window dimension, not a breakpoint,
+    /// so banning the literal would fail on a correct tree.
+    #[test]
+    fn the_shell_has_one_width_breakpoint() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("src")
+            .join("ui_main.rs");
+        let source = std::fs::read_to_string(&path).expect("read ui_main.rs");
+
+        assert!(
+            source.contains(concat!("LayoutClass::", "from_width(")),
+            "ui_main.rs must derive its layout class from the router (D-28)"
+        );
+
+        // The needles are assembled so this scan's own source carries neither
+        // whole, exactly as the scans above do.
+        for retired in [
+            concat!("available_width() ", "< 72"),
+            concat!("viewport_rect().width() ", "<"),
+        ] {
+            assert!(
+                !source.contains(retired),
+                "ui_main.rs still carries the retired breakpoint comparison \
+                 `{retired}`; panel mounting must come from LayoutClass alone (D-28)"
+            );
+        }
+    }
 }

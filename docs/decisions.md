@@ -1169,3 +1169,44 @@ not clear the composer, does not call `close_session`, and leaves
   Phase 4 owns the permission prompt's modal form, which is the first one that
   genuinely needs a modal surface. Migrating piecemeal would leave two modal
   vocabularies live at once.
+
+## 2026-11-17 — One layout class, two breakpoints
+
+D-28 makes `LayoutClass::from_width` the only width fact the shell knows. The
+panel thresholds that disagreed with each other are collapsed into it: the
+720 px literal in `main_ui` is **gone**, `theme::is_phone_width` now delegates so
+the 600 boundary has one owner, and the login body's 620 px branch resolves
+through the class because that body owns the whole window.
+
+- **The 720 → 900 move is user-visible.** Between 720 and 900 px the context
+  panel is no longer inline: it is the tab strip plus an overlay, exactly as
+  D-29 and D-31 describe. The acceptance step is a manual pass at
+  900 → 860 → 800 → 760 → 700 → 690 px with a session open, confirming nothing
+  is unreachable, the strip reopens the panel, the breadcrumb still walks back,
+  and no panel content is clipped. It is recorded here because no automated
+  frame test can judge "nothing is clipped".
+- **Why a strip plus an `egui::Area` overlay, not `Panel::show_collapsible`.**
+  `show_collapsible` collapses the panel to a drag handle, and a handle cannot
+  carry the four-tab strip D-29 requires — the panel would be closed with no
+  visible control to reopen it. The overlay is an `Area` anchored `RIGHT_TOP`
+  under the top bar at `Order::Foreground`, and its frame keeps
+  `theme::radius::LARGE`, so the floating panel still reads as the same surface
+  as the docked one. It is driven by its own `context_overlay_open`, which
+  starts `false`: reusing `right_open` (default `true`) would float the panel
+  over the main column on the very first compact frame.
+- **Why `egui::Modal` was not adopted here.** The Escape entry above records
+  the deferral; it still holds. The overlay is non-blocking by design — D-31
+  wants the panel reachable *beside* the main column, not a scrim over it — and
+  with one `Dialog` slot there is still no modal stack for `Modal` to model.
+  Phase 4's permission prompt is the first surface that needs one.
+- **What stays content-local, and why.** These measure the space a component
+  has, not the window, so re-anchoring them to the class would make a component
+  choose its desktop layout inside a narrow column:
+  - `ui_main.rs` project overview, 560 px — the session cards' title/actions row.
+  - `ui_settings.rs`, 640 px — the category nav column, now measured on
+    `ui.available_width()` because the settings body is a route inside the
+    central panel and the viewport would report the desktop width.
+  - `ui_session.rs`, 540 px and 520 px — the session header and the composer's
+    action row.
+  - the `clamp()` widths in `ui_main.rs` / `ui_context.rs` — dialog and panel
+    body widths derived from the space actually available.

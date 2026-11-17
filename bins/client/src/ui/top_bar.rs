@@ -91,8 +91,9 @@ impl<'a> TopBar<'a> {
         self
     }
 
-    /// Narrow layout: wordmark shrinks to the cursor block, the breadcrumb
-    /// keeps only its last crumb, and the palette button loses its label.
+    /// Narrow layout: the wordmark shrinks to the cursor block and the palette
+    /// button loses its label. The breadcrumb keeps every crumb at every width:
+    /// it is the only way back (D-25), and its leading crumbs are the links.
     #[must_use]
     pub const fn compact(mut self, compact: bool) -> Self {
         self.compact = compact;
@@ -106,7 +107,7 @@ impl<'a> TopBar<'a> {
             ui.spacing_mut().item_spacing.x = space::P12;
             wordmark(ui, self.compact, colors);
 
-            if let Some(clicked) = breadcrumb(ui, self.crumbs, self.compact, colors) {
+            if let Some(clicked) = breadcrumb(ui, self.crumbs, colors) {
                 action = Some(TopBarAction::Crumb(clicked));
             }
 
@@ -151,14 +152,18 @@ fn wordmark(ui: &mut Ui, compact: bool, colors: &Colors) {
 }
 
 /// `org / project / page`, with every crumb but the last one clickable.
-fn breadcrumb(ui: &mut Ui, crumbs: &[&str], compact: bool, colors: &Colors) -> Option<usize> {
+///
+/// The path is never truncated from the left: at Compact the current page as
+/// the only crumb would leave nothing to click, and D-25 makes the leading
+/// crumbs the back path. If the path overflows it clips from the right, so the
+/// links are the part that survives.
+fn breadcrumb(ui: &mut Ui, crumbs: &[&str], colors: &Colors) -> Option<usize> {
     let mut clicked = None;
     let last = crumbs.len().saturating_sub(1);
-    let start = if compact { last } else { 0 };
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = space::P8;
-        for (index, crumb) in crumbs.iter().enumerate().skip(start) {
-            if index > start {
+        for (index, crumb) in crumbs.iter().enumerate() {
+            if index > 0 {
                 ui.label(RichText::new("/").small().color(colors.text_faint));
             }
             if index == last {

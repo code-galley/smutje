@@ -328,7 +328,11 @@ impl ClientApp {
             egui::Stroke::new(1.0, colors.border),
         );
 
-        let narrow = rect.width() < 620.0;
+        // The login body owns the whole window, so the window class is the
+        // correct source here: 620 px is retired in favour of D-28's 600/900
+        // (the body is never drawn inside the shell's panels).
+        let narrow = crate::router::LayoutClass::from_width(rect.width())
+            != crate::router::LayoutClass::Desktop;
         let (top, bottom) = if narrow {
             (space::P24, space::P16)
         } else {

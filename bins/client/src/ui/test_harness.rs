@@ -111,6 +111,43 @@ impl Harness {
         capture.expect("three passes ran")
     }
 
+    /// Presses the primary button at `pos`, releases it there, then settles.
+    ///
+    /// Four passes, not three: the move and the press go together (the widget
+    /// must be under the pointer before `interact` reads it), the release is
+    /// its own pass — that is the frame on which `Response::clicked()` is true
+    /// — and one settle pass captures what the action drew. Releasing on the
+    /// widget is what makes the click real.
+    pub fn click(&mut self, pos: egui::Pos2, mut draw: impl FnMut(&mut egui::Ui)) -> Capture {
+        let mut capture = None;
+        for events in [
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            vec![egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            Vec::new(),
+            Vec::new(),
+        ] {
+            let mut input = Self::input(self.size);
+            input.events.extend(events);
+            let mut output = self.ctx.run_ui(input, |ui| draw(ui));
+            output.textures_delta.clear();
+            capture = Some(capture_frame(&output));
+        }
+        capture.expect("four passes ran")
+    }
+
     /// The label (or value) of the node the capture's tree reports as focused.
     ///
     /// egui stores a `Role::Label`'s text in `value`, so both are consulted.
@@ -168,6 +205,30 @@ impl Harness {
 }
 
 impl Capture {
+    /// The centre of the **topmost** node whose label is exactly `label`.
+    ///
+    /// Only the top bar sits above everything else in the frame, so the
+    /// topmost match is the crumb even when another widget carries the same
+    /// text — the sidebar's project row does. `None` when the label is absent,
+    /// so the caller's `expect` names the failure.
+    ///
+    /// egui sets the node bounds from the widget rect in points, so the centre
+    /// is a pointer position the harness can click with no scaling.
+    pub fn label_center(&self, label: &str) -> Option<Pos2> {
+        let tree = self.tree.as_ref()?;
+        tree.nodes
+            .iter()
+            .filter(|(_, node)| node.label() == Some(label))
+            .filter_map(|(_, node)| node.bounds())
+            .map(|bounds| {
+                Pos2::new(
+                    ((bounds.x0 + bounds.x1) * 0.5) as f32,
+                    ((bounds.y0 + bounds.y1) * 0.5) as f32,
+                )
+            })
+            .min_by(|left, right| left.y.total_cmp(&right.y))
+    }
+
     /// Fails when the frame drew nothing, drew too little text, or lost a
     /// required string.
     ///
