@@ -13,7 +13,7 @@ use crate::{
     state::{ConnectionState, Dialog, SettingsState},
     task, theme,
     theme::space,
-    ui::primitives,
+    ui::primitives::{self, error_banner, hint, notice_banner, primary_button, secondary_button},
 };
 
 impl ClientApp {
@@ -431,7 +431,7 @@ impl ClientApp {
             }
         });
         if let ConnectionState::Offline(message) = &self.connection {
-            components::error_banner(ui, &colors, message);
+            error_banner(ui, &colors, message);
         }
 
         ui.add_space(space::P8);
@@ -444,7 +444,7 @@ impl ClientApp {
                 .hint_text("paste a device or development token"),
         );
         ui.checkbox(&mut self.login.show_token, "Show token");
-        components::hint(
+        hint(
             ui,
             "The token is stored only in this device's local storage.",
             &colors,
@@ -454,7 +454,7 @@ impl ClientApp {
         ui.horizontal(|ui| {
             let can_connect = !self.login.token_input.trim().is_empty() && !self.login.busy;
             if ui
-                .add_enabled(can_connect, components::primary_button("Connect", &colors))
+                .add_enabled(can_connect, primary_button("Connect", &colors))
                 .clicked()
             {
                 self.submit_token();
@@ -469,11 +469,11 @@ impl ClientApp {
 
         if let Some(error) = &self.login.error {
             ui.add_space(space::P8);
-            components::error_banner(ui, &colors, error);
+            error_banner(ui, &colors, error);
         }
         if let Some(notice) = &self.login.notice {
             ui.add_space(space::P8);
-            components::notice_banner(ui, &colors, notice);
+            notice_banner(ui, &colors, notice);
         }
 
         ui.add_space(space::P12);
@@ -486,13 +486,13 @@ impl ClientApp {
         let mut atproto = false;
         if providers.is_empty() {
             if let Some(error) = &self.login.providers_error {
-                components::hint(
+                hint(
                     ui,
                     &format!("Could not load login providers: {error}"),
                     &colors,
                 );
             } else {
-                components::hint(
+                hint(
                     ui,
                     "No login providers are configured on this server. Use a bearer token above.",
                     &colors,
@@ -507,7 +507,7 @@ impl ClientApp {
                 if ui
                     .add_sized(
                         [ui.available_width(), 30.0],
-                        components::secondary_button(format!("Sign in with {}", provider.name)),
+                        secondary_button(format!("Sign in with {}", provider.name)),
                     )
                     .clicked()
                 {
@@ -529,7 +529,7 @@ impl ClientApp {
                 if ui
                     .add_sized(
                         [ui.available_width(), 30.0],
-                        components::secondary_button("Sign in with AT Protocol"),
+                        secondary_button("Sign in with AT Protocol"),
                     )
                     .clicked()
                 {
@@ -556,13 +556,13 @@ impl ClientApp {
 
         ui.add_space(space::P8);
         #[cfg(target_arch = "wasm32")]
-        components::hint(
+        hint(
             ui,
             "Sign-in redirects this tab to the provider and back; the one-time code is exchanged automatically.",
             &colors,
         );
         #[cfg(not(target_arch = "wasm32"))]
-        components::hint(
+        hint(
             ui,
             "Desktop sign-in opens your browser. The callback page prints an access token; paste it above.",
             &colors,

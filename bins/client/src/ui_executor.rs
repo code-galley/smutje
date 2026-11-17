@@ -10,13 +10,12 @@ use smutje_protocol::{ExecutorInfo, ExecutorState, ExecutorTarget, HandoffState,
 
 use crate::{
     app::ClientApp,
-    components,
     state::Dialog,
     task, theme,
     theme::space,
     ui::{
         executor_option::{ExecutorOption, ExecutorState as OptionState},
-        primitives,
+        primitives::{self, error_banner, hint, notice_banner, primary_button, secondary_button},
         progress_steps::{ProgressSteps, StepState},
     },
 };
@@ -93,7 +92,7 @@ impl ClientApp {
             .default_width(560.0)
             .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 96.0))
             .show(ctx, |ui| {
-                components::hint(
+                hint(
                     ui,
                     "The session keeps its history wherever it runs. Moving it pushes the \
                      working copy first, so nothing committed is lost.",
@@ -102,7 +101,7 @@ impl ClientApp {
                 ui.add_space(space::P12);
 
                 if self.executors.items.is_empty() {
-                    components::hint(ui, "No executors reported yet.", &colors);
+                    hint(ui, "No executors reported yet.", &colors);
                 }
 
                 primitives::section_label(ui, "Executors", &colors);
@@ -121,7 +120,7 @@ impl ClientApp {
 
                 ui.add_space(space::P12);
                 ui.horizontal(|ui| {
-                    if ui.add(components::secondary_button("Cancel")).clicked() {
+                    if ui.add(secondary_button("Cancel")).clicked() {
                         self.dialog = Dialog::None;
                     }
                     let selected = self.executors.selected;
@@ -144,7 +143,7 @@ impl ClientApp {
                             ),
                     };
                     if ui
-                        .add_enabled(movable && !busy, components::primary_button(label, &colors))
+                        .add_enabled(movable && !busy, primary_button(label, &colors))
                         .clicked()
                     {
                         chosen = Some(selected);
@@ -210,12 +209,12 @@ pub fn handoff_card(
             ui.label(RichText::new("Done.").small().color(colors.success));
         }
         HandoffState::Failed { reason } => {
-            components::error_banner(ui, colors, reason);
+            error_banner(ui, colors, reason);
         }
     }
     if let Some(warning) = &progress.warning {
         ui.add_space(space::P4);
-        components::notice_banner(ui, colors, warning);
+        notice_banner(ui, colors, warning);
     }
 }
 

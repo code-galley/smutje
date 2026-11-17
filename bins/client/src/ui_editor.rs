@@ -22,7 +22,7 @@ use crate::{
     theme::{Colors, Syntax, space},
     ui::{
         diff::{DiffKind, DiffRow},
-        primitives,
+        primitives::{self, danger_button, hint, primary_button, secondary_button},
     },
 };
 
@@ -1038,7 +1038,7 @@ impl ClientApp {
         let ctx = ui.ctx().clone();
         let colors = theme::colors(&ctx);
         if self.selected_project.is_none() {
-            components::hint(ui, "Select a project to open files.", &colors);
+            hint(ui, "Select a project to open files.", &colors);
             return;
         }
 
@@ -1049,16 +1049,13 @@ impl ClientApp {
             ui.vertical_centered(|ui| {
                 components::emblem(ui, 48.0);
                 ui.add_space(space::P8);
-                components::hint(
+                hint(
                     ui,
                     "Pick a file in the Files tab. Tabs, save, and language tools live here.",
                     &colors,
                 );
                 ui.add_space(space::P8);
-                if ui
-                    .add(components::secondary_button("Find file (Ctrl/Cmd+P)"))
-                    .clicked()
-                {
+                if ui.add(secondary_button("Find file (Ctrl/Cmd+P)")).clicked() {
                     self.open_finder();
                 }
             });
@@ -1133,28 +1130,28 @@ impl ClientApp {
         ui.horizontal_wrapped(|ui| {
             primitives::section_label(ui, "Editor", colors);
             if ui
-                .add(components::primary_button("SAVE", colors))
+                .add(primary_button("SAVE", colors))
                 .on_hover_text("Ctrl/Cmd+S")
                 .clicked()
             {
                 save = true;
             }
             if ui
-                .add(components::secondary_button("FIND"))
+                .add(secondary_button("FIND"))
                 .on_hover_text("Ctrl/Cmd+P")
                 .clicked()
             {
                 find = true;
             }
             if ui
-                .add(components::secondary_button("FORMAT"))
+                .add(secondary_button("FORMAT"))
                 .on_hover_text("Shift+Alt+F")
                 .clicked()
             {
                 format = true;
             }
             if ui
-                .add(components::secondary_button("SEND SELECTION"))
+                .add(secondary_button("SEND SELECTION"))
                 .on_hover_text("Copy the selection or current line to the chat composer")
                 .clicked()
             {
@@ -1199,20 +1196,20 @@ impl ClientApp {
                 .corner_radius(3)
                 .inner_margin(theme::margin(space::P8))
                 .show(ui, |ui| {
-                    components::hint(
+                    hint(
                         ui,
                         "The agent changed this file on disk. Reload from disk or keep your buffer.",
                         colors,
                     );
                     ui.horizontal(|ui| {
                         if ui
-                            .add(components::primary_button("Reload", colors))
+                            .add(primary_button("Reload", colors))
                             .clicked()
                         {
                             reload = true;
                         }
                         if ui
-                            .add(components::secondary_button("Keep mine"))
+                            .add(secondary_button("Keep mine"))
                             .clicked()
                         {
                             keep = true;
@@ -1229,7 +1226,7 @@ impl ClientApp {
             ui.add_space(space::P4);
         }
         if let Some(message) = &self.editor.message {
-            components::hint(ui, message, colors);
+            hint(ui, message, colors);
             ui.add_space(space::P4);
         }
     }
@@ -1579,7 +1576,7 @@ impl ClientApp {
                         }
                     }
                     if matches.is_empty() {
-                        components::hint(ui, "No matching files.", colors);
+                        hint(ui, "No matching files.", colors);
                     }
                 });
             });
@@ -1661,7 +1658,7 @@ impl ClientApp {
                 .default_width(340.0)
                 .show(ctx, |ui| {
                     if popup.locations.is_empty() {
-                        components::hint(ui, "No locations.", colors);
+                        hint(ui, "No locations.", colors);
                     }
                     for location in &popup.locations {
                         let label = format!(
@@ -1677,7 +1674,7 @@ impl ClientApp {
                             chosen = Some(location.clone());
                         }
                         if let Some(preview) = &location.preview {
-                            components::hint(ui, preview, colors);
+                            hint(ui, preview, colors);
                         }
                     }
                 });
@@ -1751,10 +1748,7 @@ impl ClientApp {
                     if ui.button("Cancel").clicked() {
                         close = true;
                     }
-                    if ui
-                        .add(components::danger_button("Discard and close", colors))
-                        .clicked()
-                    {
+                    if ui.add(danger_button("Discard and close", colors)).clicked() {
                         discard = true;
                     }
                 });
@@ -1797,7 +1791,7 @@ impl ClientApp {
                     if ui
                         .add_enabled(
                             !self.editor.rename_value.trim().is_empty(),
-                            components::primary_button("Rename", colors),
+                            primary_button("Rename", colors),
                         )
                         .clicked()
                     {
@@ -2014,7 +2008,7 @@ pub fn live_diff_hunks_ui(
     let ranges = crate::ui::diff::hunk_ranges(&rows);
     let mut actions = Vec::new();
     if hunks.is_empty() {
-        components::hint(ui, "Buffer matches disk.", colors);
+        hint(ui, "Buffer matches disk.", colors);
         return actions;
     }
     for (index, hunk) in hunks.iter().enumerate() {

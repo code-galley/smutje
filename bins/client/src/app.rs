@@ -661,9 +661,9 @@ impl ClientApp {
                     .color(colors.accent),
             );
             ui.add_space(theme::space::P12);
-            crate::components::error_banner(ui, &colors, message);
+            crate::ui::primitives::error_banner(ui, &colors, message);
             ui.add_space(theme::space::P8);
-            crate::components::hint(
+            crate::ui::primitives::hint(
                 ui,
                 "The client cannot run without its async runtime. Restart the application.",
                 &colors,
