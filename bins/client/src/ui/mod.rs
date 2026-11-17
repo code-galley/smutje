@@ -40,6 +40,11 @@ pub use gallery::Gallery;
 ///
 /// Plans 01-05 and 01-06 add their own scans to this module and share
 /// [`rs_files_under`], so the walk is written once rather than per scan.
+///
+/// Invariant for every scan here: the needle is built with `concat!` from
+/// fragments, never written whole — this module lives inside the tree it
+/// walks, so a whole needle would count itself and no compliant tree could
+/// ever pass.
 #[cfg(test)]
 mod discipline {
     use std::path::{Path, PathBuf};
@@ -97,6 +102,170 @@ mod discipline {
             offenders.is_empty(),
             "the ui/ widget set must express emphasis as a weight, not a colour:\n{}",
             offenders.join("\n")
+        );
+    }
+
+    /// The raw-`Color32` needle, split so this file does not carry the
+    /// whole string. Matching the call with its paren keeps the
+    /// four-channel constructors from counting twice against this needle.
+    fn from_rgb_needle() -> &'static str {
+        concat!("Color32::from_", "rgb(")
+    }
+
+    /// The white-literal needle, split for the same reason.
+    fn white_needle() -> &'static str {
+        concat!("Color32::", "WHITE")
+    }
+
+    /// The forbidden four-channel / alpha / grey constructors, each split
+    /// into three fragments so this scan source carries none of them whole.
+    fn forbidden_alpha_needles() -> [&'static str; 4] {
+        [
+            concat!("from_", "rgba_", "premultiplied"),
+            concat!("from_", "rgba_", "unmultiplied"),
+            concat!("from_", "black_", "alpha"),
+            concat!("from_", "gray"),
+        ]
+    }
+
+    /// Whether the src-relative path is inside the theme module — the
+    /// place palettes are built, so raw `Color32` constructors belong here.
+    ///
+    /// The classifier works on the FIRST PATH COMPONENT, not a substring:
+    /// `theme.rs` and `theme/fonts.rs` qualify; `ui/theme/helpers.rs` does
+    /// not. A bare `starts_with("theme/")` would reject `theme.rs` itself
+    /// and make the scan impossible to pass.
+    fn is_theme_module(rel: &str) -> bool {
+        rel == "theme.rs" || rel.starts_with("theme/")
+    }
+
+    /// Whether the src-relative path may construct a raw `Color32`.
+    ///
+    /// The theme module builds the palette tokens, so it is the natural
+    /// home for `Color32::from_rgb` construction. `ui_terminal.rs` is the
+    /// VT100 renderer: cell fg/bg attributes arrive as `(r, g, b)` triples
+    /// and the brighten helper works in raw RGB — both are true colour by
+    /// design and cannot come from the palette. Anything else must take a
+    /// token from [`crate::theme::Colors`] or [`crate::theme::Syntax`].
+    fn allows_raw_rgb(rel: &str) -> bool {
+        is_theme_module(rel) || rel == "ui_terminal.rs"
+    }
+
+    /// FOUND-05 / D-12: every colour the client paints is a token from
+    /// `theme::Colors` / `theme::Syntax`, built inside the theme module, at
+    /// one of the three named VT100 renderer sites, or the single
+    /// luma-picked white ink in `ui/primitives.rs::on_fill`. Anything else
+    /// fails this scan and names its file and line.
+    #[test]
+    fn colour_literals_live_only_in_theme() {
+        let from_rgb = from_rgb_needle();
+        let white = white_needle();
+        let rgba_family = forbidden_alpha_needles();
+
+        let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let src = manifest_dir.join("src");
+
+        // Self-match gate: this scan walks ui/mod.rs, so its own source
+        // must contain zero whole needles — every one is assembled from
+        // concat! fragments above. A whole needle here would make the test
+        // impossible to pass on a compliant tree.
+        let scan_source =
+            std::fs::read_to_string(src.join("ui").join("mod.rs")).expect("read ui/mod.rs");
+        for needle in [&from_rgb, &white].into_iter().chain(rgba_family.iter()) {
+            assert_eq!(
+                scan_source.matches(needle).count(),
+                0,
+                "ui/mod.rs carries its own needle `{needle}` whole — rebuild it with concat!"
+            );
+        }
+
+        // Classifier cases: the theme module qualifies by file or by
+        // first component; a `ui/theme/` sibling does not.
+        assert!(allows_raw_rgb("theme.rs"));
+        assert!(allows_raw_rgb("theme/fonts.rs"));
+        assert!(!allows_raw_rgb("ui/theme/helpers.rs"));
+
+        let mut visited = 0usize;
+        let mut ui_terminal_rgb: Vec<String> = Vec::new();
+        let mut stray_rgb: Vec<String> = Vec::new();
+        let mut white_outside_theme: Vec<String> = Vec::new();
+        let mut rgba_family_hits: Vec<String> = Vec::new();
+
+        for path in rs_files_under(&src) {
+            visited += 1;
+            let rel = path
+                .strip_prefix(&src)
+                .expect("the walk never leaves src/")
+                .to_str()
+                .expect("src paths are UTF-8")
+                .replace('\\', "/");
+            let source = std::fs::read_to_string(&path)
+                .unwrap_or_else(|err| panic!("read {}: {err}", path.display()));
+            for (index, line) in source.lines().enumerate() {
+                let here = format!("{rel}:{}", index + 1);
+                if line.contains(from_rgb) {
+                    if rel == "ui_terminal.rs" {
+                        ui_terminal_rgb.push(format!("{here}: {}", line.trim()));
+                    } else if !allows_raw_rgb(&rel) {
+                        stray_rgb.push(format!("{here}: {}", line.trim()));
+                    }
+                }
+                if line.contains(white) && !is_theme_module(&rel) {
+                    white_outside_theme.push(here.clone());
+                }
+                for needle in &rgba_family {
+                    if line.contains(needle) {
+                        rgba_family_hits.push(format!("{here}: {}", line.trim()));
+                    }
+                }
+            }
+        }
+
+        assert!(
+            visited > 0,
+            "the source walk visited zero .rs files — the root is wrong"
+        );
+
+        // (1) Raw-colour constructor: exactly the three VT100 sites survive.
+        assert!(
+            stray_rgb.is_empty(),
+            "Color32::from_rgb outside the theme module and ui_terminal.rs:\n{}",
+            stray_rgb.join("\n")
+        );
+        assert_eq!(
+            ui_terminal_rgb.len(),
+            3,
+            "ui_terminal.rs holds exactly the two cell-color conversions and the \
+             brighten helper; a fourth raw literal must still fail:\n{}",
+            ui_terminal_rgb.join("\n")
+        );
+
+        // (2) The white literal: exactly one occurrence outside the theme
+        // module, and it is the luma-picked on-fill ink in
+        // ui/primitives.rs.
+        assert_eq!(
+            white_outside_theme.len(),
+            1,
+            "the white literal outside the theme module must be exactly one — \
+             the luma-picked on-fill ink in ui/primitives.rs:\n{}",
+            white_outside_theme.join("\n")
+        );
+        assert!(
+            white_outside_theme[0].starts_with("ui/primitives.rs:"),
+            "the one white literal outside the theme module lives in \
+             ui/primitives.rs, got: {}",
+            white_outside_theme[0]
+        );
+
+        // (3) The four-channel / alpha / grey constructors are forbidden
+        // outright — express the colour as a token instead. (The names are
+        // written in fragments in forbidden_alpha_needles so this line
+        // carries none of them whole.)
+        assert!(
+            rgba_family_hits.is_empty(),
+            "a forbidden raw-colour constructor (the rgba/alpha/gray family) \
+             is present — express the colour as a theme token instead:\n{}",
+            rgba_family_hits.join("\n")
         );
     }
 }
