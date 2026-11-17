@@ -44,7 +44,10 @@ const CASES: [Case; 5] = [
     Case {
         screen: Screen::Session,
         fixture: fixtures::mid_stream,
-        signatures: &["Add retries to the push path.", "Fix sync push retries"],
+        // The transcript opens pinned to the bottom (SESSION-07), so a short
+        // viewport legitimately culls the first message. Sign on text that
+        // scrolls with the newest output, not on the opening turn.
+        signatures: &["Plan: retry thrice, then fail.", "Fix sync push retries"],
     },
     Case {
         screen: Screen::Settings,
