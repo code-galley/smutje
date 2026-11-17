@@ -1163,6 +1163,218 @@ mod tests {
         );
     }
 
+    /// The syntax matrix's row count (D-17): seven inks drawn on three code
+    /// grounds.
+    const SYNTAX_ROW_COUNT: usize = 21;
+
+    /// D-17's syntax classification: the seven inks drawn as code text, and
+    /// the one `Syntax` field that is a fill — `current_line` sits behind a
+    /// whole code line, so it is declared as a ground, never measured as
+    /// text.
+    #[derive(Clone, Copy)]
+    struct SyntaxClasses {
+        text_tokens: [(&'static str, Color32); 7],
+        grounds: [(&'static str, Color32); 1],
+    }
+
+    /// Classify every `Syntax` field, from an exhaustive destructure with
+    /// no `..` — the same compile-time chain as `classify_colors`: a ninth
+    /// field fails compilation here, then `unused_variables` until it is
+    /// classified, then the completeness half of
+    /// `every_syntax_colour_clears_4_5_on_the_code_grounds` until it has a
+    /// measured row.
+    fn classify_syntax() -> SyntaxClasses {
+        let Syntax {
+            keyword,
+            type_name,
+            function,
+            number,
+            string,
+            comment,
+            line_number,
+            current_line,
+        } = dark_syntax();
+        let text_tokens: [(&str, Color32); 7] = [
+            ("keyword", keyword),
+            ("type_name", type_name),
+            ("function", function),
+            ("number", number),
+            ("string", string),
+            ("comment", comment),
+            ("line_number", line_number),
+        ];
+        let grounds: [(&str, Color32); 1] = [("current_line", current_line)];
+        SyntaxClasses {
+            text_tokens,
+            grounds,
+        }
+    }
+
+    /// The 21 declared code rows for one palette: every syntax ink x the
+    /// three code grounds, `bg_terminal`, `bg_raised` and `current_line`
+    /// (D-17). D-04: the syntax palette is its own palette and does **not**
+    /// follow the accent — presence colours are fixed for the same reason,
+    /// and no code path may pass `colors.accent` into a presence slot — so
+    /// the matrix takes no swatch and walks `syntax_for(&dark())` /
+    /// `syntax_for(&light())` only; the eight syntax hexes are
+    /// swatch-invariant and a "make syntax follow the accent" change fails
+    /// here first.
+    fn syntax_rows(palette: &Colors) -> Vec<ContrastRow> {
+        let syntax = syntax_for(palette);
+        vec![
+            (
+                "keyword",
+                "bg_terminal",
+                syntax.keyword,
+                palette.bg_terminal,
+            ),
+            ("keyword", "bg_raised", syntax.keyword, palette.bg_raised),
+            (
+                "keyword",
+                "current_line",
+                syntax.keyword,
+                syntax.current_line,
+            ),
+            (
+                "type_name",
+                "bg_terminal",
+                syntax.type_name,
+                palette.bg_terminal,
+            ),
+            (
+                "type_name",
+                "bg_raised",
+                syntax.type_name,
+                palette.bg_raised,
+            ),
+            (
+                "type_name",
+                "current_line",
+                syntax.type_name,
+                syntax.current_line,
+            ),
+            (
+                "function",
+                "bg_terminal",
+                syntax.function,
+                palette.bg_terminal,
+            ),
+            ("function", "bg_raised", syntax.function, palette.bg_raised),
+            (
+                "function",
+                "current_line",
+                syntax.function,
+                syntax.current_line,
+            ),
+            ("number", "bg_terminal", syntax.number, palette.bg_terminal),
+            ("number", "bg_raised", syntax.number, palette.bg_raised),
+            ("number", "current_line", syntax.number, syntax.current_line),
+            ("string", "bg_terminal", syntax.string, palette.bg_terminal),
+            ("string", "bg_raised", syntax.string, palette.bg_raised),
+            ("string", "current_line", syntax.string, syntax.current_line),
+            (
+                "comment",
+                "bg_terminal",
+                syntax.comment,
+                palette.bg_terminal,
+            ),
+            ("comment", "bg_raised", syntax.comment, palette.bg_raised),
+            (
+                "comment",
+                "current_line",
+                syntax.comment,
+                syntax.current_line,
+            ),
+            (
+                "line_number",
+                "bg_terminal",
+                syntax.line_number,
+                palette.bg_terminal,
+            ),
+            (
+                "line_number",
+                "bg_raised",
+                syntax.line_number,
+                palette.bg_raised,
+            ),
+            (
+                "line_number",
+                "current_line",
+                syntax.line_number,
+                syntax.current_line,
+            ),
+        ]
+    }
+
+    /// D-17: all eight syntax colours are measured against the three code
+    /// grounds in both palettes, with `current_line` declared as a ground
+    /// rather than as text.
+    #[test]
+    fn every_syntax_colour_clears_4_5_on_the_code_grounds() {
+        for (theme_name, palette) in [("dark", dark()), ("light", light())] {
+            for (token, ground, fg, bg) in syntax_rows(&palette) {
+                let ratio = contrast(fg, bg);
+                assert!(
+                    ratio >= 4.5,
+                    "{theme_name}: {token} on {ground} contrast {ratio:.2} is below 4.5:1"
+                );
+            }
+        }
+        // The gutter's corrected values (plan 01-03, research Q4) are pinned
+        // literally: a "restore the design hex" edit fails here, not in a
+        // browser.
+        assert_eq!(
+            dark_syntax().line_number,
+            Color32::from_rgb(0x85, 0x91, 0xac),
+            "the dark gutter drifted from its measured #8591AC"
+        );
+        assert_eq!(
+            light_syntax().line_number,
+            Color32::from_rgb(0x5a, 0x62, 0x75),
+            "the light gutter drifted from its measured #5A6275"
+        );
+
+        // The same two-way completeness the `Colors` table carries, in the
+        // same shape, so the two read as one contract.
+        let palette_classes = classify_colors();
+        let classes = classify_syntax();
+        let rows = syntax_rows(&dark());
+        for (label, _) in classes.text_tokens {
+            assert!(
+                rows.iter().any(|(token, _, _, _)| *token == label),
+                "{label} is a syntax ink but no code-ground row measures it"
+            );
+        }
+        for (label, _) in classes.grounds {
+            assert!(
+                rows.iter().any(|(_, ground, _, _)| *ground == label),
+                "{label} is a declared code ground but no row is drawn on it"
+            );
+        }
+        for &(token, ground, _, _) in &rows {
+            assert!(
+                classes.text_tokens.iter().any(|(label, _)| *label == token),
+                "row names the syntax colour {token}, which is not a classified ink"
+            );
+            assert!(
+                classes.grounds.iter().any(|(label, _)| *label == ground)
+                    || palette_classes
+                        .grounds
+                        .iter()
+                        .any(|(label, _)| *label == ground),
+                "row is drawn on {ground}, which is not a classified ground"
+            );
+        }
+        assert_eq!(
+            rows.len(),
+            SYNTAX_ROW_COUNT,
+            "a row was added to or removed from the syntax matrix: \
+             {} rows, expected {SYNTAX_ROW_COUNT}. (token, ground) rows present: {:?}",
+            rows.len(),
+            rows.iter().map(|(t, g, _, _)| (*t, *g)).collect::<Vec<_>>()
+        );
+    }
+
     /// Presence colours must be distinguishable from the agent's accent.
     #[test]
     fn presence_never_collides_with_the_agent() {
