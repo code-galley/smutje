@@ -181,6 +181,25 @@ impl Harness {
         Harness::new(size, theme_choice).settle(draw)
     }
 
+    /// Renders the component gallery whole at `size` in `theme`.
+    ///
+    /// `Gallery::show` draws every `docs/ui-design.md` §3 component from
+    /// fixtures, so this one capture is FOUND-09's surface.
+    ///
+    /// One limit: the gallery wraps its groups in a `ScrollArea`, and a
+    /// clipped `Label` does not paint, so a 900 px capture contains only the
+    /// nodes of the first viewport. This helper covers the components that fit
+    /// at that size; plan 10's tall-capture gate sweeps the whole tree before
+    /// the phase closes.
+    pub fn render_gallery(size: Vec2, theme_choice: ThemeChoice) -> Capture {
+        Harness::new(size, theme_choice).settle(|ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                let colors = crate::theme::colors(ui.ctx());
+                crate::ui::Gallery::default().show(ui, &colors);
+            });
+        })
+    }
+
     /// The four FOUND-10 sizes, each with the layout class D-28 gives it.
     ///
     /// 1280×720 and 900×900 are both Desktop (`< 900` is Compact): two of
@@ -260,6 +279,70 @@ impl Capture {
             );
         }
     }
+
+    /// Every interactive node has a role it is not ashamed of and a label a
+    /// screen reader can announce. Panics with the offending ids.
+    ///
+    /// # Why the predicate is `is_input(role) || role == Role::Unknown`
+    ///
+    /// [`egui::accessibility::is_input`] is egui's own exhaustive list of the
+    /// roles a user reaches by name (`Button`, `Tab`, `TextInput`, …). It
+    /// covers the widgets the library builds and deliberately excludes
+    /// `Role::ScrollBar`: egui's own scroll bar carries no label and never
+    /// should, so it stays out of the gate.
+    ///
+    /// `Role::Unknown` is what a focusable widget has when nothing declared
+    /// anything — egui gives every focusable widget a default node. That is
+    /// the half that catches a custom-painted rect: `is_input` puts `Unknown`
+    /// in its `=> false` arm, so an assertion built only on it would skip
+    /// exactly the defect this phase fixes.
+    ///
+    /// # Coverage limit
+    ///
+    /// Only widgets visible this pass appear in the tree, so a control culled
+    /// by a `ScrollArea` is not checked. That is why the gallery is rendered
+    /// whole (unscrolled) rather than scrolled, and why plan 10's tall capture
+    /// is the full sweep.
+    pub fn assert_controls_are_labelled(&self, case: &str) {
+        let tree = self.tree.as_ref().unwrap_or_else(|| {
+            panic!(
+                "{case}: no accesskit tree — Context::enable_accesskit() must run before the asserted passes"
+            )
+        });
+        assert!(
+            !tree.nodes.is_empty(),
+            "{case}: the accesskit tree has no nodes"
+        );
+
+        let mut unlabelled = Vec::new();
+        for (id, node) in &tree.nodes {
+            let role = node.role();
+            if !(egui::accessibility::is_input(role) || role == egui::Role::Unknown) {
+                continue;
+            }
+            if role == egui::Role::Unknown {
+                unlabelled.push(format!("{id:?} — role Unknown"));
+            } else if !has_accessible_name(node) {
+                unlabelled.push(format!("{id:?} — role {role:?}"));
+            }
+        }
+
+        assert!(
+            unlabelled.is_empty(),
+            "{case}: {} interactive nodes have no accessible label or role:\n{}",
+            unlabelled.len(),
+            unlabelled.join("\n")
+        );
+    }
+}
+
+/// Whether `node` carries a non-empty accessible name.
+///
+/// A `Role::Label`'s text lands in `value()`, not `label()`, so both are
+/// consulted rather than assuming the role.
+fn has_accessible_name(node: &egui::accesskit::Node) -> bool {
+    node.label().is_some_and(|label| !label.trim().is_empty())
+        || node.value().is_some_and(|value| !value.trim().is_empty())
 }
 
 /// Builds a [`Capture`] from one pass's output.
@@ -304,6 +387,19 @@ fn walk(shape: &egui::Shape, text_shapes: &mut usize, texts: &mut BTreeSet<Strin
 mod tests {
     use super::Harness;
     use crate::theme::ThemeChoice;
+
+    /// The nodes the label gate inspects: egui's input roles plus the
+    /// anonymous `Role::Unknown` a custom-painted control leaves behind.
+    fn interactive_node_count(capture: &super::Capture) -> usize {
+        capture.tree.as_ref().map_or(0, |tree| {
+            tree.nodes
+                .iter()
+                .filter(|(_, node)| {
+                    egui::accessibility::is_input(node.role()) || node.role() == egui::Role::Unknown
+                })
+                .count()
+        })
+    }
 
     /// The harness's reason to exist: a screen that draws nothing must fail.
     #[test]
@@ -371,5 +467,39 @@ mod tests {
             capture.tree.is_some(),
             "enable_accesskit() must have run before the asserted passes"
         );
+    }
+
+    /// Every interactive node the gallery paints announces a role and a name.
+    ///
+    /// Both themes: a palette swap must not change the metadata.
+    #[test]
+    fn every_gallery_control_is_labelled() {
+        for (theme_choice, case) in [
+            (ThemeChoice::Dark, "gallery 1440×900 dark"),
+            (ThemeChoice::Light, "gallery 1440×900 light"),
+        ] {
+            let capture = Harness::render_gallery(egui::vec2(1440.0, 900.0), theme_choice);
+            let checked = interactive_node_count(&capture);
+            assert!(
+                checked > 0,
+                "{case}: no interactive nodes were visible, so the label assertion would check nothing"
+            );
+            capture.assert_controls_are_labelled(case);
+        }
+    }
+
+    /// A focusable rect nothing declared anything for has `Role::Unknown` and
+    /// no label — exactly the defect the gallery used to have. Without the
+    /// `Role::Unknown` half of the predicate this would pass, so would a
+    /// harness that forgot `enable_accesskit`.
+    #[test]
+    #[should_panic(expected = "no accessible label or role")]
+    fn an_anonymous_control_fails_the_label_assertion() {
+        Harness::render_with(egui::vec2(1440.0, 900.0), ThemeChoice::Dark, |ui| {
+            let (_, response) =
+                ui.allocate_exact_size(egui::vec2(40.0, 20.0), egui::Sense::click());
+            let _ = response;
+        })
+        .assert_controls_are_labelled("anonymous");
     }
 }
