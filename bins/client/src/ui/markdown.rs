@@ -17,6 +17,14 @@
 //! prose uses `###` constantly, and painting `### Foo` literally reads as a
 //! bug. The criterion is a floor, not a ceiling.
 
+// The parser and its model have no non-test caller until this plan's painter
+// task wires them into the transcript (`ui_session::paint_item`); that task
+// removes this allowance.
+#![allow(
+    dead_code,
+    reason = "wired into the transcript by this plan's painter task"
+)]
+
 /// The marker a list item carries.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ListMarker {
@@ -87,8 +95,408 @@ pub enum Block<'a> {
 /// layout jobs instead.
 #[must_use]
 pub fn parse(text: &str) -> Vec<Block<'_>> {
-    let _ = text;
-    Vec::new()
+    let lines: Vec<&str> = text
+        .lines()
+        .map(|line| line.strip_suffix('\r').unwrap_or(line))
+        .collect();
+    let mut blocks: Vec<Block<'_>> = Vec::new();
+    let mut paragraph: Vec<Span<'_>> = Vec::new();
+    let mut paragraph_lines = 0usize;
+    let mut pre: Vec<&str> = Vec::new();
+    let mut index = 0usize;
+
+    while index < lines.len() {
+        let Some(line) = lines.get(index).copied() else {
+            break;
+        };
+        let trimmed = line.trim_start();
+
+        if line.trim().is_empty() {
+            flush_paragraph(&mut blocks, &mut paragraph, &mut paragraph_lines);
+            flush_pre(&mut blocks, &mut pre);
+            index += 1;
+            continue;
+        }
+
+        // A fence consumes its own marker lines, so it is checked before any
+        // single-line construct. An unclosed fence still emits what it read.
+        if let Some((fence_char, run, info)) = fence_open(trimmed) {
+            flush_paragraph(&mut blocks, &mut paragraph, &mut paragraph_lines);
+            flush_pre(&mut blocks, &mut pre);
+            index += 1;
+            let mut code_lines = Vec::new();
+            while index < lines.len() {
+                let Some(candidate) = lines.get(index).copied() else {
+                    break;
+                };
+                if fence_close(candidate.trim_start(), fence_char, run) {
+                    index += 1;
+                    break;
+                }
+                code_lines.push(candidate);
+                index += 1;
+            }
+            blocks.push(Block::Code {
+                lang: info,
+                lines: code_lines,
+            });
+            continue;
+        }
+
+        // The fallback arm, first among the single-line constructs: a run of
+        // consecutive unsupported lines is one `Pre`, and the lines are kept
+        // byte-identical to the source.
+        if is_pre_start(trimmed) {
+            flush_paragraph(&mut blocks, &mut paragraph, &mut paragraph_lines);
+            pre.push(line);
+            index += 1;
+            continue;
+        }
+        flush_pre(&mut blocks, &mut pre);
+
+        if let Some((level, rest)) = heading(trimmed) {
+            flush_paragraph(&mut blocks, &mut paragraph, &mut paragraph_lines);
+            blocks.push(Block::Heading {
+                level,
+                spans: parse_inline(rest),
+            });
+            index += 1;
+            continue;
+        }
+
+        if trimmed.starts_with('>') {
+            flush_paragraph(&mut blocks, &mut paragraph, &mut paragraph_lines);
+            let mut spans = Vec::new();
+            let mut started = false;
+            while index < lines.len() {
+                let Some(candidate) = lines.get(index).copied() else {
+                    break;
+                };
+                let candidate = candidate.trim_start();
+                let Some(after) = candidate.strip_prefix('>') else {
+                    break;
+                };
+                let content = after.strip_prefix(' ').unwrap_or(after);
+                if started {
+                    spans.push(Span::Text(" "));
+                }
+                spans.extend(parse_inline(content));
+                started = true;
+                index += 1;
+            }
+            blocks.push(Block::Quote(spans));
+            continue;
+        }
+
+        if let Some((depth, marker, content)) = list_item(line) {
+            flush_paragraph(&mut blocks, &mut paragraph, &mut paragraph_lines);
+            if depth > 2 {
+                // Nested lists deeper than two levels are one of the honest
+                // hard parts; `Pre` keeps the text instead of guessing.
+                blocks.push(Block::Pre(vec![line]));
+            } else {
+                blocks.push(Block::ListItem {
+                    depth,
+                    marker,
+                    spans: parse_inline(content),
+                });
+            }
+            index += 1;
+            continue;
+        }
+
+        // Everything else continues the open paragraph. A soft line break
+        // joins with a single space; the layout does the wrapping.
+        if paragraph_lines > 0 {
+            paragraph.push(Span::Text(" "));
+        }
+        paragraph.extend(parse_inline(line));
+        paragraph_lines += 1;
+        index += 1;
+    }
+
+    flush_paragraph(&mut blocks, &mut paragraph, &mut paragraph_lines);
+    flush_pre(&mut blocks, &mut pre);
+    blocks
+}
+
+/// Emits the open paragraph, if there is one.
+fn flush_paragraph<'a>(
+    blocks: &mut Vec<Block<'a>>,
+    paragraph: &mut Vec<Span<'a>>,
+    paragraph_lines: &mut usize,
+) {
+    if *paragraph_lines > 0 {
+        blocks.push(Block::Paragraph(std::mem::take(paragraph)));
+        *paragraph_lines = 0;
+    }
+}
+
+/// Emits the open `Pre` run, if there is one.
+fn flush_pre<'a>(blocks: &mut Vec<Block<'a>>, pre: &mut Vec<&'a str>) {
+    if !pre.is_empty() {
+        blocks.push(Block::Pre(std::mem::take(pre)));
+    }
+}
+
+/// The fence's character, its run length, and its info string's first token.
+fn fence_open(line: &str) -> Option<(char, usize, &str)> {
+    let fence_char = match char_at(line, 0)? {
+        c @ ('`' | '~') => c,
+        _ => return None,
+    };
+    let run = line.chars().take_while(|c| *c == fence_char).count();
+    if run < 3 {
+        return None;
+    }
+    let after = line.get(run..)?;
+    let info = after.split_whitespace().next().unwrap_or("");
+    Some((fence_char, run, info))
+}
+
+/// Whether `line` closes a fence opened with `run` characters.
+fn fence_close(line: &str, fence_char: char, run: usize) -> bool {
+    line.chars().take_while(|c| *c == fence_char).count() >= run.max(3)
+}
+
+/// An ATX heading's level and its inline text.
+fn heading(line: &str) -> Option<(usize, &str)> {
+    let level = line.chars().take_while(|c| *c == '#').count();
+    if level == 0 || level > 6 {
+        return None;
+    }
+    let rest = line.get(level..)?.strip_prefix(' ')?;
+    Some((level, rest.trim_end()))
+}
+
+/// Whether a line opens the preformatted fallback.
+fn is_pre_start(trimmed: &str) -> bool {
+    trimmed.starts_with('|')
+        || trimmed.starts_with("![")
+        || trimmed.starts_with('<')
+        || trimmed.starts_with("[^")
+        || is_horizontal_rule(trimmed)
+        || is_reference_definition(trimmed)
+}
+
+/// Three or more `-`, `*` or `_` alone on the line, spaces allowed between.
+fn is_horizontal_rule(trimmed: &str) -> bool {
+    let mut marks = 0usize;
+    for ch in trimmed.chars() {
+        match ch {
+            '-' | '*' | '_' => marks += 1,
+            ' ' | '\t' => {}
+            _ => return false,
+        }
+    }
+    marks >= 3
+}
+
+/// A `[label]: destination` reference-link definition.
+fn is_reference_definition(trimmed: &str) -> bool {
+    let Some(rest) = trimmed.strip_prefix('[') else {
+        return false;
+    };
+    if rest.starts_with('^') {
+        return false;
+    }
+    rest.find(']')
+        .and_then(|close| rest.get(close + 1..))
+        .is_some_and(|after| after.starts_with(':'))
+}
+
+/// A list item's depth, marker and inline text.
+fn list_item(line: &str) -> Option<(usize, ListMarker, &str)> {
+    let mut indent = 0usize;
+    let mut offset = 0usize;
+    for (position, ch) in line.char_indices() {
+        match ch {
+            ' ' => indent += 1,
+            '\t' => indent += 2,
+            _ => {
+                offset = position;
+                break;
+            }
+        }
+    }
+    let rest = line.get(offset..)?;
+    let (marker, consumed) = if rest.starts_with("- ") || rest.starts_with("* ") {
+        (ListMarker::Bullet, 2)
+    } else {
+        let digits = rest.chars().take_while(|c| c.is_ascii_digit()).count();
+        if digits == 0 {
+            return None;
+        }
+        rest.get(digits..)?.strip_prefix(". ")?;
+        let number = rest.get(..digits)?.parse().unwrap_or(1);
+        (ListMarker::Ordered(number), digits + 2)
+    };
+    Some((indent / 2, marker, rest.get(consumed..)?))
+}
+
+/// Parses one line of inline markup.
+fn parse_inline(text: &str) -> Vec<Span<'_>> {
+    scan_inline(text, true)
+}
+
+/// One left-to-right scan, borrowing every returned slice from `text`.
+///
+/// `rich` enables strong, emphasis and links; the one-level inner scan runs
+/// with `rich = false`, so nesting cannot recurse past one level.
+fn scan_inline<'a>(text: &'a str, rich: bool) -> Vec<Span<'a>> {
+    let mut spans: Vec<Span<'a>> = Vec::new();
+    let mut plain_start = 0usize;
+    let mut index = 0usize;
+
+    while index < text.len() {
+        let Some(ch) = char_at(text, index) else {
+            break;
+        };
+
+        if ch == '\\'
+            && let Some(escaped) = char_at(text, index + 1)
+        {
+            push_text(&mut spans, text, plain_start, index);
+            let end = index + 1 + escaped.len_utf8();
+            spans.push(Span::Text(slice(text, index + 1, end)));
+            index = end;
+            plain_start = index;
+            continue;
+        }
+
+        if ch == '`'
+            && let Some(close) = find_from(text, index + 1, "`")
+        {
+            push_text(&mut spans, text, plain_start, index);
+            spans.push(Span::Code(slice(text, index + 1, close)));
+            index = close + 1;
+            plain_start = index;
+            continue;
+        }
+
+        if rich && (ch == '*' || ch == '_') {
+            let delim = if ch == '*' { "**" } else { "__" };
+            if text
+                .get(index..)
+                .is_some_and(|rest| rest.starts_with(delim))
+            {
+                if let Some(close) = strong_close(text, index, ch, delim) {
+                    push_text(&mut spans, text, plain_start, index);
+                    spans.push(Span::Strong(scan_inline(
+                        slice(text, index + 2, close),
+                        false,
+                    )));
+                    index = close + 2;
+                    plain_start = index;
+                    continue;
+                }
+                // An unmatched double delimiter stays literal.
+                index += 2;
+                continue;
+            }
+            if let Some(close) = emphasis_close(text, index, ch) {
+                push_text(&mut spans, text, plain_start, index);
+                spans.push(Span::Emphasis(scan_inline(
+                    slice(text, index + 1, close),
+                    false,
+                )));
+                index = close + 1;
+                plain_start = index;
+                continue;
+            }
+        }
+
+        if rich
+            && ch == '['
+            && let Some((end, inner, dest)) = link_at(text, index)
+        {
+            push_text(&mut spans, text, plain_start, index);
+            spans.push(Span::Link { text: inner, dest });
+            index = end;
+            plain_start = index;
+            continue;
+        }
+
+        index += ch.len_utf8();
+    }
+
+    push_text(&mut spans, text, plain_start, text.len());
+    spans
+}
+
+/// The closing offset of a `**`/`__` pair, when one is properly flanked.
+fn strong_close(text: &str, index: usize, ch: char, delim: &str) -> Option<usize> {
+    if !opening_ok(text, index, ch, 2) {
+        return None;
+    }
+    let close = find_from(text, index + 2, delim)?;
+    closing_ok(text, close, ch, 2).then_some(close)
+}
+
+/// The closing offset of a `*`/`_` pair, when one is properly flanked.
+fn emphasis_close(text: &str, index: usize, ch: char) -> Option<usize> {
+    if !opening_ok(text, index, ch, 1) {
+        return None;
+    }
+    let needle = if ch == '*' { "*" } else { "_" };
+    let close = find_from(text, index + 1, needle)?;
+    (close > index + 1 && closing_ok(text, close, ch, 1)).then_some(close)
+}
+
+/// Whether an opening delimiter is followed by content.
+///
+/// An underscore must also not start inside a word, so `snake_case` stays
+/// plain text instead of becoming emphasis.
+fn opening_ok(text: &str, index: usize, ch: char, len: usize) -> bool {
+    let Some(next) = char_at(text, index + len) else {
+        return false;
+    };
+    if next.is_whitespace() {
+        return false;
+    }
+    if ch == '_'
+        && let Some(previous) = prev_char(text, index)
+        && previous.is_alphanumeric()
+    {
+        return false;
+    }
+    true
+}
+
+/// Whether a closing delimiter is preceded by content.
+fn closing_ok(text: &str, index: usize, ch: char, len: usize) -> bool {
+    let Some(previous) = prev_char(text, index) else {
+        return false;
+    };
+    if previous.is_whitespace() {
+        return false;
+    }
+    if ch == '_'
+        && let Some(next) = char_at(text, index + len)
+        && next.is_alphanumeric()
+    {
+        return false;
+    }
+    true
+}
+
+/// A link's end offset, its text spans and its destination.
+fn link_at<'a>(text: &'a str, index: usize) -> Option<(usize, Vec<Span<'a>>, &'a str)> {
+    let rest = text.get(index..)?.strip_prefix('[')?;
+    let close = index + 1 + rest.find(']')?;
+    text.get(close + 1..)?.strip_prefix('(')?;
+    let dest_start = close + 2;
+    let dest_end = find_from(text, dest_start, ")")?;
+    let inner = scan_inline(slice(text, index + 1, close), false);
+    let dest = slice(text, dest_start, dest_end);
+    Some((dest_end + 1, inner, dest))
+}
+
+/// Pushes one plain run, when it is non-empty.
+fn push_text<'a>(spans: &mut Vec<Span<'a>>, text: &'a str, start: usize, end: usize) {
+    if start < end {
+        spans.push(Span::Text(slice(text, start, end)));
+    }
 }
 
 /// A slice of `text` that cannot panic.
@@ -96,7 +504,7 @@ pub fn parse(text: &str) -> Vec<Block<'_>> {
 /// Every offset the parser produces is a character boundary, so `get` always
 /// succeeds; the fallback exists so a future bug loses a span instead of
 /// aborting the frame (T-03-05).
-fn slice<'a>(text: &'a str, start: usize, end: usize) -> &'a str {
+fn slice(text: &str, start: usize, end: usize) -> &str {
     text.get(start..end).unwrap_or("")
 }
 
