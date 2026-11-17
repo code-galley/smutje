@@ -963,6 +963,82 @@ mod tests {
         }
     }
 
+    /// D-15/D-16: every text token is measured against every ground the UI
+    /// actually draws it on, in both themes and for all three accent
+    /// swatches, at a 4.5:1 floor with no size-dependent branching.
+    ///
+    /// The guarantee that tomorrow's token cannot ship unmeasured is
+    /// compile-time first: `classify_colors` destructures `Colors` with no
+    /// `..`, so a new field fails compilation here; the new binding then
+    /// fails clippy's `unused_variables` under `-D warnings` until it is
+    /// classified into one of the three arrays; and a classified ink or
+    /// ground fails `every_text_token_and_ground_appears_in_the_contrast_table`
+    /// until it has a measured row.
+    #[test]
+    fn every_text_token_clears_4_5_on_its_declared_grounds() {
+        for (theme_name, base, is_dark) in [("dark", dark(), true), ("light", light(), false)] {
+            for swatch in AccentSwatch::ALL {
+                let palette = base.with_accent(swatch, is_dark);
+                for (token, ground, fg, bg) in contrast_rows(&palette) {
+                    let ratio = contrast(fg, bg);
+                    assert!(
+                        ratio >= 4.5,
+                        "{theme_name}/{swatch:?}: {token} on {ground} \
+                         contrast {ratio:.2} is below 4.5:1"
+                    );
+                }
+            }
+        }
+    }
+
+    /// D-15's completeness half: every classified ink has a row, every
+    /// classified ground has a row drawn on it, no row measures decor as
+    /// text, no row escapes the classification, and the table's size is
+    /// pinned so a dropped row cannot pass vacuously.
+    #[test]
+    fn every_text_token_and_ground_appears_in_the_contrast_table() {
+        let classes = classify_colors();
+        let rows = contrast_rows(&dark());
+        for (label, _) in classes.text_tokens {
+            assert!(
+                rows.iter().any(|(token, _, _, _)| *token == label),
+                "{label} is classified as a text token but has no contrast row"
+            );
+        }
+        for (label, _) in classes.grounds {
+            assert!(
+                rows.iter().any(|(_, ground, _, _)| *ground == label),
+                "{label} is classified as a ground but no row is drawn on it"
+            );
+        }
+        // This read is what keeps `decor` a classification rather than an
+        // unread array (D-16: non-text UI contrast is A11Y-06, not a row).
+        for (label, _) in classes.decor {
+            assert!(
+                !rows.iter().any(|(token, _, _, _)| *token == label),
+                "{label} is decor but a row measures it as text"
+            );
+        }
+        for &(token, ground, _, _) in &rows {
+            assert!(
+                classes.text_tokens.iter().any(|(label, _)| *label == token),
+                "row names the token {token}, which is not a classified text token"
+            );
+            assert!(
+                classes.grounds.iter().any(|(label, _)| *label == ground),
+                "row is drawn on {ground}, which is not a classified ground"
+            );
+        }
+        assert_eq!(
+            rows.len(),
+            ROW_COUNT,
+            "a row was added to or removed from the declared contrast table: \
+             {} rows, expected {ROW_COUNT}. (token, ground) rows present: {:?}",
+            rows.len(),
+            rows.iter().map(|(t, g, _, _)| (*t, *g)).collect::<Vec<_>>()
+        );
+    }
+
     /// Presence colours must be distinguishable from the agent's accent.
     #[test]
     fn presence_never_collides_with_the_agent() {
