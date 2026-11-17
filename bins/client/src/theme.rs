@@ -288,6 +288,15 @@ pub struct Colors {
     /// Ground behind [`Colors::info`] chips.
     pub info_bg: Color32,
     /// User message bubble.
+    ///
+    /// The `ui::message::user_block` component (the transcript's user message
+    /// since plan 03-01) paints `bg_panel` with a `user_bar` inset, matching
+    /// `docs/ui-design.md` §3's "panel block with a coloured inset bar", so no
+    /// screen reads this token today. It stays in the palette because the
+    /// design contract still names it and the contrast table measures text on
+    /// it; removing it is a palette decision, not a side effect of the
+    /// transcript rewrite.
+    #[allow(dead_code)]
     pub user_bubble: Color32,
     /// Inset bar on user messages in the agent chat.
     pub user_bar: Color32,

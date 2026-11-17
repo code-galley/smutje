@@ -5,6 +5,7 @@
 
 mod api;
 mod app;
+mod chat_stream;
 mod editor_util;
 #[cfg(not(target_arch = "wasm32"))]
 mod executor;
