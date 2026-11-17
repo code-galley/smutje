@@ -13,14 +13,14 @@ Scope: `docs/ui-design.md` §8 steps 2, 3, 4 and 7, delivered as nine phases (ty
 - [ ] **FOUND-02**: A layout class (Desktop / Compact / Phone) is derived from width at two breakpoints and drives panel layout
 - [x] **FOUND-03**: The theme exposes 400/500/700 as real font families behind `theme::text(weight, size)`; no `RichText::strong()` remains in `bins/client/src/ui`
 - [x] **FOUND-04**: JetBrains Mono NL is bundled in three weights with a documented fallback chain; no Nerd Font or CJK face is bundled
-- [ ] **FOUND-05**: Every client colour comes from `theme::Colors`; `Color32::from_rgb` appears only in `theme.rs` and the VT100 renderer
-- [ ] **FOUND-06**: The spacing scale carries all thirteen §2.3 rungs and the rebuilt screens use them
-- [ ] **FOUND-07**: The contrast test covers every text token against every ground it is drawn on, in both themes
+- [x] **FOUND-05**: Every client colour comes from `theme::Colors`; `Color32::from_rgb` appears only in `theme.rs` and the VT100 renderer
+- [x] **FOUND-06**: The spacing scale carries all thirteen §2.3 rungs and the rebuilt screens use them
+- [x] **FOUND-07**: The contrast test covers every text token against every ground it is drawn on, in both themes
 - [ ] **FOUND-08**: Unified-diff parsing and painting live in one module consumed by the tool card, the session diff tab, the editor hunk view and the gallery
 - [ ] **FOUND-09**: Interactive components expose AccessKit roles and labels; icon-only buttons carry a label
 - [ ] **FOUND-10**: A headless harness renders a screen from fixtures at 1440×900, 1280×720, 900×900 and 390×844 in both themes
 - [ ] **FOUND-11**: The legacy `components.rs` helpers used by screens are retired in favour of `ui/`, with call sites migrated rather than duplicated
-- [ ] **FOUND-12**: The wasm build installs a panic hook and proves glyph coverage for the bundled faces
+- [x] **FOUND-12**: The wasm build installs a panic hook and proves glyph coverage for the bundled faces
 
 ### Session view (§4.1)
 
@@ -130,14 +130,14 @@ The research's seven phases were split into nine at roadmap time (granularity `f
 | FOUND-02 | Phase 2 — Routing, layout class and frame-test harness | Pending |
 | FOUND-03 | Phase 1 — Typography and design tokens | Complete |
 | FOUND-04 | Phase 1 — Typography and design tokens | Complete |
-| FOUND-05 | Phase 1 — Typography and design tokens | Pending |
-| FOUND-06 | Phase 1 — Typography and design tokens | Pending |
-| FOUND-07 | Phase 1 — Typography and design tokens | Pending |
+| FOUND-05 | Phase 1 — Typography and design tokens | Complete |
+| FOUND-06 | Phase 1 — Typography and design tokens | Complete |
+| FOUND-07 | Phase 1 — Typography and design tokens | Complete |
 | FOUND-08 | Phase 2 — Routing, layout class and frame-test harness | Pending |
 | FOUND-09 | Phase 2 — Routing, layout class and frame-test harness | Pending |
 | FOUND-10 | Phase 2 — Routing, layout class and frame-test harness | Pending |
 | FOUND-11 | Phase 2 — Routing, layout class and frame-test harness | Pending |
-| FOUND-12 | Phase 1 — Typography and design tokens | Pending |
+| FOUND-12 | Phase 1 — Typography and design tokens | Complete |
 | SESSION-01 | Phase 3 — Session transcript | Pending |
 | SESSION-02 | Phase 3 — Session transcript | Pending |
 | SESSION-03 | Phase 3 — Session transcript | Pending |

@@ -19,7 +19,7 @@ Nine phases that finish `docs/ui-design.md` §8 steps 2, 3, 4 and 7 by composing
 
 ## Phases
 
-- [ ] **Phase 1: Typography and design tokens** - Real 400/500/700 faces, a complete colour set and the thirteen-rung spacing scale, proven in both themes
+- [x] **Phase 1: Typography and design tokens** - Real 400/500/700 faces, a complete colour set and the thirteen-rung spacing scale, proven in both themes (completed 2026-11-17)
 - [ ] **Phase 2: Routing, layout class and frame-test harness** - One router, three layout classes, one diff model and a harness that can see a wrong screen
 - [ ] **Phase 3: Session transcript** - The live turn: streaming text, tool rows and cards, markdown, honest header, state-aware scroll
 - [ ] **Phase 4: Session interaction and shell** - Composer, inline permission answers, resizable panels, and the session frame test
@@ -42,7 +42,7 @@ Nine phases that finish `docs/ui-design.md` §8 steps 2, 3, 4 and 7 by composing
   3. The contrast matrix passes for every text token against every ground it is drawn on, in both themes, including the tokens added this phase.
   4. The bundled faces cover the fixture strings (letters, arrows, ticks, CJK, emoji) on both native and wasm, and a wasm panic leaves a diagnosable canvas instead of a blank one.
   5. The gallery still renders correctly in both themes at 1440 and 390 with the new metrics — no regression from the type and spacing change.
-**Plans:** 8/8 plans executed
+**Plans:** 8/8 plans complete
 Plans:
 **Wave 1**
 - [x] 01-01-PLAN.md — Bundle the four JetBrains Mono NL faces, the weight families and the role ramp, proven end to end in the gallery
@@ -195,7 +195,7 @@ Phases execute in numeric order: 1 → 2 → 3 → 4 → 5 → 6 → 7 → 8 →
 
 | Phase | Plans Complete | Status | Completed |
 |-------|----------------|--------|-----------|
-| 1. Typography and design tokens | 8/8 | In Progress | - |
+| 1. Typography and design tokens | 8/8 | Complete    | 2026-11-17 |
 | 2. Routing, layout class and frame-test harness | 0/TBD | Not started | - |
 | 3. Session transcript | 0/TBD | Not started | - |
 | 4. Session interaction and shell | 0/TBD | Not started | - |
