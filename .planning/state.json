@@ -6,7 +6,7 @@
     {
       "number": "1",
       "name": "Typography and design tokens",
-      "status": "in_progress"
+      "status": "complete"
     },
     {
       "number": "2",
@@ -51,8 +51,8 @@
   ],
   "next": {
     "command": "/gsd-progress --next",
-    "label": "Advance to the next step",
-    "reason": "Phase 1 of 9 · 0% · executing"
+    "label": "Advance to the next step (plan phase 2)",
+    "reason": "Phase 2 of 9 — needs a plan"
   },
-  "updated_at": "2026-11-16T23:20:57.066Z"
+  "updated_at": "2026-11-17T11:12:33.297Z"
 }
