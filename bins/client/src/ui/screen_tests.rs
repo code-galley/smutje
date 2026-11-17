@@ -68,6 +68,54 @@ const CASES: [Case; 5] = [
 /// body string. Every other route must beat it by two — its own body and a
 /// second line that route alone paints — or shell chrome could satisfy the
 /// assertion.
+///
+/// Measured by `report_screen_text_counts`, one line per
+/// `(fixture, screen, size, class, theme)`. These are a record, not assertions:
+/// the derived `floor + 2` rule is the assertion, and a count would rot the
+/// moment a label changes.
+///
+/// ```text
+/// empty Projects 1440×900 Desktop Dark: 35
+/// mid_stream Session 1440×900 Desktop Dark: 53
+/// settings Settings 1440×900 Desktop Dark: 48
+/// empty AgentChat 1440×900 Desktop Dark: 33
+/// empty FirstRun 1440×900 Desktop Dark: 33
+/// empty Projects 1440×900 Desktop Light: 35
+/// mid_stream Session 1440×900 Desktop Light: 53
+/// settings Settings 1440×900 Desktop Light: 48
+/// empty AgentChat 1440×900 Desktop Light: 33
+/// empty FirstRun 1440×900 Desktop Light: 33
+/// empty Projects 1280×720 Desktop Dark: 35
+/// mid_stream Session 1280×720 Desktop Dark: 52
+/// settings Settings 1280×720 Desktop Dark: 48
+/// empty AgentChat 1280×720 Desktop Dark: 33
+/// empty FirstRun 1280×720 Desktop Dark: 33
+/// empty Projects 1280×720 Desktop Light: 35
+/// mid_stream Session 1280×720 Desktop Light: 52
+/// settings Settings 1280×720 Desktop Light: 48
+/// empty AgentChat 1280×720 Desktop Light: 33
+/// empty FirstRun 1280×720 Desktop Light: 33
+/// empty Projects 900×900 Desktop Dark: 35
+/// mid_stream Session 900×900 Desktop Dark: 50
+/// settings Settings 900×900 Desktop Dark: 40
+/// empty AgentChat 900×900 Desktop Dark: 33
+/// empty FirstRun 900×900 Desktop Dark: 33
+/// empty Projects 900×900 Desktop Light: 35
+/// mid_stream Session 900×900 Desktop Light: 50
+/// settings Settings 900×900 Desktop Light: 40
+/// empty AgentChat 900×900 Desktop Light: 33
+/// empty FirstRun 900×900 Desktop Light: 33
+/// empty Projects 390×844 Phone Dark: 18
+/// mid_stream Session 390×844 Phone Dark: 33
+/// settings Settings 390×844 Phone Dark: 23
+/// empty AgentChat 390×844 Phone Dark: 15
+/// empty FirstRun 390×844 Phone Dark: 15
+/// empty Projects 390×844 Phone Light: 18
+/// mid_stream Session 390×844 Phone Light: 33
+/// settings Settings 390×844 Phone Light: 23
+/// empty AgentChat 390×844 Phone Light: 15
+/// empty FirstRun 390×844 Phone Light: 15
+/// ```
 fn floor(size: egui::Vec2, theme: ThemeChoice) -> usize {
     Harness::render(&fixtures::empty(), Screen::AgentChat, size, theme)
         .texts
