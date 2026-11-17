@@ -1146,3 +1146,26 @@ Deviations taken while re-authoring the mark, all deliberate:
 
 `ui-design.md` §5.2/§5.3 and the first-run wireframe now describe the bust;
 `README.md`'s alt text follows the new mark.
+
+## 2026-11-17 — Escape has one job
+
+D-27 says Esc dismisses the topmost modal and nothing else, so it cannot drop
+a half-typed form or a running turn. The handler now reads the key with
+`input.consume_key(Modifiers::NONE, Key::Escape)` rather than
+`input.key_pressed`, so the event is removed and no focused widget underneath
+also reacts to the same press. It closes the command palette first, then the
+single open `Dialog`, and never navigates: it does not call `Router::go`, does
+not clear the composer, does not call `close_session`, and leaves
+`selected_session`, `terminal.open`, `left_open` and `right_open` untouched.
+
+- The client has exactly one `Dialog` slot, so the open dialog *is* the
+  topmost modal and "topmost" needs no stack. That is why the branch can stay
+  a two-way check instead of consulting z-order.
+- The palette is an overlay above the dialog and therefore closes first; a
+  second press reaches the dialog.
+- `egui::Modal` adoption is deliberately deferred. It would implement the same
+  dismissal, but with one `Dialog` slot it adds nothing yet, and moving the
+  four dialogs onto a shared shell is work for the phase that owns them —
+  Phase 4 owns the permission prompt's modal form, which is the first one that
+  genuinely needs a modal surface. Migrating piecemeal would leave two modal
+  vocabularies live at once.

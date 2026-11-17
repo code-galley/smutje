@@ -462,7 +462,12 @@ impl ClientApp {
             }
         }
 
-        let escape = ctx.input(|input| input.key_pressed(Key::Escape));
+        // D-27: Escape has one job — dismiss the topmost modal — and never
+        // navigates. The client has a single `Dialog` slot, so the open dialog
+        // *is* the topmost modal; the palette is an overlay above it and closes
+        // first. `consume_key` removes the event, so no widget underneath also
+        // reacts to the same press.
+        let escape = ctx.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape));
         if escape {
             if self.palette.open {
                 self.palette.open = false;
@@ -787,11 +792,90 @@ impl ClientApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{
+        router::Screen,
+        ui::{fixtures, test_harness::Harness},
+    };
 
     #[test]
     fn unreachable_promise_is_an_error() {
         let mut slot = Some(unreachable_promise());
         let value = task::take_ready(&mut slot).expect("ready");
         assert!(value.1.is_err());
+    }
+
+    /// One Escape press with a dialog open clears it and moves nothing else
+    /// (D-27): not the destination, not the composer draft, not the session.
+    #[test]
+    fn escape_dismisses_the_open_dialog_and_does_not_navigate() {
+        let mut app = fixtures::empty().app();
+        app.router.go(Screen::Settings);
+        app.dialog = Dialog::CreateProject;
+        app.composer = "draft".to_owned();
+
+        let mut harness = Harness::new(egui::vec2(1440.0, 900.0), theme::ThemeChoice::Dark);
+        harness.press(egui::Key::Escape, |ui| {
+            app.handle_shortcuts(ui.ctx());
+            app.frame_ui(ui);
+        });
+
+        assert_eq!(app.dialog, Dialog::None, "Escape must dismiss the dialog");
+        assert_eq!(
+            app.router.screen(),
+            Screen::Settings,
+            "Escape must not navigate"
+        );
+        assert_eq!(app.composer, "draft", "Escape must not clear the draft");
+    }
+
+    /// The palette is an overlay above the single `Dialog` slot, so it closes
+    /// first and the dialog waits for a second press.
+    #[test]
+    fn escape_closes_the_palette_before_the_dialog() {
+        let mut app = fixtures::empty().app();
+        app.palette.open = true;
+        app.dialog = Dialog::NewSession;
+
+        let mut harness = Harness::new(egui::vec2(1440.0, 900.0), theme::ThemeChoice::Dark);
+        harness.press(egui::Key::Escape, |ui| {
+            app.handle_shortcuts(ui.ctx());
+            app.frame_ui(ui);
+        });
+        assert!(!app.palette.open, "the palette closes on the first press");
+        assert_eq!(
+            app.dialog,
+            Dialog::NewSession,
+            "the dialog must survive the press that closed the palette"
+        );
+
+        harness.press(egui::Key::Escape, |ui| {
+            app.handle_shortcuts(ui.ctx());
+            app.frame_ui(ui);
+        });
+        assert_eq!(
+            app.dialog,
+            Dialog::None,
+            "the second press clears the dialog"
+        );
+    }
+
+    /// The guard against a future Esc handler that "goes home".
+    #[test]
+    fn a_session_id_is_untouched_by_escape() {
+        let mut app = fixtures::empty().app();
+        let session = SessionId::from_uuid(uuid::Uuid::from_u128(3));
+        app.selected_session = Some(session);
+
+        let mut harness = Harness::new(egui::vec2(1440.0, 900.0), theme::ThemeChoice::Dark);
+        harness.press(egui::Key::Escape, |ui| {
+            app.handle_shortcuts(ui.ctx());
+            app.frame_ui(ui);
+        });
+
+        assert_eq!(
+            app.selected_session,
+            Some(session),
+            "Escape must never deselect the open session"
+        );
     }
 }
