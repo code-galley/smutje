@@ -67,6 +67,18 @@ pub fn first_line(text: &str) -> &str {
         .unwrap_or("")
 }
 
+/// The first `width` characters of a jj change id.
+///
+/// A change id is an opaque handle, not a sentence, so a truncated one carries
+/// no ellipsis: the header prints the design's four characters (`kxqz`) and the
+/// jj log prints ten. One helper, one width argument, so the two cannot
+/// disagree about what the same change is called. Counting characters, not
+/// bytes, is the whole reason this is not a slice.
+#[must_use]
+pub fn short_change(change_id: &str, width: usize) -> String {
+    change_id.chars().take(width).collect()
+}
+
 /// Human readable role label.
 #[must_use]
 pub fn role_label(role: MessageRole) -> &'static str {
@@ -120,5 +132,26 @@ mod tests {
         assert_eq!(format_tokens(999), "999");
         assert_eq!(format_tokens(1_500), "1.5k");
         assert_eq!(format_tokens(2_400_000), "2.4m");
+    }
+
+    #[test]
+    fn a_short_change_counts_characters() {
+        assert_eq!(short_change("kxqzvmplwxyz", 4), "kxqz");
+        assert_eq!(short_change("kxqz", 4), "kxqz");
+        assert_eq!(
+            short_change("中文变更标识", 2),
+            "中文",
+            "a truncation must never split a codepoint"
+        );
+        assert_eq!(short_change("abc", 0), "");
+    }
+
+    #[test]
+    fn the_jj_log_and_the_header_agree_on_the_prefix() {
+        let id = "kxqzvmplwxyz";
+        assert!(
+            short_change(id, 10).starts_with(&short_change(id, 4)),
+            "the header's four-character prefix must be the jj log's ten-character prefix"
+        );
     }
 }

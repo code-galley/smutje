@@ -814,7 +814,7 @@ impl ClientApp {
                     ui.horizontal(|ui| {
                         primitives::chip(ui, "LAST CHECKPOINT", colors.accent, colors.bg_panel);
                         ui.label(
-                            RichText::new(short_change(&checkpoint.change.change_id))
+                            RichText::new(text::short_change(&checkpoint.change.change_id, 10))
                                 .small()
                                 .monospace()
                                 .color(colors.text_muted),
@@ -928,7 +928,7 @@ impl ClientApp {
             .show(ui, |ui| {
                 ui.horizontal_wrapped(|ui| {
                     ui.label(
-                        RichText::new(short_change(&change.change_id))
+                        RichText::new(text::short_change(&change.change_id, 10))
                             .small()
                             .monospace()
                             .color(colors.accent),
@@ -1027,15 +1027,6 @@ fn sync_status_color(status: SyncChangeStatus, colors: &Colors) -> egui::Color32
         SyncChangeStatus::Deleted => colors.danger_fg,
         SyncChangeStatus::Renamed | SyncChangeStatus::Copied => colors.warning,
         SyncChangeStatus::Unknown => colors.text_muted,
-    }
-}
-
-fn short_change(change_id: &str) -> String {
-    let short: String = change_id.chars().take(10).collect();
-    if change_id.chars().count() > 10 {
-        format!("{short}…")
-    } else {
-        short
     }
 }
 

@@ -111,6 +111,23 @@ impl ClientApp {
             .and_then(|session| session.agent.clone())
             .unwrap_or_else(|| "build".to_owned());
         let narrow = ui.available_width() < 540.0;
+        // SESSION-06: the turn is the count of folded checkpoints and the change
+        // is the last checkpoint's id — nothing is defaulted. Both conditions
+        // are needed: a checkpoint can arrive before the counter is bumped, and
+        // the counter alone would print a turn with no change id. With no
+        // checkpoint, nothing is painted on the right: no `turn 0`, no `jj —`.
+        let turn_label = self
+            .session
+            .last_checkpoint
+            .as_ref()
+            .filter(|_| self.session.checkpoints > 0)
+            .map(|checkpoint| {
+                format!(
+                    "turn {} · jj {}",
+                    self.session.checkpoints,
+                    text::short_change(&checkpoint.change.change_id, 4)
+                )
+            });
 
         ui.horizontal(|ui| {
             ui.vertical(|ui| {
@@ -124,23 +141,25 @@ impl ClientApp {
                     )
                     .truncate(),
                 );
+                // The server-reported status chip is the only activity signal.
+                // An inferred suffix was true before the first token and false
+                // while text streamed (Pitfall 1), so it is gone for good.
                 ui.label(
                     RichText::new(format!(
-                        "{} · {} · {} events{}",
-                        agent,
-                        model,
-                        self.session.event_count,
-                        if self.session.is_streaming() {
-                            " · streaming"
-                        } else {
-                            ""
-                        }
+                        "{} · {} · {} events",
+                        agent, model, self.session.event_count
                     ))
                     .small()
                     .color(colors.text_muted),
                 );
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if let Some(label) = &turn_label {
+                    ui.add(
+                        Label::new(RichText::new(label).small().color(colors.text_muted))
+                            .truncate(),
+                    );
+                }
                 if narrow {
                     if ui.small_button("↻").on_hover_text("Reconnect").clicked() {
                         let ctx = ui.ctx().clone();
@@ -409,12 +428,14 @@ impl ClientApp {
         }
 
         let mut last_message: Option<MessageId> = None;
-        for item in &items {
+        let last_index = items.len() - 1;
+        for (index, item) in items.iter().enumerate() {
+            let is_last_item = index == last_index;
             // One id per item: `thinking_block`'s constant salt would otherwise
             // make every reasoning block share one collapsed state (Pitfall 2),
             // and D-39 needs the key stable across a commit.
             ui.push_id(item.key(), |ui| {
-                self.paint_item(ui, item, &mut last_message, colors);
+                self.paint_item(ui, item, &mut last_message, is_last_item, colors);
             });
             ui.add_space(space::P8);
         }
@@ -426,6 +447,7 @@ impl ClientApp {
         ui: &mut Ui,
         item: &StreamItem<'_>,
         last_message: &mut Option<MessageId>,
+        is_last_item: bool,
         colors: &Colors,
     ) {
         let key = item.key();
@@ -509,7 +531,13 @@ impl ClientApp {
                     );
                     return;
                 }
-                crate::ui::thinking_block::ThinkingBlock::new(text).show(ui, colors);
+                // A block the model is still writing starts open; one that is
+                // finished starts collapsed, and `default_open` only applies the
+                // first time the header exists, so a user's own expansion is
+                // never overridden.
+                crate::ui::thinking_block::ThinkingBlock::new(text)
+                    .default_open(is_last_item && self.session.is_streaming())
+                    .show(ui, colors);
             }
             StreamItem::ToolRun {
                 message,
@@ -1172,6 +1200,65 @@ mod tests {
                 .any(|text| text.contains("retry_forever();")),
             "{case}: the live diff's unique added line is missing: {:?}",
             capture.texts
+        );
+    }
+
+    /// A thinking block the model is still writing opens; a finished one starts
+    /// collapsed.
+    ///
+    /// What this catches: the old constant `.default_open(false)`, which hid a
+    /// block the model was actively writing, and a rule that ignored
+    /// `is_streaming()` so a finished answer sprang open. The body string is
+    /// unique to this test's single reasoning part, so it can only be painted
+    /// by the expanded body.
+    #[test]
+    fn a_streaming_thinking_block_opens_and_a_finished_one_does_not() {
+        let size = vec2(1440.0, 900.0);
+        let theme = ThemeChoice::Dark;
+        let reasoning = "The retry needs backoff, so wrap send() rather than the caller.";
+        let part = PartId::from_uuid(Uuid::from_u128(81));
+
+        let render = |streaming: bool| {
+            let mut app = fixtures::mid_stream().app();
+            let session_id = app
+                .selected_session
+                .expect("mid_stream selects its session");
+            if let Some(session) = app.session.session.as_mut() {
+                session.status = SessionStatus::Active;
+            }
+            app.session.messages = vec![Message {
+                id: MessageId::from_uuid(Uuid::from_u128(80)),
+                session_id,
+                role: MessageRole::Assistant,
+                parts: vec![Part::Reasoning {
+                    id: part,
+                    text: reasoning.to_owned(),
+                }],
+                author: None,
+                created_at: chrono::Utc::now(),
+            }];
+            app.session.streaming = streaming;
+            app.router.go(Screen::Session);
+            Harness::new(size, theme).settle(|ui| app.frame_ui(ui))
+        };
+
+        let open = render(true);
+        assert!(
+            open.texts
+                .iter()
+                .any(|text| text.contains("retry needs backoff")),
+            "a block the model is still writing must start open: {:?}",
+            open.texts
+        );
+
+        let collapsed = render(false);
+        assert!(
+            !collapsed
+                .texts
+                .iter()
+                .any(|text| text.contains("retry needs backoff")),
+            "a finished block must start collapsed: {:?}",
+            collapsed.texts
         );
     }
 }

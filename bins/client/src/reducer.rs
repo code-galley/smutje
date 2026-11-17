@@ -83,6 +83,11 @@ pub struct SessionState {
     pub live_diffs: BTreeMap<String, LiveDiff>,
     /// Last checkpoint reported by the executor.
     pub last_checkpoint: Option<SyncCheckpointResponse>,
+    /// Completed agent turns, i.e. checkpoints applied. The header's `turn N`.
+    pub checkpoints: u32,
+    /// Whether the server is mid-message, set by a part delta and cleared when
+    /// the message is committed or the turn ends.
+    pub streaming: bool,
     /// Qualified model id from the most recent usage event.
     pub last_model: Option<String>,
     /// Number of events applied.
@@ -119,6 +124,9 @@ impl SessionState {
                 self.rebuild_todos();
             }
             EventPayload::MessageUpdated { message } => {
+                // The commit replaces the parts, which is the authoritative end
+                // of the stream.
+                self.streaming = false;
                 self.upsert(message, false);
                 self.rebuild_todos();
             }
@@ -127,6 +135,11 @@ impl SessionState {
                 part_id,
                 delta,
             } => {
+                // Set before `apply_delta`: a delta that cannot be placed (no
+                // session id yet) still means the server is mid-message, and
+                // silently claiming idleness would be the inversion this
+                // predicate was rebuilt to remove.
+                self.streaming = true;
                 self.apply_delta(message_id, part_id, &delta);
             }
             EventPayload::SessionUpdated { session } => {
@@ -191,6 +204,10 @@ impl SessionState {
                 conflicts,
                 pushed,
             } => {
+                self.checkpoints = self.checkpoints.saturating_add(1);
+                // The turn is over; whatever the last message looked like, it
+                // is no longer being written.
+                self.streaming = false;
                 self.last_checkpoint = Some(SyncCheckpointResponse {
                     change,
                     conflicts,
@@ -232,19 +249,15 @@ impl SessionState {
         self.usage.total_tokens()
     }
 
-    /// Returns the newest streaming text for a live "typing" indicator.
+    /// Whether the server is mid-message on an active session.
+    ///
+    /// True while the server is mid-message on an active session. The previous
+    /// body required every part to be empty, which made it true before the
+    /// first token and false for the entire time text was arriving (Pitfall 1);
+    /// it is not a "typing indicator" and must not be painted as one.
     #[must_use]
     pub fn is_streaming(&self) -> bool {
-        let Some(last) = self.messages.last() else {
-            return false;
-        };
-        last.role == MessageRole::Assistant
-            && last.parts.iter().all(|part| match part {
-                Part::Text { text, .. } => text.is_empty(),
-                Part::Reasoning { .. } => true,
-                _ => false,
-            })
-            && self.status() == SessionStatus::Active
+        self.streaming && self.status() == SessionStatus::Active
     }
 
     fn apply_delta(
@@ -583,6 +596,35 @@ mod tests {
         }
     }
 
+    /// A state whose session reports `Active`: the only status in which a turn
+    /// can be live, because the flag alone would let an archived session claim
+    /// activity.
+    fn active_state() -> SessionState {
+        let mut state = state();
+        if let Some(session) = state.session.as_mut() {
+            session.status = SessionStatus::Active;
+        }
+        state
+    }
+
+    /// A checkpoint event carrying exactly the change id under test.
+    fn checkpoint(change_id: &str) -> EventPayload {
+        EventPayload::SyncCheckpoint {
+            change: SyncChange {
+                change_id: change_id.into(),
+                commit_id: "def456".into(),
+                description: "Agent turn".into(),
+                author_name: "agent".into(),
+                author_email: "agent@example.com".into(),
+                timestamp: ts(),
+                bookmarks: Vec::new(),
+                conflicted: false,
+            },
+            conflicts: Vec::new(),
+            pushed: true,
+        }
+    }
+
     #[test]
     fn a_compaction_is_anchored_to_the_next_message() {
         let mut state = state();
@@ -840,6 +882,136 @@ mod tests {
         assert!(checkpoint.pushed);
         assert_eq!(checkpoint.change.change_id, "abc123");
         assert_eq!(checkpoint.conflicts.len(), 1);
+    }
+
+    #[test]
+    fn a_part_delta_marks_the_session_streaming() {
+        let mut state = active_state();
+        state.apply(EventPayload::PartDelta {
+            message_id: msg_id(70),
+            part_id: part_id(71),
+            delta: "streaming".into(),
+        });
+        assert!(
+            state.streaming,
+            "a part delta means the server is mid-message: status={:?} flag={}",
+            state.status(),
+            state.streaming
+        );
+        assert!(
+            state.is_streaming(),
+            "an active session receiving a delta must read as streaming"
+        );
+    }
+
+    #[test]
+    fn a_committed_message_clears_streaming() {
+        let mut state = active_state();
+        let message_id = msg_id(72);
+        state.apply(EventPayload::PartDelta {
+            message_id,
+            part_id: part_id(73),
+            delta: "draft".into(),
+        });
+        state.apply(EventPayload::MessageUpdated {
+            message: Message {
+                id: message_id,
+                session_id: SessionId::from_uuid(Uuid::from_u128(1)),
+                role: MessageRole::Assistant,
+                parts: vec![Part::Text {
+                    id: part_id(73),
+                    text: "final".into(),
+                }],
+                author: None,
+                created_at: ts(),
+            },
+        });
+        assert!(
+            !state.streaming,
+            "the commit replaces the parts, which is the authoritative end of the stream"
+        );
+        assert!(!state.is_streaming());
+    }
+
+    #[test]
+    fn a_checkpoint_ends_the_stream() {
+        let mut state = active_state();
+        state.apply(EventPayload::PartDelta {
+            message_id: msg_id(74),
+            part_id: part_id(75),
+            delta: "answer".into(),
+        });
+        state.apply(checkpoint("kxqzvmplwxyz"));
+        assert!(
+            !state.streaming,
+            "the turn is over, so the activity flag must be clear"
+        );
+        assert_eq!(state.checkpoints, 1, "one checkpoint is one completed turn");
+    }
+
+    #[test]
+    fn an_idle_finished_turn_is_not_streaming() {
+        let mut state = state();
+        let message_id = msg_id(76);
+        state.apply(EventPayload::MessageUpdated {
+            message: Message {
+                id: message_id,
+                session_id: SessionId::from_uuid(Uuid::from_u128(1)),
+                role: MessageRole::Assistant,
+                parts: vec![Part::Text {
+                    id: part_id(77),
+                    text: "The turn is over.".into(),
+                }],
+                author: None,
+                created_at: ts(),
+            },
+        });
+        assert!(
+            !state.is_streaming(),
+            "a finished turn on an idle session must not read as streaming: \
+             status={:?} flag={}",
+            state.status(),
+            state.streaming,
+        );
+
+        // A delta is what marks a turn live, but only while the session is
+        // active: the flag and the status are two facts, and neither alone
+        // describes "the server is mid-message".
+        let mut active = state.clone();
+        if let Some(session) = active.session.as_mut() {
+            session.status = SessionStatus::Active;
+        }
+        active.apply(EventPayload::PartDelta {
+            message_id,
+            part_id: part_id(77),
+            delta: " and more".into(),
+        });
+        assert!(
+            active.is_streaming(),
+            "a delta on an active session is the definition of streaming: \
+             status={:?} flag={}",
+            active.status(),
+            active.streaming,
+        );
+    }
+
+    #[test]
+    fn checkpoints_count_every_checkpoint() {
+        let mut state = state();
+        state.apply(checkpoint("kxqzvmplwxyz"));
+        state.apply(checkpoint("rtwvmkpqzzzz"));
+        assert_eq!(
+            state.checkpoints, 2,
+            "the log delivered two checkpoints, so two turns ran"
+        );
+        assert_eq!(
+            state
+                .last_checkpoint
+                .as_ref()
+                .map(|checkpoint| checkpoint.change.change_id.as_str()),
+            Some("rtwvmkpqzzzz"),
+            "the last checkpoint must be the second one's change"
+        );
     }
 
     #[test]

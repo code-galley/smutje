@@ -14,7 +14,8 @@
 use chrono::{Duration, Utc};
 use smutje_protocol::{
     MeResponse, Message, MessageId, MessageRole, Part, PartId, PermissionDecision,
-    PermissionPrompt, Project, ProjectId, Session, SessionId, SessionStatus, User, UserId,
+    PermissionPrompt, Project, ProjectId, Session, SessionId, SessionStatus, SyncChange,
+    SyncCheckpointResponse, User, UserId,
 };
 
 /// One hunk with one deletion and one addition, so the diff rows a running
@@ -138,6 +139,25 @@ pub fn diff_card() -> Fixture {
     Fixture {
         name: "diff_card",
         seed: seed_diff_card,
+    }
+}
+
+/// [`mid_stream`] plus one completed turn: the checkpoint the header reads.
+pub fn checkpointed() -> Fixture {
+    Fixture {
+        name: "checkpointed",
+        seed: seed_checkpointed,
+    }
+}
+
+/// [`mid_stream`] finished and idle after two turns.
+///
+/// The header has a turn to report and no activity to invent, which is the
+/// state SESSION-06's idle case is about.
+pub fn idle_finished() -> Fixture {
+    Fixture {
+        name: "idle_finished",
+        seed: seed_idle_finished,
     }
 }
 
@@ -396,6 +416,49 @@ fn seed_diff_card(app: &mut ClientApp) {
     );
 }
 
+/// The checkpoint shape the header reads: an opaque change id, no conflicts,
+/// pushed. One builder so both turn fixtures agree on everything but the id.
+fn checkpoint(change_id: &str, at: chrono::DateTime<Utc>) -> SyncCheckpointResponse {
+    SyncCheckpointResponse {
+        change: SyncChange {
+            change_id: change_id.to_owned(),
+            commit_id: "a1b2c3d4e5f6".to_owned(),
+            description: "Add retry to push".to_owned(),
+            author_name: "Smutje".to_owned(),
+            author_email: "agent@smutje.local".to_owned(),
+            timestamp: at,
+            bookmarks: Vec::new(),
+            conflicted: false,
+        },
+        conflicts: Vec::new(),
+        pushed: true,
+    }
+}
+
+/// Seeds [`seed_mid_stream`] plus one completed turn, so the header has a real
+/// `turn 1 · jj kxqz` to report.
+fn seed_checkpointed(app: &mut ClientApp) {
+    seed_mid_stream(app);
+    app.session.last_checkpoint = Some(checkpoint(
+        "kxqzvmplwxyz",
+        Utc::now() + Duration::seconds(4),
+    ));
+    app.session.checkpoints = 1;
+}
+
+/// Seeds [`seed_mid_stream`] finished and idle after two turns.
+fn seed_idle_finished(app: &mut ClientApp) {
+    seed_mid_stream(app);
+    if let Some(session) = app.session.session.as_mut() {
+        session.status = SessionStatus::Idle;
+    }
+    app.session.last_checkpoint = Some(checkpoint(
+        "rtwvmkpqzzzz",
+        Utc::now() + Duration::seconds(4),
+    ));
+    app.session.checkpoints = 2;
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
@@ -405,8 +468,8 @@ mod tests {
     use crate::app::ClientApp;
 
     use super::{
-        compacted, diff_card, empty, mid_stream, orphan_result, permission_pending, projects,
-        settings,
+        checkpointed, compacted, diff_card, empty, idle_finished, mid_stream, orphan_result,
+        permission_pending, projects, settings,
     };
 
     /// Every fixture builds a shell the app believes is signed in, so no screen
@@ -422,6 +485,8 @@ mod tests {
             compacted(),
             orphan_result(),
             diff_card(),
+            checkpointed(),
+            idle_finished(),
         ] {
             assert!(
                 fixture.app().is_authed(),
@@ -441,6 +506,8 @@ mod tests {
             compacted(),
             orphan_result(),
             diff_card(),
+            checkpointed(),
+            idle_finished(),
         ] {
             let app = fixture.app();
             assert!(
@@ -532,6 +599,22 @@ mod tests {
                                 == Some("crates/sync/src/push.rs")
                 )),
             "the live diff must belong to an edit call for that path"
+        );
+    }
+
+    /// The header test depends on exactly these two facts; a fixture that
+    /// stopped carrying them would fail there as a missing signature, not as a
+    /// statement about what went wrong.
+    #[test]
+    fn the_checkpointed_fixture_has_one_turn() {
+        let app = checkpointed().app();
+        assert_eq!(
+            app.session.checkpoints, 1,
+            "checkpointed() must count exactly one turn"
+        );
+        assert!(
+            app.session.last_checkpoint.is_some(),
+            "the header needs a checkpoint to read the change from"
         );
     }
 
