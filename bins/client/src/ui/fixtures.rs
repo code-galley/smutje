@@ -17,18 +17,40 @@ use smutje_protocol::{
     PermissionPrompt, Project, ProjectId, Session, SessionId, SessionStatus, User, UserId,
 };
 
-/// One hunk with a context line, one deletion and two additions, so the diff
-/// rows a running session paints are real parsed rows rather than a placeholder.
+/// One hunk with one deletion and one addition, so the diff rows a running
+/// session paints are real parsed rows rather than a placeholder.
+///
+/// It stays to three painted rows (header included) because `mid_stream` is the
+/// 40-case matrix's session case: the fixture must name the signatures that
+/// matrix asserts at the shortest viewport it renders (1280×720), and the
+/// reasoning row and the markdown paragraph this phase adds cost more than the
+/// context and second addition used to.
 const SAMPLE_PATCH_TEXT: &str = "\
 @@ -10,2 +10,3 @@
- fn push() {
 -    send()?;
 +    retry(|| send())?;
-+    Ok(())
+";
+
+/// The live diff behind [`diff_card`]'s edit call.
+///
+/// Its added line `retry_forever();` is unique to this fixture, so a frame
+/// assertion on that line can only be satisfied by the card body — the
+/// [`mid_stream`] `FileDiff` row paints [`SAMPLE_PATCH_TEXT`], a different
+/// patch with different counts.
+const SAMPLE_EDIT_PATCH: &str = "\
+@@ -20,4 +20,7 @@
+ fn push() {
+     let outcome = send();
+-    outcome
++    retry_forever();
++    let outcome = send();
++    outcome
++        .map_err(|error| error.into())
 ";
 
 use crate::{
     app::ClientApp,
+    reducer::{CompactionMarker, LiveDiff},
     state::{Persisted, SettingsCategory},
 };
 
@@ -87,6 +109,35 @@ pub fn permission_pending() -> Fixture {
     Fixture {
         name: "permission_pending",
         seed: seed_permission_pending,
+    }
+}
+
+/// [`mid_stream`] with a compaction marker anchored between the user's message
+/// and the agent's reply.
+pub fn compacted() -> Fixture {
+    Fixture {
+        name: "compacted",
+        seed: seed_compacted,
+    }
+}
+
+/// [`mid_stream`] plus two messages that cover both pairing directions.
+///
+/// One fixture proves a resolved `bash` call *and* a result whose call is
+/// absent, so plan 04 can assert the shell block and the orphan row from one
+/// frame. The orphan's `call_id` appears in no `ToolCall` — that is the point.
+pub fn orphan_result() -> Fixture {
+    Fixture {
+        name: "orphan_result",
+        seed: seed_orphan_result,
+    }
+}
+
+/// [`mid_stream`] plus a resolved `edit` call with a live diff behind it.
+pub fn diff_card() -> Fixture {
+    Fixture {
+        name: "diff_card",
+        seed: seed_diff_card,
     }
 }
 
@@ -178,9 +229,18 @@ fn seed_mid_stream(app: &mut ClientApp) {
             session_id,
             role: MessageRole::Assistant,
             parts: vec![
+                Part::Reasoning {
+                    id: part(5),
+                    text: "The retry needs backoff, so wrap send() rather than the caller."
+                        .to_owned(),
+                },
                 Part::Text {
                     id: part(2),
                     text: "I'll wrap push() in a retry with exponential backoff.".to_owned(),
+                },
+                Part::Text {
+                    id: part(6),
+                    text: "**Plan:** retry thrice, then fail.".to_owned(),
                 },
                 Part::ToolCall {
                     id: part(3),
@@ -224,9 +284,130 @@ fn seed_permission_pending(app: &mut ClientApp) {
     }
 }
 
+/// Seeds [`seed_mid_stream`] plus a compaction marker anchored to the agent's
+/// reply (message 11), so the marker lands between the user's message and the
+/// reply rather than above everything.
+fn seed_compacted(app: &mut ClientApp) {
+    seed_mid_stream(app);
+    app.session.compacted = vec![CompactionMarker {
+        summary: "Earlier: twelve messages settling the retry design.".to_owned(),
+        removed_messages: 12,
+        before: Some(MessageId::from_uuid(uuid::Uuid::from_u128(11))),
+    }];
+}
+
+/// Seeds [`seed_mid_stream`] plus a resolved `bash` call and an unpaired result.
+fn seed_orphan_result(app: &mut ClientApp) {
+    seed_mid_stream(app);
+    let session_id = SessionId::from_uuid(uuid::Uuid::from_u128(3));
+    let part = |n: u128| PartId::from_uuid(uuid::Uuid::from_u128(n));
+
+    let assistant = app
+        .session
+        .messages
+        .iter_mut()
+        .find(|message| message.id == MessageId::from_uuid(uuid::Uuid::from_u128(11)))
+        .expect("seed_mid_stream seeds the assistant message");
+    assistant.parts.push(Part::ToolCall {
+        id: part(8),
+        call_id: "call-2".to_owned(),
+        tool: "bash".to_owned(),
+        input: serde_json::json!({ "command": "cargo test -p smutje-sync" }),
+    });
+    let bash_at = assistant.created_at + Duration::seconds(2);
+    let orphan_at = assistant.created_at + Duration::seconds(3);
+
+    app.session.messages.push(Message {
+        id: MessageId::from_uuid(uuid::Uuid::from_u128(14)),
+        session_id,
+        role: MessageRole::Tool,
+        parts: vec![Part::ToolResult {
+            id: part(9),
+            call_id: "call-2".to_owned(),
+            tool: "bash".to_owned(),
+            output: "test result: ok. 12 passed".to_owned(),
+            is_error: false,
+            metadata: None,
+        }],
+        author: None,
+        created_at: bash_at,
+    });
+    app.session.messages.push(Message {
+        id: MessageId::from_uuid(uuid::Uuid::from_u128(13)),
+        session_id,
+        role: MessageRole::Tool,
+        parts: vec![Part::ToolResult {
+            id: part(7),
+            call_id: "call-missing".to_owned(),
+            tool: "grep".to_owned(),
+            output: "4 matches in 2 files".to_owned(),
+            is_error: false,
+            metadata: None,
+        }],
+        author: None,
+        created_at: orphan_at,
+    });
+}
+
+/// Seeds [`seed_mid_stream`] plus a resolved `edit` call and its live diff.
+fn seed_diff_card(app: &mut ClientApp) {
+    seed_mid_stream(app);
+    let session_id = SessionId::from_uuid(uuid::Uuid::from_u128(3));
+    let part = |n: u128| PartId::from_uuid(uuid::Uuid::from_u128(n));
+    let path = "crates/sync/src/push.rs";
+
+    let assistant = app
+        .session
+        .messages
+        .iter_mut()
+        .find(|message| message.id == MessageId::from_uuid(uuid::Uuid::from_u128(11)))
+        .expect("seed_mid_stream seeds the assistant message");
+    assistant.parts.push(Part::ToolCall {
+        id: part(10),
+        call_id: "call-3".to_owned(),
+        tool: "edit".to_owned(),
+        input: serde_json::json!({ "path": path }),
+    });
+    let result_at = assistant.created_at + Duration::seconds(2);
+
+    app.session.messages.push(Message {
+        id: MessageId::from_uuid(uuid::Uuid::from_u128(15)),
+        session_id,
+        role: MessageRole::Tool,
+        parts: vec![Part::ToolResult {
+            id: part(11),
+            call_id: "call-3".to_owned(),
+            tool: "edit".to_owned(),
+            output: "Edited crates/sync/src/push.rs".to_owned(),
+            is_error: false,
+            metadata: None,
+        }],
+        author: None,
+        created_at: result_at,
+    });
+    app.session.live_diffs.insert(
+        path.to_owned(),
+        LiveDiff {
+            path: path.to_owned(),
+            patch: SAMPLE_EDIT_PATCH.to_owned(),
+            additions: 4,
+            deletions: 1,
+        },
+    );
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{empty, mid_stream, permission_pending, projects, settings};
+    use std::collections::BTreeSet;
+
+    use smutje_protocol::Part;
+
+    use crate::app::ClientApp;
+
+    use super::{
+        compacted, diff_card, empty, mid_stream, orphan_result, permission_pending, projects,
+        settings,
+    };
 
     /// Every fixture builds a shell the app believes is signed in, so no screen
     /// test can pass against the login form by accident.
@@ -238,6 +419,9 @@ mod tests {
             projects(),
             mid_stream(),
             permission_pending(),
+            compacted(),
+            orphan_result(),
+            diff_card(),
         ] {
             assert!(
                 fixture.app().is_authed(),
@@ -251,7 +435,13 @@ mod tests {
     /// session and messages to paint.
     #[test]
     fn the_running_fixtures_have_a_session() {
-        for fixture in [mid_stream(), permission_pending()] {
+        for fixture in [
+            mid_stream(),
+            permission_pending(),
+            compacted(),
+            orphan_result(),
+            diff_card(),
+        ] {
             let app = fixture.app();
             assert!(
                 app.selected_session.is_some(),
@@ -264,5 +454,108 @@ mod tests {
                 fixture.name
             );
         }
+    }
+
+    /// The marker must name a message the fixture actually carries, or plan 04's
+    /// ordering assertion would pass on a position that does not exist.
+    #[test]
+    fn the_compacted_fixture_anchors_its_marker() {
+        let app = compacted().app();
+        let marker = app
+            .session
+            .compacted
+            .first()
+            .expect("compacted() must seed a marker");
+        let anchor = marker
+            .before
+            .expect("the marker must be anchored to a message");
+        assert!(
+            app.session
+                .messages
+                .iter()
+                .any(|message| message.id == anchor),
+            "the anchor must name a message the fixture carries"
+        );
+    }
+
+    /// A fixture whose result set is a subset of its call set would make plan
+    /// 04's orphan assertion vacuous (T-03-09).
+    #[test]
+    fn the_orphan_fixture_has_a_result_with_no_call() {
+        let app = orphan_result().app();
+        let (calls, results) = call_and_result_ids(&app);
+        assert!(
+            !results.is_subset(&calls),
+            "orphan_result() must carry a result whose call id appears in no call: \
+             calls={calls:?} results={results:?}"
+        );
+    }
+
+    /// The same fixture must also prove a resolved call, or plan 04's shell
+    /// block would have nothing to render.
+    #[test]
+    fn the_orphan_fixture_also_carries_a_paired_call() {
+        let app = orphan_result().app();
+        let (calls, results) = call_and_result_ids(&app);
+        assert!(
+            calls.contains("call-2") && results.contains("call-2"),
+            "the fixture must pair a bash call with its result as well as the orphan: \
+             calls={calls:?} results={results:?}"
+        );
+    }
+
+    /// A card with no live diff would silently paint an empty body, and plan
+    /// 04's assertion would pass on the wrong component.
+    #[test]
+    fn the_diff_card_fixture_has_a_live_diff_for_its_edit() {
+        let app = diff_card().app();
+        let diff = app
+            .session
+            .live_diffs
+            .get("crates/sync/src/push.rs")
+            .expect("the edit card needs its live diff");
+        assert_eq!(diff.additions, 4, "the card's count must be the seeded one");
+        assert!(
+            diff.patch.contains("retry_forever();"),
+            "the patch must carry the line that is unique to this fixture"
+        );
+        assert!(
+            app.session
+                .messages
+                .iter()
+                .flat_map(|m| m.parts.iter())
+                .any(|part| matches!(
+                    part,
+                    Part::ToolCall { tool, input, .. }
+                        if tool == "edit"
+                            && input.get("path").and_then(|path| path.as_str())
+                                == Some("crates/sync/src/push.rs")
+                )),
+            "the live diff must belong to an edit call for that path"
+        );
+    }
+
+    /// Collects every `ToolCall.call_id` and every `ToolResult.call_id` a
+    /// fixture carries, for the two pairing guards above.
+    fn call_and_result_ids(app: &ClientApp) -> (BTreeSet<&str>, BTreeSet<&str>) {
+        let mut calls = BTreeSet::new();
+        let mut results = BTreeSet::new();
+        for part in app
+            .session
+            .messages
+            .iter()
+            .flat_map(|message| &message.parts)
+        {
+            match part {
+                Part::ToolCall { call_id, .. } => {
+                    calls.insert(call_id.as_str());
+                }
+                Part::ToolResult { call_id, .. } => {
+                    results.insert(call_id.as_str());
+                }
+                _ => {}
+            }
+        }
+        (calls, results)
     }
 }

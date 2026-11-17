@@ -81,8 +81,8 @@ pub struct ToolResultRef<'a> {
 
 /// One row of the transcript.
 ///
-/// D-41's sixth variant, `CompactionMarker`, arrives in plan 04 together with
-/// the reducer anchor it reads.
+/// D-41's sixth variant, the compaction-marker row, arrives in plan 04 together
+/// with the reducer anchor it reads.
 #[derive(Debug, Clone)]
 pub enum StreamItem<'a> {
     /// A message's prose; `message.role` decides the ground it paints on.
@@ -342,7 +342,7 @@ fn tool_result_ref(part: &Part) -> Option<ToolResultRef<'_>> {
 mod tests {
     use chrono::{Duration, TimeZone};
     use serde_json::json;
-    use smutje_protocol::{Message, ProjectId, Session, SessionId, SessionStatus};
+    use smutje_protocol::{EventPayload, Message, ProjectId, Session, SessionId, SessionStatus};
     use uuid::Uuid;
 
     use super::*;
@@ -662,6 +662,82 @@ mod tests {
             panic!("the last row must be the FileDiff: {items:?}");
         };
         assert_eq!((*additions, *deletions), (1, 1));
+    }
+
+    /// A delta and the `MessageUpdated` that commits it are one item with one
+    /// key (D-39). The committed list may append items — the tool call never
+    /// streamed — so the proof is a prefix, not equality; and the streamed
+    /// part's kind legitimately flips from `Prose` to `Thinking` while its key
+    /// stays byte-identical. This fails the moment anyone re-keys by kind, by
+    /// index, or by text.
+    #[test]
+    fn a_streamed_part_and_its_commit_share_an_item_key() {
+        let mut state = SessionState::new(session());
+        let message_id = MessageId::from_uuid(Uuid::from_u128(20));
+        let reasoning = part(21);
+        let call = part(22);
+
+        state.apply(EventPayload::PartDelta {
+            message_id,
+            part_id: reasoning,
+            delta: "The retry needs backoff.".into(),
+        });
+
+        let streamed = items(&state);
+        let streamed_keys: Vec<ItemKey> = streamed.iter().map(StreamItem::key).collect();
+        assert_eq!(
+            streamed_keys,
+            vec![ItemKey::Part(reasoning)],
+            "the delta must paint as one item keyed by its part id: {streamed:?}"
+        );
+        let streamed_key = streamed[0].key();
+        assert!(
+            matches!(streamed[0], StreamItem::Prose { .. }),
+            "a delta carries no kind, so it paints as prose until the commit: {streamed:?}"
+        );
+
+        state.apply(EventPayload::MessageUpdated {
+            message: Message {
+                id: message_id,
+                session_id: SessionId::from_uuid(Uuid::from_u128(1)),
+                role: MessageRole::Assistant,
+                parts: vec![
+                    Part::Reasoning {
+                        id: reasoning,
+                        text: "The retry needs backoff.".into(),
+                    },
+                    Part::ToolCall {
+                        id: call,
+                        call_id: "call-1".into(),
+                        tool: "read".into(),
+                        input: json!({ "path": "src/lib.rs" }),
+                    },
+                ],
+                author: None,
+                created_at: ts(),
+            },
+        });
+
+        let committed = items(&state);
+        let committed_keys: Vec<ItemKey> = committed.iter().map(StreamItem::key).collect();
+        assert!(
+            committed_keys.starts_with(&streamed_keys),
+            "the committed list must start with the streamed list — the commit may append items, \
+             never reorder them: {committed:?}"
+        );
+        let recommitted = committed
+            .iter()
+            .find(|item| item.key() == streamed_key)
+            .expect("the streamed part must survive the commit with its key");
+        assert_eq!(
+            recommitted.key(),
+            streamed_key,
+            "the key must be byte-identical across the commit: {committed:?}"
+        );
+        assert!(
+            matches!(recommitted, StreamItem::Thinking { .. }),
+            "the same item must have flipped from Prose to Thinking: {committed:?}"
+        );
     }
 
     #[test]
