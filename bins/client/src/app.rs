@@ -31,8 +31,8 @@ pub struct ClientApp {
     pub runtime_error: Option<String>,
     /// HTTP client for the configured server and token.
     pub api: Api,
-    /// Theme/font-size pair currently applied.
-    applied_theme: Option<(theme::ThemeChoice, u32)>,
+    /// Theme/font-size/accent/phone-width tuple currently applied.
+    applied_theme: Option<(theme::ThemeChoice, u32, theme::AccentSwatch, bool)>,
     /// Current egui time, used for toasts and retry timers.
     pub now: f64,
     /// Whether the persisted blob needs writing.
@@ -144,7 +144,7 @@ impl ClientApp {
         if persisted.device_name.trim().is_empty() {
             persisted.device_name = platform::default_device_name();
         }
-        persisted.font_size = persisted.font_size.clamp(10.0, 22.0);
+        persisted.font_size = persisted.font_size.clamp(11.0, 16.0);
 
         let api = Api::new(&persisted.server_url, &persisted.token);
         let mut app = Self {
@@ -229,14 +229,24 @@ impl ClientApp {
         self.login.server_input = self.persisted.server_url.clone();
     }
 
-    /// Applies the theme and font size if they changed.
+    /// Applies the theme, accent and font size if they changed.
+    ///
+    /// The key carries the phone step too, so crossing 600 px re-applies in
+    /// the same frame rather than waiting for a preference change (D-07).
     pub fn apply_theme(&mut self, ctx: &Context, force: bool) {
         let key = (
             self.persisted.theme,
-            (self.persisted.font_size.clamp(10.0, 22.0) * 10.0).round() as u32,
+            (self.persisted.font_size.clamp(11.0, 16.0) * 10.0).round() as u32,
+            self.persisted.accent,
+            theme::is_phone_width(ctx),
         );
         if force || self.applied_theme != Some(key) {
-            theme::apply(ctx, self.persisted.theme, self.persisted.font_size);
+            theme::apply(
+                ctx,
+                self.persisted.theme,
+                self.persisted.font_size,
+                self.persisted.accent,
+            );
             self.applied_theme = Some(key);
         }
     }

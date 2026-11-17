@@ -16,7 +16,11 @@ use smutje_protocol::{
 };
 use smutje_terminal::TerminalScreen;
 
-use crate::{api::ApiResult, platform, theme::ThemeChoice};
+use crate::{
+    api::ApiResult,
+    platform,
+    theme::{AccentSwatch, ThemeChoice},
+};
 
 /// Storage key for the small JSON blob persisted by eframe.
 pub const STORAGE_KEY: &str = "smutje-client";
@@ -35,6 +39,13 @@ pub struct Persisted {
     pub device_name: String,
     /// Theme selection.
     pub theme: ThemeChoice,
+    /// Accent swatch.
+    ///
+    /// Deserialized leniently: a blob from a build that names an unknown
+    /// swatch degrades to the default instead of failing the whole blob and
+    /// dropping the stored token with it (T-01-04).
+    #[serde(default, deserialize_with = "deserialize_accent")]
+    pub accent: AccentSwatch,
     /// Body font size.
     pub font_size: f32,
     /// Whether reasoning parts are expanded.
@@ -68,6 +79,7 @@ impl Default for Persisted {
             refresh_token: String::new(),
             device_name: platform::default_device_name(),
             theme: ThemeChoice::Dark,
+            accent: AccentSwatch::Rust,
             font_size: 13.0,
             show_reasoning: true,
             compact_diffs: true,
@@ -81,6 +93,16 @@ impl Default for Persisted {
             selected_session: None,
         }
     }
+}
+
+/// The persisted accent swatch degrades to the default rather than failing
+/// the whole blob when a build wrote a variant this build does not know
+/// (T-01-04).
+fn deserialize_accent<'de, D>(deserializer: D) -> Result<AccentSwatch, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(AccentSwatch::deserialize(deserializer).unwrap_or_default())
 }
 
 /// Connection state shown in the status bar and login screen.
@@ -853,5 +875,49 @@ impl TerminalState {
     /// Clears terminals and sockets.
     pub fn reset(&mut self) {
         *self = Self::new();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A blob written before the accent field existed still loads — the rest
+    /// of the preferences survive and the accent is the default — and a blob
+    /// carrying an unknown swatch degrades the same way (T-01-04).
+    #[test]
+    fn legacy_settings_without_an_accent_load() {
+        let legacy = r#"{
+            "server_url": "https://example.invalid",
+            "token": "tok-123",
+            "theme": "light",
+            "font_size": 14.0
+        }"#;
+        let persisted: Persisted = serde_json::from_str(legacy).expect("legacy blob loads");
+        assert_eq!(persisted.token, "tok-123");
+        assert_eq!(persisted.theme, ThemeChoice::Light);
+        assert!((persisted.font_size - 14.0).abs() < 0.001);
+        assert_eq!(persisted.accent, AccentSwatch::Rust);
+
+        let foreign = r#"{"token": "tok-123", "accent": "chartreuse"}"#;
+        let persisted: Persisted = serde_json::from_str(foreign)
+            .expect("an unknown swatch degrades instead of failing the blob");
+        assert_eq!(persisted.token, "tok-123");
+        assert_eq!(persisted.accent, AccentSwatch::Rust);
+    }
+
+    /// The field round-trips through the blob so the chosen swatch survives a
+    /// restart.
+    #[test]
+    fn the_accent_round_trips_through_the_blob() {
+        for swatch in AccentSwatch::ALL {
+            let persisted = Persisted {
+                accent: swatch,
+                ..Persisted::default()
+            };
+            let json = serde_json::to_string(&persisted).expect("serialize");
+            let back: Persisted = serde_json::from_str(&json).expect("round trip");
+            assert_eq!(back.accent, swatch);
+        }
     }
 }

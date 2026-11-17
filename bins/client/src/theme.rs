@@ -387,13 +387,34 @@ pub fn presence(index: usize) -> (Color32, Color32) {
     (PRESENCE[slot], PRESENCE_CURSOR[slot])
 }
 
-/// Returns the palette for the active egui theme.
+/// Returns the palette for the active egui theme and the applied swatch.
 #[must_use]
 pub fn colors(ctx: &egui::Context) -> Colors {
     match ctx.theme() {
-        Theme::Dark => dark(),
-        Theme::Light => light(),
+        Theme::Dark => dark().with_accent(accent(ctx), true),
+        Theme::Light => light().with_accent(accent(ctx), false),
     }
+}
+
+/// The context slot the applied accent swatch is published in.
+fn accent_id() -> egui::Id {
+    egui::Id::unique("smutje-accent")
+}
+
+/// The accent swatch [`apply`] installed for this context.
+///
+/// Falls back to the default swatch before `apply` has run, so a component
+/// rendered by a test needs no setup.
+#[must_use]
+pub fn accent(ctx: &egui::Context) -> AccentSwatch {
+    ctx.data(|data| data.get_temp::<AccentSwatch>(accent_id()))
+        .unwrap_or_default()
+}
+
+/// Whether the window is narrow enough to take the phone step (D-07).
+#[must_use]
+pub fn is_phone_width(ctx: &egui::Context) -> bool {
+    ctx.viewport_rect().width() < PHONE_WIDTH
 }
 
 /// Whether `colors` is the dark palette.
@@ -777,14 +798,12 @@ pub fn type_scale(ctx: &egui::Context) -> TypeScale {
         .unwrap_or(TypeScale::DEFAULT_BASE)
 }
 
-/// Applies theme choice, palette, and type scale.
-pub fn apply(ctx: &egui::Context, choice: ThemeChoice, font_size: f32) {
+/// Applies theme choice, palette, accent swatch, and type scale.
+pub fn apply(ctx: &egui::Context, choice: ThemeChoice, font_size: f32, accent: AccentSwatch) {
+    ctx.data_mut(|data| data.insert_temp(accent_id(), accent));
+
     let base = font_size.clamp(11.0, 16.0)
-        + if ctx.viewport_rect().width() < PHONE_WIDTH {
-            1.0
-        } else {
-            0.0
-        };
+        + if is_phone_width(ctx) { 1.0 } else { 0.0 };
     let scale = TypeScale::new(base);
     ctx.data_mut(|data| data.insert_temp(scale_id(), scale));
 
@@ -1113,16 +1132,61 @@ mod tests {
             (type_scale(&ctx).base() - 13.0).abs() < 0.001,
             "an unapplied context falls back to the default base"
         );
-        apply(&ctx, ThemeChoice::Dark, 20.0);
+        apply(&ctx, ThemeChoice::Dark, 20.0, AccentSwatch::Rust);
         assert!(
             (type_scale(&ctx).base() - 16.0).abs() < 0.001,
             "the preference was not clamped to 16"
         );
-        apply(&ctx, ThemeChoice::Dark, 4.0);
+        apply(&ctx, ThemeChoice::Dark, 4.0, AccentSwatch::Rust);
         assert!(
             (type_scale(&ctx).base() - 11.0).abs() < 0.001,
             "the preference was not floored at 11"
         );
+    }
+
+    /// D-07: the phone step is +1 below 600 px and nothing at or above it,
+    /// and re-applying at the new width lands in the same frame.
+    #[test]
+    fn phone_width_flips_at_600() {
+        let ctx = egui::Context::default();
+        for (width, expected_phone) in [(599.0, true), (601.0, false)] {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(width, 844.0),
+                    )),
+                    ..Default::default()
+                },
+                |_| {},
+            );
+            output.textures_delta.clear();
+            assert_eq!(is_phone_width(&ctx), expected_phone, "width {width}");
+            apply(&ctx, ThemeChoice::Dark, 13.0, AccentSwatch::Rust);
+            let base = type_scale(&ctx).base();
+            let expected_base = if expected_phone { 14.0 } else { 13.0 };
+            assert!(
+                (base - expected_base).abs() < 0.001,
+                "width {width}: base {base}, expected {expected_base}"
+            );
+        }
+    }
+
+    /// `colors` resolves the swatch `apply` installed, and falls back to the
+    /// default swatch before the first apply (Pitfall 7).
+    #[test]
+    fn colors_follow_the_applied_swatch() {
+        let ctx = egui::Context::default();
+        assert_eq!(accent(&ctx), AccentSwatch::Rust, "pre-apply default");
+        for swatch in AccentSwatch::ALL {
+            apply(&ctx, ThemeChoice::Dark, 13.0, swatch);
+            assert_eq!(accent(&ctx), swatch);
+            assert_eq!(
+                colors(&ctx).accent,
+                dark().with_accent(swatch, true).accent,
+                "{swatch:?} did not recolour the dark palette in the same frame"
+            );
+        }
     }
 
     /// Every `Colors` field, paired with its name, so a new field breaks the
