@@ -79,10 +79,10 @@ Plans:
   3. A frame test that renders an empty screen fails, so no screen can pass acceptance by drawing nothing.
   4. Every interactive component in the gallery exposes a role and a label, and its accessibility check stays on: an icon-only button and a selected tab are both discoverable and operable by keyboard.
   5. The tool card, the session diff tab, the editor hunk view and the gallery paint diffs from the same module, and a rebuilt screen imports only `ui::` — no second component vocabulary survives.
-**Plans**: 10 plans
+**Plans**: 1/10 plans executed
 Plans:
 **Wave 1**
-- [ ] 02-01-PLAN.md — The router, the harness and one routed Settings screen, proven by a frame test that can fail a blank frame
+- [x] 02-01-PLAN.md — The router, the harness and one routed Settings screen, proven by a frame test that can fail a blank frame
 
 **Wave 2** *(blocked on Wave 1 completion)*
 - [ ] 02-02-PLAN.md — All five routes, the breadcrumb as the only back path, and Esc that dismisses without navigating
@@ -224,7 +224,7 @@ Phases execute in numeric order: 1 → 2 → 3 → 4 → 5 → 6 → 7 → 8 →
 | Phase | Plans Complete | Status | Completed |
 |-------|----------------|--------|-----------|
 | 1. Typography and design tokens | 8/8 | Complete    | 2026-11-17 |
-| 2. Routing, layout class and frame-test harness | 0/10 | Not started | - |
+| 2. Routing, layout class and frame-test harness | 1/10 | In Progress | - |
 | 3. Session transcript | 0/TBD | Not started | - |
 | 4. Session interaction and shell | 0/TBD | Not started | - |
 | 5. Agent chat focus mode | 0/TBD | Not started | - |
