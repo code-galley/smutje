@@ -180,9 +180,11 @@ impl ClientApp {
     /// of clipping inside a removed window.
     pub fn settings_route(&mut self, ui: &mut Ui) {
         let colors = theme::colors(ui.ctx());
-        // Plan 03 folds this threshold into `LayoutClass`; until then the route
-        // keeps the branch and reads the width from its own context.
-        let narrow = ui.ctx().viewport_rect().width() < 640.0;
+        // The route draws inside the shell's central panel, so its width is the
+        // column it has, not the viewport: reading `viewport_rect()` here would
+        // pick the wide layout in a narrow column (D-28, D-30). 640 stays a
+        // content breakpoint for the category nav, not a panel breakpoint.
+        let narrow = ui.available_width() < 640.0;
 
         ScrollArea::vertical()
             .id_salt("settings-route")
