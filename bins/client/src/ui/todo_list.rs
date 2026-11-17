@@ -37,6 +37,27 @@ impl TodoItem {
             state,
         }
     }
+
+    /// A checklist entry from a reducer status string.
+    ///
+    /// `reducer::TodoItem` carries four statuses (`pending`, `in_progress`,
+    /// `completed`, `cancelled`) and this component has three states by
+    /// design: a cancelled item is closed, and painting it as pending would
+    /// ask the user to do work the agent abandoned. The distinction survives
+    /// in the reducer for a later phase that wants a fourth state.
+    ///
+    /// An unrecognised status is [`TodoState::Pending`], never
+    /// [`TodoState::Done`], so a typo in the reducer cannot silently mark
+    /// work finished.
+    #[must_use]
+    pub fn from_status(text: impl Into<String>, status: &str) -> Self {
+        let state = match status {
+            "in_progress" => TodoState::InProgress,
+            "completed" | "cancelled" => TodoState::Done,
+            _ => TodoState::Pending,
+        };
+        Self::new(text, state)
+    }
 }
 
 /// The agent's checklist.
