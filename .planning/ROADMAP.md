@@ -42,7 +42,7 @@ Nine phases that finish `docs/ui-design.md` §8 steps 2, 3, 4 and 7 by composing
   3. The contrast matrix passes for every text token against every ground it is drawn on, in both themes, including the tokens added this phase.
   4. The bundled faces cover the fixture strings (letters, arrows, ticks, CJK, emoji) on both native and wasm, and a wasm panic leaves a diagnosable canvas instead of a blank one.
   5. The gallery still renders correctly in both themes at 1440 and 390 with the new metrics — no regression from the type and spacing change.
-**Plans:** 6/8 plans executed
+**Plans:** 7/8 plans executed
 Plans:
 **Wave 1**
 - [x] 01-01-PLAN.md — Bundle the four JetBrains Mono NL faces, the weight families and the role ramp, proven end to end in the gallery
@@ -61,7 +61,7 @@ Plans:
 - [x] 01-06-PLAN.md — The thirteen-rung spacing scale, the closed §2.3 table and the value-preserving rename
 
 **Wave 6** *(blocked on Wave 5 completion)*
-- [ ] 01-07-PLAN.md — The glyph probe, the wasm panic `<pre>` and the uncovered-glyph swap
+- [x] 01-07-PLAN.md — The glyph probe, the wasm panic `<pre>` and the uncovered-glyph swap
 
 **Wave 7** *(blocked on Wave 6 completion)*
 - [ ] 01-08-PLAN.md — The four-case gallery pass, the measured wasm cost, the docs and `SKELETON.md`
@@ -195,7 +195,7 @@ Phases execute in numeric order: 1 → 2 → 3 → 4 → 5 → 6 → 7 → 8 →
 
 | Phase | Plans Complete | Status | Completed |
 |-------|----------------|--------|-----------|
-| 1. Typography and design tokens | 6/8 | In Progress | - |
+| 1. Typography and design tokens | 7/8 | In Progress | - |
 | 2. Routing, layout class and frame-test harness | 0/TBD | Not started | - |
 | 3. Session transcript | 0/TBD | Not started | - |
 | 4. Session interaction and shell | 0/TBD | Not started | - |
