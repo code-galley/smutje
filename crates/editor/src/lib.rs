@@ -23,7 +23,7 @@ mod vim;
 
 pub use buffer::{Buffer, EditResult, TextChange};
 pub use cursor::{CursorSet, Selection};
-pub use diff::{Hunk, apply_hunk, diff_hunks};
+pub use diff::{Hunk, apply_hunk, diff_hunks, unified_patch};
 pub use fuzzy::{FuzzyMatch, fuzzy_match};
 pub use keymap::{EditorCommand, Key, Keymap, VimMode};
 pub use language::{HighlightKind, HighlightSpan, Language, LineHighlights, highlight_line};
