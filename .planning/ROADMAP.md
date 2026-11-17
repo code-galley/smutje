@@ -20,7 +20,7 @@ Nine phases that finish `docs/ui-design.md` §8 steps 2, 3, 4 and 7 by composing
 ## Phases
 
 - [x] **Phase 1: Typography and design tokens** - Real 400/500/700 faces, a complete colour set and the thirteen-rung spacing scale, proven in both themes (completed 2026-11-17)
-- [ ] **Phase 2: Routing, layout class and frame-test harness** - One router, three layout classes, one diff model and a harness that can see a wrong screen
+- [x] **Phase 2: Routing, layout class and frame-test harness** - One router, three layout classes, one diff model and a harness that can see a wrong screen (completed 2026-11-17)
 - [ ] **Phase 3: Session transcript** - The live turn: streaming text, tool rows and cards, markdown, honest header, state-aware scroll
 - [ ] **Phase 4: Session interaction and shell** - Composer, inline permission answers, resizable panels, and the session frame test
 - [ ] **Phase 5: Agent chat focus mode** - The same stream at compact density under a 44 px header, with a sidebar that only says what it knows
@@ -79,7 +79,7 @@ Plans:
   3. A frame test that renders an empty screen fails, so no screen can pass acceptance by drawing nothing.
   4. Every interactive component in the gallery exposes a role and a label, and its accessibility check stays on: an icon-only button and a selected tab are both discoverable and operable by keyboard.
   5. The tool card, the session diff tab, the editor hunk view and the gallery paint diffs from the same module, and a rebuilt screen imports only `ui::` — no second component vocabulary survives.
-**Plans**: 10/10 plans executed
+**Plans**: 10/10 plans complete
 Plans:
 **Wave 1**
 - [x] 02-01-PLAN.md — The router, the harness and one routed Settings screen, proven by a frame test that can fail a blank frame
@@ -224,7 +224,7 @@ Phases execute in numeric order: 1 → 2 → 3 → 4 → 5 → 6 → 7 → 8 →
 | Phase | Plans Complete | Status | Completed |
 |-------|----------------|--------|-----------|
 | 1. Typography and design tokens | 8/8 | Complete    | 2026-11-17 |
-| 2. Routing, layout class and frame-test harness | 10/10 | In Progress | - |
+| 2. Routing, layout class and frame-test harness | 10/10 | Complete    | 2026-11-17 |
 | 3. Session transcript | 0/TBD | Not started | - |
 | 4. Session interaction and shell | 0/TBD | Not started | - |
 | 5. Agent chat focus mode | 0/TBD | Not started | - |

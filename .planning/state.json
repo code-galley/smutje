@@ -11,7 +11,7 @@
     {
       "number": "2",
       "name": "Routing, layout class and frame-test harness",
-      "status": "pending"
+      "status": "complete"
     },
     {
       "number": "3",
@@ -51,8 +51,8 @@
   ],
   "next": {
     "command": "/gsd-progress --next",
-    "label": "Advance to the next step",
-    "reason": "Phase 2 of 9 · 11% · executing"
+    "label": "Advance to the next step (plan phase 3)",
+    "reason": "Phase 3 of 9 — needs a plan"
   },
-  "updated_at": "2026-11-17T15:30:13.475Z"
+  "updated_at": "2026-11-17T18:28:09.460Z"
 }
