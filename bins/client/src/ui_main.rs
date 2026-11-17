@@ -16,7 +16,7 @@ use crate::{
     task, theme,
     theme::{Colors, size, space},
     ui::{
-        primitives::{self, StatusTone},
+        primitives::{self, StatusTone, error_banner, hint, primary_button, secondary_button},
         sidebar, status_bar, text, top_bar,
     },
 };
@@ -681,7 +681,7 @@ impl ClientApp {
                     .color(colors.text),
             );
             ui.add_space(space::P4);
-            components::hint(
+            hint(
                 ui,
                 "Create a project, or pick one in the left panel. Projects live on the server; this client only steers them.",
                 &colors,
@@ -691,13 +691,13 @@ impl ClientApp {
             ui.horizontal(|ui| {
                 let width = (ui.available_width() * 0.5 - 4.0).clamp(110.0, 160.0);
                 if ui
-                    .add_sized([width, 30.0], components::primary_button("New project", &colors))
+                    .add_sized([width, 30.0], primary_button("New project", &colors))
                     .clicked()
                 {
                     create = true;
                 }
                 if ui
-                    .add_sized([width, 30.0], components::secondary_button("Refresh"))
+                    .add_sized([width, 30.0], secondary_button("Refresh"))
                     .clicked()
                 {
                     self.load_projects();
@@ -708,7 +708,7 @@ impl ClientApp {
             }
             if let Some(error) = &self.login.error {
                 ui.add_space(space::P8);
-                components::error_banner(ui, &colors, error);
+                error_banner(ui, &colors, error);
             }
         });
     }
@@ -724,10 +724,7 @@ impl ClientApp {
         if narrow {
             Self::project_heading(ui, &project, &colors);
             ui.horizontal(|ui| {
-                if ui
-                    .add(components::primary_button("New session", &colors))
-                    .clicked()
-                {
+                if ui.add(primary_button("New session", &colors)).clicked() {
                     new_session = true;
                 }
                 if ui.button("Refresh").clicked() {
@@ -738,10 +735,7 @@ impl ClientApp {
             ui.horizontal(|ui| {
                 Self::project_heading(ui, &project, &colors);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui
-                        .add(components::primary_button("New session", &colors))
-                        .clicked()
-                    {
+                    if ui.add(primary_button("New session", &colors)).clicked() {
                         new_session = true;
                     }
                     if ui.button("Refresh").clicked() {
@@ -765,7 +759,7 @@ impl ClientApp {
         if self.sessions_pending.is_some() && sessions.is_empty() {
             ui.horizontal(|ui| {
                 ui.spinner();
-                components::hint(ui, "Loading sessions", &colors);
+                hint(ui, "Loading sessions", &colors);
             });
             return;
         }
@@ -774,7 +768,7 @@ impl ClientApp {
             ui.vertical_centered(|ui| {
                 components::emblem(ui, space::P24 * 2.0);
                 ui.add_space(space::P8);
-                components::hint(
+                hint(
                     ui,
                     "No sessions yet. Create one to start a conversation with the agent.",
                     &colors,
@@ -1110,7 +1104,7 @@ impl ClientApp {
                         .font(TextStyle::Monospace)
                         .hint_text("https://github.com/owner/repo"),
                 );
-                components::hint(
+                hint(
                     ui,
                     "Importing a Git repository requires project sync on the server.",
                     &colors,
@@ -1122,10 +1116,7 @@ impl ClientApp {
                     }
                     let can_submit = !self.new_project.name.trim().is_empty() && !pending;
                     if ui
-                        .add_enabled(
-                            can_submit,
-                            components::primary_button("Create project", &colors),
-                        )
+                        .add_enabled(can_submit, primary_button("Create project", &colors))
                         .clicked()
                     {
                         submit = true;
@@ -1171,7 +1162,7 @@ impl ClientApp {
             .show(ctx, |ui| {
                 ui.set_width((ctx.viewport_rect().width() - 64.0).clamp(280.0, 440.0));
                 if project.is_none() {
-                    components::hint(ui, "Select a project first.", &colors);
+                    hint(ui, "Select a project first.", &colors);
                 }
                 primitives::section_label(ui, "Title (optional)", &colors);
                 ui.add(
@@ -1202,7 +1193,7 @@ impl ClientApp {
                         }
                     });
                 if models.is_empty() {
-                    components::hint(
+                    hint(
                         ui,
                         "No models reported yet. Configure a provider in settings.",
                         &colors,
@@ -1215,10 +1206,7 @@ impl ClientApp {
                     }
                     let can_submit = project.is_some() && !pending;
                     if ui
-                        .add_enabled(
-                            can_submit,
-                            components::primary_button("Start session", &colors),
-                        )
+                        .add_enabled(can_submit, primary_button("Start session", &colors))
                         .clicked()
                     {
                         submit = true;
@@ -1311,7 +1299,7 @@ impl ClientApp {
                             .max_height(340.0)
                             .show(ui, |ui| {
                                 if filtered.is_empty() {
-                                    components::hint(ui, "No matches.", &colors);
+                                    hint(ui, "No matches.", &colors);
                                 }
                                 for (index, action) in filtered.iter().enumerate() {
                                     let selected = index == self.palette.selected;

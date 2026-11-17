@@ -13,7 +13,10 @@ use crate::{
     task, theme,
     theme::Colors,
     theme::space,
-    ui::{primitives, text},
+    ui::{
+        primitives::{self, danger_button, error_banner, hint, notice_banner, primary_button},
+        text,
+    },
 };
 
 impl ClientApp {
@@ -186,10 +189,10 @@ impl ClientApp {
 
         ui.add_space(space::P4);
         if let Some(error) = &self.live.error {
-            components::error_banner(ui, &colors, error);
+            error_banner(ui, &colors, error);
         }
         if status == SessionStatus::WaitingForPermission && self.session.permissions.is_empty() {
-            components::notice_banner(
+            notice_banner(
                 ui,
                 &colors,
                 "The executor is waiting for a permission answer that is not in this stream.",
@@ -239,7 +242,7 @@ impl ClientApp {
         .default_open(false)
         .show(ui, |ui| {
             if let Some(marker) = latest {
-                components::hint(
+                hint(
                     ui,
                     &format!(
                         "{} older messages replaced with a summary:",
@@ -288,7 +291,7 @@ impl ClientApp {
                         primitives::chip(ui, &prompt.tool, colors.text, colors.bg_panel);
                         if pending {
                             ui.spinner();
-                            components::hint(ui, "sending answer", colors);
+                            hint(ui, "sending answer", colors);
                         }
                     });
                     ui.add_space(space::P4);
@@ -305,9 +308,9 @@ impl ClientApp {
                         for decision in &prompt.choices {
                             let label = permission_label(*decision);
                             let button = if decision.is_allow() {
-                                components::primary_button(label, colors)
+                                primary_button(label, colors)
                             } else {
-                                components::danger_button(label, colors)
+                                danger_button(label, colors)
                             };
                             if ui.add_enabled(!pending, button).clicked() {
                                 self.answer_permission(session_id, &prompt.request_id, *decision);
@@ -421,7 +424,7 @@ impl ClientApp {
 
         ui.add_space(space::P2);
         if narrow {
-            components::hint(ui, "Enter sends · Shift+Enter newline", colors);
+            hint(ui, "Enter sends · Shift+Enter newline", colors);
         } else {
             ui.horizontal(|ui| {
                 primitives::keycap(ui, "Enter to send · Shift+Enter for newline", colors);
@@ -438,7 +441,7 @@ impl ClientApp {
             let sending = self.send_pending.is_some();
             let can_send = !self.composer.trim().is_empty() && !sending;
             if ui
-                .add_enabled(can_send, components::primary_button("SEND", colors))
+                .add_enabled(can_send, primary_button("SEND", colors))
                 .clicked()
             {
                 self.send_current_message();
@@ -448,7 +451,7 @@ impl ClientApp {
             }
             if sending {
                 ui.spinner();
-                components::hint(ui, "sending", colors);
+                hint(ui, "sending", colors);
             }
             if !narrow {
                 let model = self
@@ -475,7 +478,7 @@ impl ClientApp {
             ui.vertical_centered(|ui| {
                 components::emblem(ui, space::P24 * 2.0);
                 ui.add_space(space::P8);
-                components::hint(
+                hint(
                     ui,
                     "No messages yet. Send the first message to start the agent turn.",
                     colors,
@@ -631,7 +634,7 @@ impl ClientApp {
             }
             Part::Reasoning { id, text } => {
                 if !self.persisted.show_reasoning {
-                    components::hint(
+                    hint(
                         ui,
                         &format!("reasoning hidden · {} chars", text.chars().count()),
                         colors,
@@ -826,7 +829,7 @@ impl ClientApp {
         colors: &Colors,
     ) {
         if output.trim().is_empty() {
-            components::hint(ui, "(no output)", colors);
+            hint(ui, "(no output)", colors);
             return;
         }
         ui.add(

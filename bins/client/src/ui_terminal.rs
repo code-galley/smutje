@@ -15,7 +15,7 @@ use crate::{
     state::{MobileTab, TerminalLinkState, TerminalTabState},
     task, theme,
     theme::{Colors, space},
-    ui::primitives,
+    ui::primitives::{self, hint, primary_button, secondary_button},
 };
 
 impl ClientApp {
@@ -311,17 +311,14 @@ impl ClientApp {
         let ctx = ui.ctx().clone();
         let colors = theme::colors(&ctx);
         if self.selected_project.is_none() {
-            components::hint(ui, "Select a project to open a terminal.", &colors);
+            hint(ui, "Select a project to open a terminal.", &colors);
             return;
         }
         if self.terminal.terminals.is_empty() && self.terminal.list_pending.is_none() {
             ui.vertical_centered(|ui| {
                 ui.add_space(space::P12);
-                components::hint(ui, "No terminals yet.", &colors);
-                if ui
-                    .add(components::primary_button("New terminal", &colors))
-                    .clicked()
-                {
+                hint(ui, "No terminals yet.", &colors);
+                if ui.add(primary_button("New terminal", &colors)).clicked() {
                     self.create_terminal();
                 }
             });
@@ -351,7 +348,7 @@ impl ClientApp {
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui
-                    .add(components::secondary_button("SEND OUTPUT"))
+                    .add(secondary_button("SEND OUTPUT"))
                     .on_hover_text("Copy the terminal viewport to the chat composer")
                     .clicked()
                 {
@@ -392,11 +389,11 @@ impl ClientApp {
             self.send_terminal_output();
         }
         if let Some(message) = &self.terminal.message {
-            components::hint(ui, message, &colors);
+            hint(ui, message, &colors);
         }
 
         let Some(id) = self.terminal.active else {
-            components::hint(ui, "Select a terminal tab.", &colors);
+            hint(ui, "Select a terminal tab.", &colors);
             return;
         };
         self.ensure_terminal_connected(&ctx, id);
@@ -404,7 +401,7 @@ impl ClientApp {
             return;
         };
         if let Some(error) = &tab.error {
-            components::hint(ui, error, &colors);
+            hint(ui, error, &colors);
             ui.add_space(space::P4);
         }
         let font_size = self.persisted.terminal_font_size.clamp(9.0, 20.0);

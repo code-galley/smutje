@@ -313,3 +313,41 @@ fn the_text_helpers_paint_before_and_after_their_move() {
         &["PERMISSION", "bash", "Enter to send"],
     );
 }
+
+/// The welcome route's `hint`, both button constructors and its error banner are
+/// pinned before plan 09 moves them into `ui::primitives` (D-34).
+///
+/// `welcome_ui` paints only when no project is selected, so the fixture is
+/// `empty`, not `projects`: the latter selects a project and the body would be
+/// `project_overview`, which has no banner. The hint signature is a substring of
+/// the paint because the route wraps it in a longer sentence.
+///
+/// `notice_banner` has no stable text on a fixture-only frame — no route paints
+/// it from the seeded states — so it is covered by clippy and by the same move
+/// pattern as its sibling rather than by a fixture invented for this test.
+#[test]
+fn the_welcome_helpers_paint_before_and_after_their_move() {
+    let size = egui::vec2(1440.0, 900.0);
+    let theme = ThemeChoice::Dark;
+
+    let welcome = Harness::render(&fixtures::empty(), Screen::Projects, size, theme);
+    welcome.assert_drew(
+        "welcome: hint and the two button constructors",
+        1,
+        &[
+            "Create a project, or pick one in the left panel.",
+            "New project",
+            "Refresh",
+        ],
+    );
+
+    let mut app = fixtures::empty().app();
+    app.login.error = Some("the server refused the connection".to_owned());
+    let mut harness = Harness::new(size, theme);
+    let capture = harness.settle(|ui| app.frame_ui(ui));
+    capture.assert_drew(
+        "welcome: error banner",
+        1,
+        &["the server refused the connection"],
+    );
+}

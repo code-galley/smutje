@@ -189,11 +189,78 @@ pub fn section_label(ui: &mut Ui, text: &str, colors: &Colors) {
     ui.add_space(space::P2);
 }
 
+/// Muted explanatory text under a heading or beside a control.
+///
+/// Small at `text.muted`, so it never competes with the control it explains.
+pub fn hint(ui: &mut Ui, text: &str, colors: &Colors) {
+    ui.label(RichText::new(text).small().color(colors.text_muted));
+}
+
+/// Primary action button: accent fill and the accent's own ink.
+///
+/// Returned as a builder rather than added, so a screen can size it with
+/// `add_sized`. Wrapping it in a `Frame` would take the button's interaction.
+pub fn primary_button(text: impl Into<String>, colors: &Colors) -> egui::Button<'static> {
+    egui::Button::new(RichText::new(text.into()).color(colors.accent_on))
+        .fill(colors.accent)
+        .stroke(Stroke::NONE)
+        .corner_radius(3)
+}
+
+/// Secondary action button: the style's own ground and ink.
+pub fn secondary_button(text: impl Into<String>) -> egui::Button<'static> {
+    egui::Button::new(RichText::new(text.into())).corner_radius(3)
+}
+
+/// Destructive action button: danger ink on the raised ground.
+pub fn danger_button(text: impl Into<String>, colors: &Colors) -> egui::Button<'static> {
+    egui::Button::new(RichText::new(text.into()).color(colors.danger))
+        .fill(colors.bg_raised)
+        .stroke(Stroke::new(1.0, colors.danger))
+        .corner_radius(3)
+}
+
+/// Prominent error banner: raised ground, danger stroke, a bold `!` glyph.
+///
+/// The glyph's emphasis is a real [`Weight`] at [`Role::Label`] rather than
+/// `RichText`'s colour shortcut, so the widget set stays on Phase 1's rule
+/// (`no_strong_in_ui`) as the helper moves under `ui/`.
+pub fn error_banner(ui: &mut Ui, colors: &Colors, text: &str) {
+    let scale = theme::type_scale(ui.ctx());
+    egui::Frame::new()
+        .fill(colors.bg_raised)
+        .stroke(Stroke::new(1.0, colors.danger))
+        .corner_radius(3)
+        .inner_margin(theme::margin(space::P8))
+        .show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    scale
+                        .text(Weight::Bold, Role::Label)
+                        .rich("!")
+                        .color(colors.danger),
+                );
+                ui.label(RichText::new(text).small().color(colors.text));
+            });
+        });
+}
+
+/// Informational banner: raised ground, info stroke.
+pub fn notice_banner(ui: &mut Ui, colors: &Colors, text: &str) {
+    egui::Frame::new()
+        .fill(colors.bg_raised)
+        .stroke(Stroke::new(1.0, colors.info))
+        .corner_radius(3)
+        .inner_margin(theme::margin(space::P8))
+        .show(ui, |ui| {
+            ui.label(RichText::new(text).small().color(colors.text));
+        });
+}
+
 /// A tag chip such as `read`, `edit`, or `bash · sandbox`.
 pub fn tag_chip(ui: &mut Ui, text: &str, colors: &Colors) {
     chip(ui, text, colors.info, colors.info_bg);
 }
-
 /// A small filled chip.
 pub fn chip(ui: &mut Ui, text: &str, fg: Color32, bg: Color32) {
     let scale = theme::type_scale(ui.ctx());
