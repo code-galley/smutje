@@ -205,3 +205,7 @@ No must-have truth failed, no required artifact is missing or a stub, and no key
 
 _Verified: 2026-11-17T09:49:42Z_
 _Verifier: the agent (gsd-verifier)_
+
+## Acknowledged Gaps
+
+- **`Api::patch_json` is dead code in the wasm32 build** (`bins/client/src/api.rs:702`). Both callers are `#[cfg(not(target_arch = "wasm32"))]`, so the wasm build prints a `never used` warning. Pre-existing before this phase, native clippy `-D warnings` is clean, and the wasm build itself succeeds. Recorded by plan 01-06 as a deferred item; acknowledged at phase close rather than fixed, because the fix is a `#[cfg]` on the method that belongs with whoever next touches `api.rs`.
