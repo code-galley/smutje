@@ -101,4 +101,35 @@ mod tests {
     fn an_empty_list_reports_nothing_done() {
         assert_eq!(todo_progress(&[]), "0 of 0 done");
     }
+
+    /// Every status string the reducer can produce lands on exactly one
+    /// component state, and an unknown one degrades to `Pending` — never to
+    /// `Done`, so a typo cannot silently mark work finished (T-03-19).
+    #[test]
+    fn every_reducer_status_maps_to_one_state() {
+        for (status, expected) in [
+            ("pending", TodoState::Pending),
+            ("in_progress", TodoState::InProgress),
+            ("completed", TodoState::Done),
+            ("cancelled", TodoState::Done),
+            ("", TodoState::Pending),
+            ("bogus", TodoState::Pending),
+        ] {
+            let item = TodoItem::from_status("add a retry", status);
+            assert_eq!(item.state, expected, "status {status:?} mapped wrong");
+            assert_eq!(item.text, "add a retry", "the text must survive verbatim");
+        }
+    }
+
+    /// The one deliberate collapse: a cancelled item is closed, so the header
+    /// counts it as done and cannot say "1 of 3" over two struck-through rows.
+    #[test]
+    fn a_cancelled_item_counts_as_done() {
+        let items = vec![
+            TodoItem::from_status("done already", "completed"),
+            TodoItem::from_status("abandoned", "cancelled"),
+            TodoItem::from_status("still to do", "pending"),
+        ];
+        assert_eq!(todo_progress(&items), "2 of 3 done");
+    }
 }
