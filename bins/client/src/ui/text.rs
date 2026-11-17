@@ -1,0 +1,124 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Pure formatting helpers shared by the screens (D-34, FOUND-11).
+//!
+//! These are `components.rs`'s pure half, moved here rather than duplicated:
+//! a screen imports a formatter from `ui::text`, the retired module keeps no
+//! second copy, and nothing needs a render pass to be tested. `shorten` counts
+//! characters, not bytes, and its test travels with it.
+//!
+//! The one palette dependency is [`Colors`] for the session status colour, which
+//! is the same `&Colors` every `ui/` component already takes.
+
+use egui::Color32;
+use smutje_protocol::{MessageRole, Platform, SessionStatus};
+
+use crate::theme::Colors;
+
+/// Formats a token count compactly.
+#[must_use]
+pub fn format_tokens(tokens: u64) -> String {
+    if tokens >= 1_000_000 {
+        format!("{:.1}m", tokens as f64 / 1_000_000.0)
+    } else if tokens >= 1_000 {
+        format!("{:.1}k", tokens as f64 / 1_000.0)
+    } else {
+        tokens.to_string()
+    }
+}
+
+/// Formats a cost in USD.
+#[must_use]
+pub fn format_cost(cost: Option<f64>) -> String {
+    match cost {
+        Some(cost) if cost < 0.01 => format!("${cost:.4}"),
+        Some(cost) => format!("${cost:.3}"),
+        None => "$—".to_owned(),
+    }
+}
+
+/// Formats a byte count.
+#[must_use]
+pub fn format_bytes(bytes: u64) -> String {
+    if bytes >= 1_048_576 {
+        format!("{:.1} MiB", bytes as f64 / 1_048_576.0)
+    } else if bytes >= 1024 {
+        format!("{:.1} KiB", bytes as f64 / 1024.0)
+    } else {
+        format!("{bytes} B")
+    }
+}
+
+/// Shortens text to at most `max` characters, ending in an ellipsis.
+#[must_use]
+pub fn shorten(text: &str, max: usize) -> String {
+    if text.chars().count() <= max || max == 0 {
+        return text.to_owned();
+    }
+    let mut shortened: String = text.chars().take(max.saturating_sub(1)).collect();
+    shortened.push('…');
+    shortened
+}
+
+/// Returns the first non-empty line of a block of text.
+#[must_use]
+pub fn first_line(text: &str) -> &str {
+    text.lines()
+        .find(|line| !line.trim().is_empty())
+        .unwrap_or("")
+}
+
+/// Human readable role label.
+#[must_use]
+pub fn role_label(role: MessageRole) -> &'static str {
+    match role {
+        MessageRole::User => "YOU",
+        MessageRole::Assistant => "AGENT",
+        MessageRole::System => "SYSTEM",
+        MessageRole::Tool => "TOOL",
+    }
+}
+
+/// Human readable platform name for a device row.
+#[must_use]
+pub fn platform_name(platform: Platform) -> &'static str {
+    match platform {
+        Platform::Linux => "Linux",
+        Platform::Macos => "macOS",
+        Platform::Windows => "Windows",
+        Platform::Android => "Android",
+        Platform::Ios => "iOS",
+        Platform::Web => "Web",
+        Platform::Server => "Server",
+        Platform::Unknown => "Unknown",
+    }
+}
+
+/// Label and colour for a session status.
+#[must_use]
+pub fn session_status_style(status: SessionStatus, colors: &Colors) -> (&'static str, Color32) {
+    match status {
+        SessionStatus::Active => ("WORKING", colors.accent),
+        SessionStatus::Idle => ("IDLE", colors.text_muted),
+        SessionStatus::WaitingForPermission => ("PERMISSION", colors.warning),
+        SessionStatus::Migrating => ("MIGRATING", colors.info),
+        SessionStatus::Archived => ("ARCHIVED", colors.text_muted),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shortening_counts_characters() {
+        assert_eq!(shorten("abcdef", 3), "ab…");
+        assert_eq!(shorten("abc", 3), "abc");
+    }
+
+    #[test]
+    fn formats_tokens_compactly() {
+        assert_eq!(format_tokens(999), "999");
+        assert_eq!(format_tokens(1_500), "1.5k");
+        assert_eq!(format_tokens(2_400_000), "2.4m");
+    }
+}

@@ -5,9 +5,18 @@
 //! screen-level helpers only.
 
 use egui::{Color32, RichText, Stroke, Ui, vec2};
-use smutje_protocol::{MessageRole, Platform, SessionStatus};
+use smutje_protocol::SessionStatus;
 
 use crate::theme::{self, Colors, space};
+
+// Temporary bridge for one commit: the pure formatters moved to `ui::text`
+// (D-34) and the 14 call sites are repointed in the next commit. Until that
+// lands, re-export the moved names so the crate keeps compiling; the re-export
+// is deleted with the repoint, leaving no second vocabulary behind.
+pub use crate::ui::text::{
+    first_line, format_bytes, format_cost, format_tokens, platform_name, role_label,
+    session_status_style, shorten,
+};
 
 /// Uppercase section label.
 pub fn section(ui: &mut Ui, text: &str, colors: &Colors) {
@@ -83,44 +92,6 @@ pub fn dot(ui: &mut Ui, color: Color32, label: &str, colors: &Colors) {
 pub fn status_chip(ui: &mut Ui, status: SessionStatus, colors: &Colors) {
     let (label, color) = session_status_style(status, colors);
     chip(ui, label, color, colors.bg_raised);
-}
-
-/// Label and colour for a session status.
-#[must_use]
-pub fn session_status_style(status: SessionStatus, colors: &Colors) -> (&'static str, Color32) {
-    match status {
-        SessionStatus::Active => ("WORKING", colors.accent),
-        SessionStatus::Idle => ("IDLE", colors.text_muted),
-        SessionStatus::WaitingForPermission => ("PERMISSION", colors.warning),
-        SessionStatus::Migrating => ("MIGRATING", colors.info),
-        SessionStatus::Archived => ("ARCHIVED", colors.text_muted),
-    }
-}
-
-/// Human readable role label.
-#[must_use]
-pub fn role_label(role: MessageRole) -> &'static str {
-    match role {
-        MessageRole::User => "YOU",
-        MessageRole::Assistant => "AGENT",
-        MessageRole::System => "SYSTEM",
-        MessageRole::Tool => "TOOL",
-    }
-}
-
-/// Human readable platform name for a device row.
-#[must_use]
-pub fn platform_name(platform: Platform) -> &'static str {
-    match platform {
-        Platform::Linux => "Linux",
-        Platform::Macos => "macOS",
-        Platform::Windows => "Windows",
-        Platform::Android => "Android",
-        Platform::Ios => "iOS",
-        Platform::Web => "Web",
-        Platform::Server => "Server",
-        Platform::Unknown => "Unknown",
-    }
 }
 
 /// Primary action button.
@@ -211,68 +182,4 @@ pub fn keycap(ui: &mut Ui, text: &str, colors: &Colors) {
         .show(ui, |ui| {
             ui.label(RichText::new(text).small().color(colors.text_muted));
         });
-}
-
-/// Formats a token count compactly.
-#[must_use]
-pub fn format_tokens(tokens: u64) -> String {
-    if tokens >= 1_000_000 {
-        format!("{:.1}m", tokens as f64 / 1_000_000.0)
-    } else if tokens >= 1_000 {
-        format!("{:.1}k", tokens as f64 / 1_000.0)
-    } else {
-        tokens.to_string()
-    }
-}
-
-/// Formats a cost in USD.
-#[must_use]
-pub fn format_cost(cost: Option<f64>) -> String {
-    match cost {
-        Some(cost) if cost < 0.01 => format!("${cost:.4}"),
-        Some(cost) => format!("${cost:.3}"),
-        None => "$—".to_owned(),
-    }
-}
-
-/// Formats a byte count.
-#[must_use]
-pub fn format_bytes(bytes: u64) -> String {
-    if bytes >= 1_048_576 {
-        format!("{:.1} MiB", bytes as f64 / 1_048_576.0)
-    } else if bytes >= 1024 {
-        format!("{:.1} KiB", bytes as f64 / 1024.0)
-    } else {
-        format!("{bytes} B")
-    }
-}
-
-/// Shortens text to at most `max` characters, ending in an ellipsis.
-#[must_use]
-pub fn shorten(text: &str, max: usize) -> String {
-    if text.chars().count() <= max || max == 0 {
-        return text.to_owned();
-    }
-    let mut shortened: String = text.chars().take(max.saturating_sub(1)).collect();
-    shortened.push('…');
-    shortened
-}
-
-/// Returns the first non-empty line of a block of text.
-#[must_use]
-pub fn first_line(text: &str) -> &str {
-    text.lines()
-        .find(|line| !line.trim().is_empty())
-        .unwrap_or("")
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn shortening_counts_characters() {
-        assert_eq!(shorten("abcdef", 3), "ab…");
-        assert_eq!(shorten("abc", 3), "abc");
-    }
 }
