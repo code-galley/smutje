@@ -15,6 +15,7 @@
 //! only [`Gallery`] is re-exported, because the shell opens it by name.
 
 pub mod composer;
+pub mod diff;
 pub mod executor_option;
 pub mod gallery;
 pub mod jj_log_item;
