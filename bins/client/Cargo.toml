@@ -47,6 +47,7 @@ web-sys = { workspace = true, features = [
   "HtmlCanvasElement",
   "Location",
   "Window",
+  "console",
 ] }
 
 # The executor role is native-only: the agent loop, the tools, and the sandbox

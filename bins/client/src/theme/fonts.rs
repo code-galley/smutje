@@ -116,6 +116,65 @@ pub fn font_definitions() -> FontDefinitions {
     definitions
 }
 
+/// The glyph classes the first-frame probe reports on.
+///
+/// These are **code points, not grapheme clusters**: [`Fonts::has_glyphs`]
+/// iterates `char`s, so a ZWJ emoji sequence would be checked point by point
+/// and could report a class as covered while the composed glyph is not. The
+/// fixture therefore uses only single-scalar samples and a three-character CJK
+/// word, never a ZWJ sequence.
+///
+/// [`Fonts::has_glyphs`]: egui::epaint::text::Fonts::has_glyphs
+pub const GLYPH_CLASSES: [(&str, &str); 8] = [
+    ("letters", "AaZz09"),
+    ("arrows", "→←↑↓"),
+    ("ticks", "✓"),
+    ("marks", "◆ ● ▾ ▸ ⚠ ⌘ × − … § — ·"),
+    ("refresh", "↻"),
+    ("refresh-alt", "⟳"),
+    ("cjk", "日本語"),
+    ("emoji", "🚀"),
+];
+
+/// The D-21 one-line glyph report.
+///
+/// Each class is `ok` when the installed chain carries every code point and
+/// `—` when it does not. The suffix says which question was answered:
+/// [`Fonts::has_glyphs`] does not consult the glyph rasterizers, so on the web
+/// the browser still draws what the bundled faces lack and a `—` is not
+/// user-visible tofu.
+///
+/// Takes the closure rather than a `&Fonts` so the caller keeps the borrow of
+/// the context and a test can probe a bare font stack.
+///
+/// [`Fonts::has_glyphs`]: egui::epaint::text::Fonts::has_glyphs
+#[must_use]
+pub fn probe_line(mut has_glyphs: impl FnMut(&str) -> bool) -> String {
+    let mut line = String::new();
+    for (name, sample) in GLYPH_CLASSES {
+        if !line.is_empty() {
+            line.push_str(" · ");
+        }
+        line.push_str(name);
+        line.push(' ');
+        line.push_str(if has_glyphs(sample) { "ok" } else { "—" });
+    }
+    line.push_str(" (bundled faces only; browser rasterises the gaps)");
+    line
+}
+
+/// Logs the probe line: the browser console on wasm, stderr everywhere else.
+pub fn log_probe_line(line: &str) {
+    #[cfg(target_arch = "wasm32")]
+    {
+        web_sys::console::log_1(&wasm_bindgen::JsValue::from_str(line));
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        eprintln!("{line}");
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -194,5 +253,48 @@ mod tests {
                 "{family} has an unexpected chain length: {chain:?}"
             );
         }
+    }
+
+    /// A bare font stack: the bundled chain only, no system provider, no
+    /// browser rasterizer — exactly the question `probe_line` asks.
+    fn probe_fonts() -> egui::epaint::text::Fonts {
+        egui::epaint::text::Fonts::new(
+            egui::epaint::text::TextOptions::default(),
+            font_definitions(),
+        )
+    }
+
+    /// The classes the bundled faces carry report `ok`.
+    #[test]
+    fn the_glyph_fixture_reports_each_bundled_class() {
+        let mut fonts = probe_fonts();
+        let id = egui::FontId::new(13.0, FontFamily::Proportional);
+        let line = probe_line(|sample| fonts.has_glyphs(&id, sample));
+        for class in ["letters", "arrows", "ticks", "marks", "refresh"] {
+            assert!(
+                line.contains(&format!("{class} ok")),
+                "{class} is not reported as bundled: {line}"
+            );
+        }
+    }
+
+    /// The classes no bundled face carries report `—`, and the line says what
+    /// it measured.
+    #[test]
+    fn the_glyph_fixture_names_the_unbundled_classes() {
+        let mut fonts = probe_fonts();
+        let id = egui::FontId::new(13.0, FontFamily::Proportional);
+        let line = probe_line(|sample| fonts.has_glyphs(&id, sample));
+        for class in ["refresh-alt", "cjk", "emoji"] {
+            assert!(
+                line.contains(&format!("{class} —")),
+                "{class} is not reported as unbundled: {line}"
+            );
+        }
+        assert!(
+            line.ends_with("(bundled faces only; browser rasterises the gaps)"),
+            "the line does not name its scope: {line}"
+        );
+        assert_eq!(GLYPH_CLASSES.len(), 8, "the fixture keeps eight classes");
     }
 }

@@ -59,6 +59,20 @@ impl Gallery {
                     .small()
                     .color(colors.text_muted),
             );
+            // D-21: the first-frame probe line, so a browser observation can
+            // quote it without opening a console. Absent in a bare test
+            // context, where nothing has probed the fonts.
+            if let Some(probe) = ui
+                .ctx()
+                .data(|data| data.get_temp::<String>(theme::probe_id()))
+            {
+                ui.label(
+                    theme::type_scale(ui.ctx())
+                        .text(Weight::Regular, Role::Meta)
+                        .rich(probe)
+                        .color(colors.text_muted),
+                );
+            }
             ui.add_space(space::P16);
 
             self.palette(ui, colors);
