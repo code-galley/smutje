@@ -484,12 +484,14 @@ mod tests {
             (ThemeChoice::Light, "gallery 1440×900 light"),
         ] {
             let capture = Harness::render_gallery(egui::vec2(1440.0, 900.0), theme_choice);
+            // The label gate runs first so a dropped `enable_accesskit` panics
+            // with the message that names it, not with the vacuity guard below.
+            capture.assert_controls_are_labelled(case);
             let checked = interactive_node_count(&capture);
             assert!(
                 checked > 0,
                 "{case}: no interactive nodes were visible, so the label assertion would check nothing"
             );
-            capture.assert_controls_are_labelled(case);
         }
     }
 
