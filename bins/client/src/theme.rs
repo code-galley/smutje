@@ -14,6 +14,7 @@
 
 use egui::{Color32, FontFamily, FontId, Stroke, TextStyle, Theme, ThemePreference, Visuals, vec2};
 use serde::{Deserialize, Serialize};
+use smutje_editor::HighlightKind;
 
 pub mod fonts;
 
@@ -470,6 +471,31 @@ pub fn syntax_for(colors: &Colors) -> Syntax {
         dark_syntax()
     } else {
         light_syntax()
+    }
+}
+
+/// Maps a highlight kind onto its code colour.
+///
+/// The table lives here because `Syntax` is the palette and `HighlightKind` is
+/// its vocabulary: the mapping belongs next to the palette. Two tables would
+/// drift the moment a token is added, and both `ui/markdown.rs` and
+/// `ui_editor.rs` need this one.
+///
+/// `smutje-editor` is a wasm dependency of this crate (`bins/client/Cargo.toml`)
+/// and `HighlightKind` is a plain enum, so this adds no native-only code to
+/// `theme`.
+#[must_use]
+pub fn syntax_color(kind: HighlightKind, colors: &Colors) -> Color32 {
+    let syntax = syntax_for(colors);
+    match kind {
+        HighlightKind::Keyword => syntax.keyword,
+        HighlightKind::String => syntax.string,
+        HighlightKind::Number => syntax.number,
+        HighlightKind::Comment => syntax.comment,
+        HighlightKind::Type | HighlightKind::Property => syntax.type_name,
+        HighlightKind::Function => syntax.function,
+        HighlightKind::Operator | HighlightKind::Punctuation => colors.text_muted,
+        HighlightKind::Variable => colors.text,
     }
 }
 
@@ -1977,6 +2003,21 @@ mod tests {
             assert!(
                 luminance(syntax.line_number) < luminance(syntax.comment),
                 "{theme_name}: the gutter is not dimmer than a comment"
+            );
+        }
+    }
+
+    /// The lifted table is a real mapping, not a single colour wearing ten
+    /// names: two distinct kinds resolve to two distinct colours in each theme.
+    #[test]
+    fn syntax_color_separates_two_kinds_in_both_themes() {
+        for (theme_name, colors) in [("dark", dark()), ("light", light())] {
+            let keyword = syntax_color(HighlightKind::Keyword, &colors);
+            let string = syntax_color(HighlightKind::String, &colors);
+            assert_ne!(
+                keyword, string,
+                "{theme_name}: a keyword and a string must not share one colour \
+                 (keyword {keyword:?}, string {string:?})"
             );
         }
     }

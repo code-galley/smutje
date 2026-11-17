@@ -8,7 +8,7 @@ use egui::text::{CCursor, CCursorRange};
 use egui::{
     Align2, Color32, Context, Frame, Id, RichText, ScrollArea, Sense, TextEdit, TextStyle, Ui,
 };
-use smutje_editor::{HighlightKind, Key, Language, LineHighlights, VimMode, highlight_line};
+use smutje_editor::{Key, Language, LineHighlights, VimMode, highlight_line};
 use smutje_protocol::{
     CodeLocation, DiagnosticsRequest, EditorSeverity, FormatRequest, LspPositionRequest,
     RenameRequest, TextEdit as ProtocolTextEdit,
@@ -19,7 +19,7 @@ use crate::{
     editor_util,
     state::{CompletionPopup, ContextTab, HoverPopup, LocationKind, LocationsPopup, MobileTab},
     task, theme,
-    theme::{Colors, Syntax, space},
+    theme::{Colors, space},
     ui::{
         diff::{DiffKind, DiffRow},
         primitives::{self, danger_button, hint, primary_button, secondary_button},
@@ -1914,7 +1914,6 @@ fn append_highlighted(
 ) {
     let char_count = line.chars().count();
     let mut cursor = 0;
-    let syntax = theme::syntax_for(colors);
     if let Some(highlights) = highlights {
         for span in &highlights.spans {
             let start = span.range.start.min(char_count);
@@ -1927,7 +1926,7 @@ fn append_highlighted(
                     job,
                     line,
                     start..end,
-                    highlight_color(span.kind, &syntax, colors),
+                    theme::syntax_color(span.kind, colors),
                     font_id,
                     line_height,
                 );
@@ -1974,23 +1973,6 @@ fn text_format(font_id: egui::FontId, color: Color32, line_height: f32) -> egui:
 #[must_use]
 fn line_of(text: &str, caret: usize) -> usize {
     text.chars().take(caret).filter(|c| *c == '\n').count()
-}
-
-/// Maps a highlight kind onto the theme's syntax palette.
-///
-/// Code colours are their own scale (`docs/ui-design.md` §2.1): reusing the UI
-/// accent for keywords would put the agent's colour on ordinary code.
-fn highlight_color(kind: HighlightKind, syntax: &Syntax, colors: &Colors) -> Color32 {
-    match kind {
-        HighlightKind::Keyword => syntax.keyword,
-        HighlightKind::String => syntax.string,
-        HighlightKind::Number => syntax.number,
-        HighlightKind::Comment => syntax.comment,
-        HighlightKind::Type | HighlightKind::Property => syntax.type_name,
-        HighlightKind::Function => syntax.function,
-        HighlightKind::Operator | HighlightKind::Punctuation => colors.text_muted,
-        HighlightKind::Variable => colors.text,
-    }
 }
 
 /// Renders per-hunk accept/reject controls for an open live diff.
