@@ -79,7 +79,7 @@ Plans:
   3. A frame test that renders an empty screen fails, so no screen can pass acceptance by drawing nothing.
   4. Every interactive component in the gallery exposes a role and a label, and its accessibility check stays on: an icon-only button and a selected tab are both discoverable and operable by keyboard.
   5. The tool card, the session diff tab, the editor hunk view and the gallery paint diffs from the same module, and a rebuilt screen imports only `ui::` — no second component vocabulary survives.
-**Plans**: 9/10 plans executed
+**Plans**: 10/10 plans executed
 Plans:
 **Wave 1**
 - [x] 02-01-PLAN.md — The router, the harness and one routed Settings screen, proven by a frame test that can fail a blank frame
@@ -107,7 +107,7 @@ Plans:
 - [x] 02-09-PLAN.md — `hint`, the button constructors and the banners move to `ui/primitives`
 
 **Wave 9** *(blocked on Wave 8 completion)*
-- [ ] 02-10-PLAN.md — The last helpers move, `components.rs` is deleted, and the source scan makes it permanent
+- [x] 02-10-PLAN.md — The last helpers move, `components.rs` is deleted, and the source scan makes it permanent
 **UI hint**: yes
 **Notes**: `ui/test_harness.rs` must be a `#[cfg(test)] pub(crate) mod` inside the bin crate (`bins/client` declares only `[[bin]]`). The `Screen` enum lands here with all five routes; `Dialog::Settings` is deleted in Phase 6 when the screen it duplicates exists. Record in `docs/decisions.md`: §7 `Panel`/`show_collapsible`/`corner_radius`/`egui::Modal`, and that collapsing six thresholds to 900/600 moves today's 720 boundary (user-visible; manual pass at 700–900 px).
 
@@ -224,7 +224,7 @@ Phases execute in numeric order: 1 → 2 → 3 → 4 → 5 → 6 → 7 → 8 →
 | Phase | Plans Complete | Status | Completed |
 |-------|----------------|--------|-----------|
 | 1. Typography and design tokens | 8/8 | Complete    | 2026-11-17 |
-| 2. Routing, layout class and frame-test harness | 9/10 | In Progress | - |
+| 2. Routing, layout class and frame-test harness | 10/10 | In Progress | - |
 | 3. Session transcript | 0/TBD | Not started | - |
 | 4. Session interaction and shell | 0/TBD | Not started | - |
 | 5. Agent chat focus mode | 0/TBD | Not started | - |
