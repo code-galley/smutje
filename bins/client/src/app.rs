@@ -33,6 +33,8 @@ pub struct ClientApp {
     pub api: Api,
     /// Theme/font-size/accent/phone-width tuple currently applied.
     applied_theme: Option<(theme::ThemeChoice, u32, theme::AccentSwatch, bool)>,
+    /// Whether the first-frame glyph probe has run (D-21).
+    probed: bool,
     /// Current egui time, used for toasts and retry timers.
     pub now: f64,
     /// Whether the persisted blob needs writing.
@@ -152,6 +154,7 @@ impl ClientApp {
             runtime_error,
             api,
             applied_theme: None,
+            probed: false,
             now: 0.0,
             dirty_persist: false,
             connection: ConnectionState::Unknown,
@@ -646,6 +649,20 @@ impl eframe::App for ClientApp {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.now = ui.input(|input| input.time);
+
+        // D-21: one glyph-coverage line, on the first frame only. `fonts_mut`
+        // panics before the first `Context::run`, so this cannot live in
+        // `ClientApp::new`; the gallery header reads the same line back out of
+        // the context.
+        if !self.probed {
+            self.probed = true;
+            let line = ctx.fonts_mut(|fonts| {
+                let id = egui::FontId::new(13.0, egui::FontFamily::Proportional);
+                theme::probe_line(|sample| fonts.has_glyphs(&id, sample))
+            });
+            theme::log_probe_line(&line);
+            ctx.data_mut(|data| data.insert_temp(theme::probe_id(), line));
+        }
 
         let runtime_error = self.runtime_error.clone();
         if let Some(error) = runtime_error {

@@ -135,7 +135,7 @@ impl ClientApp {
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if narrow {
-                    if ui.small_button("⟳").on_hover_text("Reconnect").clicked() {
+                    if ui.small_button("↻").on_hover_text("Reconnect").clicked() {
                         let ctx = ui.ctx().clone();
                         self.live
                             .reconnect(&ctx, &self.api.base, &self.api.token, self.now);

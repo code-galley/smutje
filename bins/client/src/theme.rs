@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 
 pub mod fonts;
 
-pub use fonts::font_definitions;
+pub use fonts::{font_definitions, log_probe_line, probe_line};
 
 /// Installs the bundled JetBrains Mono NL faces and their fallback chains.
 ///
@@ -809,6 +809,14 @@ impl TypeScale {
 /// `Id::new` is deprecated in egui 0.37; `Id::unique` is its replacement.
 fn scale_id() -> egui::Id {
     egui::Id::unique("smutje-type-scale")
+}
+
+/// The context slot the first-frame glyph probe line is published in.
+///
+/// `pub(crate)` so the gallery header can read the line without carrying a
+/// field of its own. `Id::new` is deprecated in egui 0.37, hence `Id::unique`.
+pub(crate) fn probe_id() -> egui::Id {
+    egui::Id::unique("smutje-glyph-probe")
 }
 
 /// The type scale [`apply`] installed for this context.

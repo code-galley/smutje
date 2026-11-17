@@ -43,10 +43,14 @@ wasm-bindgen = { workspace = true }
 wasm-bindgen-futures = { workspace = true }
 web-sys = { workspace = true, features = [
   "Document",
+  "Element",
   "History",
   "HtmlCanvasElement",
+  "HtmlElement",
   "Location",
+  "Node",
   "Window",
+  "console",
 ] }
 
 # The executor role is native-only: the agent loop, the tools, and the sandbox

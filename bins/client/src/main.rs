@@ -85,9 +85,50 @@ fn main() -> eframe::Result {
     )
 }
 
+/// Installs a panic hook that paints the panic where a browser user can see it.
+///
+/// A wasm panic otherwise writes to the console and leaves a blank canvas: the
+/// boot splash has no `z-index` and the canvas sits above it (D-23, Pitfall 5).
+/// So the hook appends a new `<pre>` at `z-index: 3` and removes the splash,
+/// leaving one explanation rather than a splash behind a message.
+///
+/// The payload is `PanicHookInfo` and nothing else — no environment, no argv,
+/// no request or token data — and it reaches the page through
+/// `set_text_content`, so markup inside a panic message renders as text.
+#[cfg(target_arch = "wasm32")]
+fn install_panic_hook() {
+    std::panic::set_hook(Box::new(|info| {
+        let text = format!("smutje panicked\n\n{info}");
+        web_sys::console::error_1(&wasm_bindgen::JsValue::from_str(&text));
+        let Some(document) = web_sys::window().and_then(|window| window.document()) else {
+            return;
+        };
+        if let Some(boot) = document.get_element_by_id("boot") {
+            boot.remove();
+        }
+        let Ok(pre) = document.create_element("pre") else {
+            return;
+        };
+        let _ = pre.set_attribute("id", "smutje-panic");
+        let _ = pre.set_attribute(
+            "style",
+            "position:fixed;inset:0;z-index:3;margin:0;padding:24px;overflow:auto;\
+             background:#0b0e10;color:#f08a80;white-space:pre-wrap;\
+             font:12px/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace",
+        );
+        pre.set_text_content(Some(&text));
+        if let Some(body) = document.body() {
+            let _ = body.append_child(&pre);
+        }
+    }));
+}
+
 #[cfg(target_arch = "wasm32")]
 fn main() {
     use wasm_bindgen::JsCast as _;
+
+    // First, so a failure in the DOM lookups below is still visible.
+    install_panic_hook();
 
     let Some(window) = web_sys::window() else {
         return;
