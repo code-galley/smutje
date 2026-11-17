@@ -122,7 +122,7 @@ Plans:
   3. Agent prose renders as markdown for the documented subset — paragraphs, lists, inline code, fenced code with syntax colour, links, blockquotes — and an unsupported block renders as preformatted text rather than disappearing.
   4. The header reports `turn N · jj <change>` from the last checkpoint and shows no activity when the session is idle.
   5. The transcript follows new output only while the user is already at the bottom, and otherwise offers a jump-to-latest control that does not yank the view.
-**Plans**: 6/8 plans executed
+**Plans**: 7/8 plans executed
 Plans:
 **Wave 1**
 - [x] 03-01-PLAN.md — `chat_stream::items` and the transcript painting those items through the shipped components, proven by a frame test that fails on an empty or misordered list
@@ -139,7 +139,7 @@ Plans:
 - [x] 03-05-PLAN.md — `turn N · jj <change>` from the last checkpoint, an honest streaming predicate, and one change-id truncation
 
 **Wave 5** *(blocked on Wave 4 completion)*
-- [ ] 03-07-PLAN.md — The salted sticky transcript, the at-bottom verdict and a jump-to-latest control, with a wheel the harness can send
+- [x] 03-07-PLAN.md — The salted sticky transcript, the at-bottom verdict and a jump-to-latest control, with a wheel the harness can send
 
 **Wave 6** *(blocked on Wave 5 completion)*
 - [ ] 03-08-PLAN.md — The two composer copy fixes, the phase's eight decision entries, and the full gate
@@ -245,7 +245,7 @@ Phases execute in numeric order: 1 → 2 → 3 → 4 → 5 → 6 → 7 → 8 →
 |-------|----------------|--------|-----------|
 | 1. Typography and design tokens | 8/8 | Complete    | 2026-11-17 |
 | 2. Routing, layout class and frame-test harness | 10/10 | Complete    | 2026-11-17 |
-| 3. Session transcript | 6/8 | In Progress | - |
+| 3. Session transcript | 7/8 | In Progress | - |
 | 4. Session interaction and shell | 0/TBD | Not started | - |
 | 5. Agent chat focus mode | 0/TBD | Not started | - |
 | 6. Settings | 0/TBD | Not started | - |
