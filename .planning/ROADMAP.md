@@ -129,11 +129,11 @@ Plans:
 
 **Wave 2** *(blocked on Wave 1 completion)*
 - [ ] 03-02-PLAN.md — The hand-rolled markdown subset with a total preformatted fallback, coloured fences and one syntax-colour table
-- [ ] 03-03-PLAN.md — The compaction anchor, merge-by-id at commit, and the `compacted`/`orphan_result` fixtures
+- [ ] 03-03-PLAN.md — The compaction anchor, merge-by-id at commit, and the `compacted`/`orphan_result`/`diff_card` fixtures
 - [ ] 03-06-PLAN.md — `ContextTab::Todo` and the todo panel, so the list is chrome rather than a scrolling row
 
 **Wave 3** *(blocked on Wave 2 completion)*
-- [ ] 03-04-PLAN.md — The marker and the orphan painted in place, the compaction banner and transcript todo list removed
+- [ ] 03-04-PLAN.md — The marker item declared and painted in place (in one task, so every wave compiles), the orphan card, the compaction banner and transcript todo list removed
 
 **Wave 4** *(blocked on Wave 3 completion)*
 - [ ] 03-05-PLAN.md — `turn N · jj <change>` from the last checkpoint, an honest streaming predicate, and one change-id truncation
