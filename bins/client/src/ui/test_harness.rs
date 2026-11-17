@@ -385,8 +385,13 @@ fn walk(shape: &egui::Shape, text_shapes: &mut usize, texts: &mut BTreeSet<Strin
 
 #[cfg(test)]
 mod tests {
-    use super::Harness;
+    use super::{Capture, Harness};
     use crate::theme::ThemeChoice;
+    use crate::ui::{
+        primitives::StatusTone,
+        sidebar::{Sidebar, SidebarAction, SidebarProject, SidebarSession},
+        tabs::Tabs,
+    };
 
     /// The nodes the label gate inspects: egui's input roles plus the
     /// anonymous `Role::Unknown` a custom-painted control leaves behind.
@@ -501,5 +506,119 @@ mod tests {
             let _ = response;
         })
         .assert_controls_are_labelled("anonymous");
+    }
+
+    /// Presses Tab until the focused node's accessible name is `label`,
+    /// returning the capture that showed it.
+    ///
+    /// One settling pass first gives focus a known starting place. `None`
+    /// after `max_presses` presses: a widget that cannot be reached is the
+    /// defect, so the caller states it rather than the helper looping.
+    fn tab_until_focused(
+        harness: &mut Harness,
+        label: &str,
+        max_presses: usize,
+        draw: &mut impl FnMut(&mut egui::Ui),
+    ) -> Option<Capture> {
+        let mut capture = harness.settle(&mut *draw);
+        if harness.focus_label(&capture).as_deref() == Some(label) {
+            return Some(capture);
+        }
+        for _ in 0..max_presses {
+            capture = harness.press(egui::Key::Tab, &mut *draw);
+            if harness.focus_label(&capture).as_deref() == Some(label) {
+                return Some(capture);
+            }
+        }
+        None
+    }
+
+    /// FOUND-09's first roadmap-named case: the icon-only `+` in the sidebar
+    /// is Tab-reachable under its accessible name and Enter activates it.
+    ///
+    /// Before task 1 the control announced `"+"`; the name is `"New project"`
+    /// now, which is what the focus search looks for.
+    #[test]
+    fn the_icon_only_button_activates_from_the_keyboard() {
+        let projects = [
+            SidebarProject {
+                name: "smutje",
+                selected: true,
+            },
+            SidebarProject {
+                name: "website",
+                selected: false,
+            },
+        ];
+        let sessions = [
+            SidebarSession {
+                title: "Fix sync push retries",
+                state: "running on desktop",
+                tone: Some(StatusTone::Good),
+                selected: true,
+            },
+            SidebarSession {
+                title: "Add LSP rename tool",
+                state: "waiting for you",
+                tone: Some(StatusTone::Waiting),
+                selected: false,
+            },
+        ];
+        let mut harness = Harness::new(egui::vec2(1280.0, 720.0), ThemeChoice::Dark);
+        let mut action = None;
+        let mut draw = |ui: &mut egui::Ui| {
+            let colors = crate::theme::colors(ui.ctx());
+            // Only assign on a report: `press` draws three passes and only the
+            // first sees the synthetic click, so a later `None` must not erase
+            // the action the first pass reported.
+            if let Some(picked) = Sidebar::new(&projects, &sessions).show(ui, &colors) {
+                action = Some(picked);
+            }
+        };
+
+        assert!(
+            tab_until_focused(&mut harness, "New project", 12, &mut draw).is_some(),
+            "the '+' control is not reachable by Tab"
+        );
+        harness.press(egui::Key::Enter, &mut draw);
+        assert_eq!(action, Some(SidebarAction::NewProject));
+    }
+
+    /// FOUND-09's second roadmap-named case: the tab strip's *other* tab is
+    /// reachable by Tab and Enter reports it, while the selected tab already
+    /// carries its selection state.
+    #[test]
+    fn the_selected_tab_activates_from_the_keyboard() {
+        let mut harness = Harness::new(egui::vec2(1280.0, 720.0), ThemeChoice::Dark);
+        let mut picked = None;
+        let mut draw = |ui: &mut egui::Ui| {
+            let colors = crate::theme::colors(ui.ctx());
+            if let Some(index) = Tabs::new(&["Chat", "Diff"], 0).show(ui, &colors) {
+                picked = Some(index);
+            }
+        };
+
+        assert!(
+            tab_until_focused(&mut harness, "Diff", 8, &mut draw).is_some(),
+            "the 'Diff' tab is not reachable by Tab"
+        );
+        harness.press(egui::Key::Enter, &mut draw);
+        assert_eq!(picked, Some(1));
+    }
+
+    /// The traversal helper's loop can fail, so the two positive assertions
+    /// above are not tautologies.
+    #[test]
+    fn an_unreachable_control_never_gains_focus() {
+        let mut harness = Harness::new(egui::vec2(1280.0, 720.0), ThemeChoice::Dark);
+        let mut draw = |ui: &mut egui::Ui| {
+            let colors = crate::theme::colors(ui.ctx());
+            let _ = Tabs::new(&["Chat", "Diff"], 0).show(ui, &colors);
+        };
+
+        assert!(
+            tab_until_focused(&mut harness, "no such label", 4, &mut draw).is_none(),
+            "Tab landed on a label that is not on the surface"
+        );
     }
 }
