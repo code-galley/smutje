@@ -435,9 +435,13 @@ pub fn accent(ctx: &egui::Context) -> AccentSwatch {
 }
 
 /// Whether the window is narrow enough to take the phone step (D-07).
+///
+/// Delegates to [`crate::router::LayoutClass`] so the 600 px boundary has one
+/// owner (D-28): the type step and the panel mount cannot disagree about which
+/// side of the phone line a width is on.
 #[must_use]
 pub fn is_phone_width(ctx: &egui::Context) -> bool {
-    ctx.viewport_rect().width() < PHONE_WIDTH
+    crate::router::LayoutClass::from_width(ctx.viewport_rect().width()).is_phone()
 }
 
 /// Whether `colors` is the dark palette.
@@ -608,10 +612,6 @@ impl Weight {
 
 /// The smallest point size any role may resolve to.
 const MIN_POINTS: f32 = 9.0;
-
-/// The narrowest window still laid out as a desktop: below it the phone step
-/// adds a point to the base, which is where §2.2's 14 px phone body comes from.
-const PHONE_WIDTH: f32 = 600.0;
 
 /// The eight roles `docs/ui-design.md` §2.2 names.
 ///

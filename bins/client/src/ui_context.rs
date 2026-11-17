@@ -14,12 +14,14 @@ use crate::{
 };
 
 impl ClientApp {
-    /// The right-hand context panel (Files, Diff, jj).
-    pub fn context_panel(&mut self, ui: &mut Ui) {
-        let ctx = ui.ctx().clone();
-        let colors = theme::colors(&ctx);
-        let mut chosen = self.right_tab;
-
+    /// The four tab buttons every version of the context panel draws (D-29).
+    ///
+    /// At Compact this strip is the only part of the panel still mounted, so it
+    /// is a function the expanded panel and the compact shell both call — the
+    /// strip can never drift from the panel's own tabs.
+    pub fn context_tabs(&self, ui: &mut Ui) -> Option<ContextTab> {
+        let colors = theme::colors(ui.ctx());
+        let mut chosen = None;
         ui.horizontal(|ui| {
             for tab in [
                 ContextTab::Files,
@@ -42,40 +44,66 @@ impl ClientApp {
                 .stroke(egui::Stroke::new(1.0, colors.border))
                 .corner_radius(3);
                 if ui.add(button).clicked() {
-                    chosen = tab;
+                    chosen = Some(tab);
                 }
+            }
+        });
+        chosen
+    }
+
+    /// Switches the panel's tab and loads whatever the new tab needs.
+    pub(crate) fn select_context_tab(&mut self, ctx: &egui::Context, tab: ContextTab) {
+        if tab == self.right_tab {
+            return;
+        }
+        self.right_tab = tab;
+        match tab {
+            ContextTab::Files => {
+                if self.files.root.is_none()
+                    && let Some(project) = self.selected_project
+                {
+                    self.load_tree_root(ctx, project);
+                }
+            }
+            ContextTab::Editor => {}
+            ContextTab::Diff => {
+                if let Some(project) = self.selected_project {
+                    self.load_sync_diff(project);
+                }
+            }
+            ContextTab::Sync => {
+                if let Some(project) = self.selected_project {
+                    self.load_sync(project);
+                }
+            }
+        }
+    }
+
+    /// The right-hand context panel (Files, Diff, jj).
+    ///
+    /// `compact` says the panel is drawn as an overlay over the main column, so
+    /// its `×` closes the overlay rather than the desktop panel (D-29, D-31).
+    pub fn context_panel(&mut self, ui: &mut Ui, compact: bool) {
+        let ctx = ui.ctx().clone();
+        let mut chosen = self.right_tab;
+
+        ui.horizontal(|ui| {
+            if let Some(tab) = self.context_tabs(ui) {
+                chosen = tab;
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.small_button("×").on_hover_text("Hide panel").clicked() {
-                    self.right_open = false;
+                    if compact {
+                        self.context_overlay_open = false;
+                    } else {
+                        self.right_open = false;
+                    }
                 }
             });
         });
         ui.add_space(space::P8);
 
-        if chosen != self.right_tab {
-            self.right_tab = chosen;
-            match chosen {
-                ContextTab::Files => {
-                    if self.files.root.is_none()
-                        && let Some(project) = self.selected_project
-                    {
-                        self.load_tree_root(&ctx, project);
-                    }
-                }
-                ContextTab::Editor => {}
-                ContextTab::Diff => {
-                    if let Some(project) = self.selected_project {
-                        self.load_sync_diff(project);
-                    }
-                }
-                ContextTab::Sync => {
-                    if let Some(project) = self.selected_project {
-                        self.load_sync(project);
-                    }
-                }
-            }
-        }
+        self.select_context_tab(&ctx, chosen);
 
         match self.right_tab {
             ContextTab::Files => self.files_panel(ui),

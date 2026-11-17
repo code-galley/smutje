@@ -11,7 +11,7 @@ use crate::{
     app::ClientApp,
     components,
     reducer::short_time,
-    router::Screen,
+    router::{LayoutClass, Screen},
     state::{ConnectionState, ContextTab, Dialog, MobileTab, NewProjectForm, NewSessionForm},
     task, theme,
     theme::{Colors, size, space},
@@ -23,17 +23,24 @@ use crate::{
 
 impl ClientApp {
     /// Draws the authenticated shell.
+    ///
+    /// The layout class is the only thing that decides which panels are
+    /// mounted (D-29). It is derived from `ctx.viewport_rect().width()` — the
+    /// window, never `ui.available_width()`, which is already inset by the
+    /// panels mounted so far — so 599/600 and 899/900 are the only width facts
+    /// the shell knows (D-28).
     pub fn main_ui(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
         let colors = theme::colors(&ctx);
-        let narrow = ui.available_width() < 720.0;
+        let layout = LayoutClass::from_width(ctx.viewport_rect().width());
+        let compact = layout != LayoutClass::Desktop;
 
         Panel::top("smutje-top")
             .exact_size(size::TOP_BAR)
             .frame(chrome_frame(&colors))
-            .show(ui, |ui| self.top_bar(ui, narrow));
+            .show(ui, |ui| self.top_bar(ui, layout));
 
-        if narrow {
+        if layout == LayoutClass::Phone {
             Panel::bottom("smutje-mobile-tabs")
                 // One touch target plus the inset that clears the home
                 // indicator.
@@ -44,14 +51,7 @@ impl ClientApp {
                 .exact_size(size::STATUS_BAR)
                 .frame(status_frame(&colors))
                 .show(ui, |ui| self.status_bar(ui, true));
-        } else {
-            Panel::bottom("smutje-status")
-                .exact_size(size::STATUS_BAR)
-                .frame(status_frame(&colors))
-                .show(ui, |ui| self.status_bar(ui, false));
-        }
 
-        if narrow {
             CentralPanel::default_margins()
                 .frame(
                     Frame::new()
@@ -67,36 +67,88 @@ impl ClientApp {
                     MobileTab::Diff => self.diff_panel(ui),
                     MobileTab::Sync => self.sync_panel(ui),
                 });
-        } else {
-            if self.left_open {
-                Panel::left("smutje-left")
-                    .default_size(size::SIDEBAR)
-                    .size_range(190.0..=380.0)
-                    .resizable(true)
-                    .frame(sidebar::frame(&colors))
-                    .show(ui, |ui| self.sidebar(ui));
-            }
-            if self.right_open {
-                Panel::right("smutje-right")
-                    .default_size(size::CONTEXT_PANEL)
-                    .size_range(300.0..=760.0)
-                    .resizable(true)
-                    .frame(side_panel_frame(&colors))
-                    .show(ui, |ui| self.context_panel(ui));
-            }
-            if self.terminal.open {
-                Panel::bottom("smutje-terminal-panel")
-                    .default_size(280.0)
-                    .size_range(120.0..=520.0)
-                    .resizable(true)
-                    .frame(
+            return;
+        }
+
+        Panel::bottom("smutje-status")
+            .exact_size(size::STATUS_BAR)
+            .frame(status_frame(&colors))
+            .show(ui, |ui| self.status_bar(ui, false));
+
+        // Identical in both classes: Compact drops exactly one thing, which is
+        // the context panel inlined into the row (D-29).
+        if self.left_open {
+            Panel::left("smutje-left")
+                .default_size(size::SIDEBAR)
+                .size_range(190.0..=380.0)
+                .resizable(true)
+                .frame(sidebar::frame(&colors))
+                .show(ui, |ui| self.sidebar(ui));
+        }
+        if !compact && self.right_open {
+            Panel::right("smutje-right")
+                .default_size(size::CONTEXT_PANEL)
+                .size_range(300.0..=760.0)
+                .resizable(true)
+                .frame(side_panel_frame(&colors))
+                .show(ui, |ui| self.context_panel(ui, false));
+        }
+        // The terminal panel keeps its size and its `TERM` button at Compact:
+        // dropping it there would leave the button toggling nothing. Only Phone
+        // drops it, because the mobile tab bar already offers `Terminal`.
+        if self.terminal.open {
+            Panel::bottom("smutje-terminal-panel")
+                .default_size(280.0)
+                .size_range(120.0..=520.0)
+                .resizable(true)
+                .frame(
+                    Frame::new()
+                        .fill(colors.bg_panel)
+                        .stroke(egui::Stroke::new(1.0, colors.border))
+                        .inner_margin(theme::margin(space::P8)),
+                )
+                .show(ui, |ui| self.terminal_panel(ui));
+        }
+
+        if compact {
+            CentralPanel::default_margins()
+                .frame(
+                    Frame::new()
+                        .fill(colors.bg_app)
+                        .inner_margin(theme::margin(space::P12)),
+                )
+                .show(ui, |ui| {
+                    if let Some(tab) = self.context_tabs(ui) {
+                        self.select_context_tab(&ctx, tab);
+                        self.context_overlay_open = true;
+                    }
+                    ui.add_space(space::P8);
+                    self.central(ui);
+                });
+
+            // D-31: the collapsed panel still opens, as an overlay anchored
+            // under the top bar so nothing between 720 and 900 px is
+            // unreachable. Its `×` clears `context_overlay_open`.
+            if self.context_overlay_open {
+                egui::Area::new(egui::Id::unique("smutje-context-overlay"))
+                    .anchor(
+                        egui::Align2::RIGHT_TOP,
+                        [-space::P8, size::TOP_BAR + space::P8],
+                    )
+                    .order(egui::Order::Foreground)
+                    .show(&ctx, |ui| {
                         Frame::new()
                             .fill(colors.bg_panel)
                             .stroke(egui::Stroke::new(1.0, colors.border))
-                            .inner_margin(theme::margin(space::P8)),
-                    )
-                    .show(ui, |ui| self.terminal_panel(ui));
+                            .corner_radius(theme::radius::LARGE)
+                            .inner_margin(theme::margin(space::P12))
+                            .show(ui, |ui| {
+                                ui.set_width(size::CONTEXT_PANEL - space::P24);
+                                self.context_panel(ui, true);
+                            });
+                    });
             }
+        } else {
             CentralPanel::default_margins()
                 .frame(
                     Frame::new()
@@ -110,8 +162,11 @@ impl ClientApp {
     /// Draws the top bar from the shared component.
     ///
     /// The design's bar is a breadcrumb, not a project picker: projects are
-    /// chosen in the sidebar, so clicking the project crumb opens it.
-    fn top_bar(&mut self, ui: &mut Ui, narrow: bool) {
+    /// chosen in the sidebar, so clicking the project crumb opens it. The class
+    /// shrinks the wordmark and the palette button only — never the leading
+    /// crumbs, because D-25 makes the breadcrumb the only way back at every
+    /// width (D-31).
+    fn top_bar(&mut self, ui: &mut Ui, layout: LayoutClass) {
         let ctx = ui.ctx().clone();
         let colors = theme::colors(&ctx);
 
@@ -124,12 +179,12 @@ impl ClientApp {
             (crate::ui::message::initials(&name), name)
         });
         let participants = Self::participants(me.as_ref(), self.selected_session.is_some());
-        let buttons = self.top_bar_buttons(narrow);
+        let buttons = self.top_bar_buttons(layout);
 
         let action = top_bar::TopBar::new(&refs)
             .participants(&participants)
             .buttons(&buttons)
-            .compact(narrow)
+            .compact(layout != LayoutClass::Desktop)
             .show(ui, &colors);
 
         match action {
@@ -150,7 +205,7 @@ impl ClientApp {
                 }
             }
             Some(top_bar::TopBarAction::Button(index)) => {
-                self.run_top_bar_button(&ctx, index, narrow);
+                self.run_top_bar_button(&ctx, index, layout);
             }
             Some(top_bar::TopBarAction::Share) | None => {}
         }
@@ -211,13 +266,17 @@ impl ClientApp {
     }
 
     /// View controls for the current screen, in right-to-left paint order.
-    fn top_bar_buttons(&self, narrow: bool) -> Vec<top_bar::TopBarButton<'static>> {
+    ///
+    /// Phone keeps only `SET`: the mobile tab bar owns every panel there.
+    /// Compact keeps all five — the `RIGHT` toggle is how the collapsed panel's
+    /// overlay is opened, so hiding it would strand the panel (D-31).
+    fn top_bar_buttons(&self, layout: LayoutClass) -> Vec<top_bar::TopBarButton<'static>> {
         let mut buttons = vec![top_bar::TopBarButton {
             label: "SET",
             hint: "Settings",
             active: false,
         }];
-        if !narrow {
+        if layout != LayoutClass::Phone {
             buttons.extend([
                 top_bar::TopBarButton {
                     label: "REFRESH",
@@ -232,7 +291,11 @@ impl ClientApp {
                 top_bar::TopBarButton {
                     label: "RIGHT",
                     hint: "Toggle files, diff, and jj",
-                    active: self.right_open,
+                    active: if layout == LayoutClass::Desktop {
+                        self.right_open
+                    } else {
+                        self.context_overlay_open
+                    },
                 },
                 top_bar::TopBarButton {
                     label: "TERM",
@@ -244,8 +307,8 @@ impl ClientApp {
         buttons
     }
 
-    fn run_top_bar_button(&mut self, ctx: &Context, index: usize, narrow: bool) {
-        let buttons = self.top_bar_buttons(narrow);
+    fn run_top_bar_button(&mut self, ctx: &Context, index: usize, layout: LayoutClass) {
+        let buttons = self.top_bar_buttons(layout);
         let Some(button) = buttons.get(index) else {
             return;
         };
@@ -253,7 +316,16 @@ impl ClientApp {
             "SET" => self.open_settings(),
             "REFRESH" => self.refresh_current(ctx),
             "LEFT" => self.left_open = !self.left_open,
-            "RIGHT" => self.right_open = !self.right_open,
+            // At Compact the right panel is collapsed to its strip, so the
+            // toggle drives the overlay; `right_open` stays untouched so a
+            // return to Desktop restores the user's own choice (D-29).
+            "RIGHT" => {
+                if layout == LayoutClass::Desktop {
+                    self.right_open = !self.right_open;
+                } else {
+                    self.context_overlay_open = !self.context_overlay_open;
+                }
+            }
             "TERM" => {
                 self.terminal.open = !self.terminal.open;
                 if self.terminal.open
@@ -1752,6 +1824,37 @@ mod tests {
                 "Settings".to_owned()
             ],
             "an open session adds one label, not a placeholder"
+        );
+    }
+
+    /// D-25 at the width where the retired 720 px literal dropped the leading
+    /// crumbs: at 800 px the project crumb is still the way back.
+    ///
+    /// The target is unambiguous because [`Capture::label_center`] takes the
+    /// **topmost** match: the sidebar's project row can carry the same label
+    /// (plan 06), and both nodes navigate to Projects, so a plain "any node
+    /// with this label" lookup would pass even if Compact had dropped the
+    /// crumb. The top bar is the highest widget in the frame, so the node
+    /// chosen here is the crumb.
+    #[test]
+    fn a_crumb_stays_clickable_at_compact_width() {
+        let mut app = fixtures::projects().app();
+        app.router.go(Screen::Settings);
+
+        let mut harness = Harness::new(egui::vec2(800.0, 900.0), theme::ThemeChoice::Dark);
+        let mut draw = |ui: &mut egui::Ui| app.frame_ui(ui);
+
+        let settled = harness.settle(&mut draw);
+        let pos = settled
+            .label_center("code-galley")
+            .expect("the project crumb is not in the tree at 800 px — Compact dropped it");
+
+        harness.click(pos, &mut draw);
+
+        assert_eq!(
+            app.router.screen(),
+            Screen::Projects,
+            "clicking the project crumb at 800 px must return to Projects"
         );
     }
 }

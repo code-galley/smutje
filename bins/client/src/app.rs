@@ -127,6 +127,14 @@ pub struct ClientApp {
     pub left_open: bool,
     /// Whether the right panel is expanded (desktop).
     pub right_open: bool,
+    /// Whether the compact context overlay is open (D-29, D-31).
+    ///
+    /// Separate from [`ClientApp::right_open`] on purpose: `right_open`
+    /// defaults to `true`, so reusing it at Compact would float the overlay
+    /// over the main column on the very first compact frame. The strip is
+    /// always mounted and this starts closed, so returning to Desktop still
+    /// restores the user's own panel choice.
+    pub context_overlay_open: bool,
     /// Active toasts.
     pub toasts: Vec<Toast>,
 }
@@ -232,6 +240,7 @@ impl ClientApp {
             mobile_tab: MobileTab::Chat,
             left_open: true,
             right_open: true,
+            context_overlay_open: false,
             toasts: Vec::new(),
         }
     }
