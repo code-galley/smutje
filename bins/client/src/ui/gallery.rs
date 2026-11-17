@@ -847,6 +847,35 @@ mod tests {
         );
     }
 
+    /// Every component group's title reaches the frame after the plan-09 move.
+    ///
+    /// The 6000 px viewport is the mechanism, not a preference: `Gallery::show`
+    /// wraps every group in a `ScrollArea`, a clipped `Label` paints no text,
+    /// and `HANDOFF` is the last group — at 900 px it is off-screen and this
+    /// assertion would prove nothing. The explicit `40` is the same minimum plan
+    /// 10 uses: a frame that painted three strings could satisfy the three
+    /// signatures and still be a blank gallery.
+    ///
+    /// This is a **content** check, not a layout check. It proves the groups
+    /// paint at all, not that their proportions read correctly at 6000 px;
+    /// shell fidelity is plan 10's `the_gallery_lays_out_at_the_design_sizes`.
+    /// `hint` is deliberately absent here: the gallery has no `hint` call — its
+    /// components are all `ui/` ones — so that helper's coverage is plan 09's
+    /// welcome-route backstop, which is where it actually paints.
+    #[test]
+    fn the_gallery_still_draws_its_component_groups() {
+        for (theme_choice, case) in [
+            (theme::ThemeChoice::Dark, "gallery 1440×6000 dark"),
+            (theme::ThemeChoice::Light, "gallery 1440×6000 light"),
+        ] {
+            let capture = crate::ui::test_harness::Harness::render_gallery(
+                egui::vec2(1440.0, 6000.0),
+                theme_choice,
+            );
+            capture.assert_drew(case, 40, &["PALETTE", "CONVERSATION", "HANDOFF"]);
+        }
+    }
+
     /// Lays one case out and names the width and theme if it panics.
     ///
     /// The gallery draws every component in one pass, so an overflow surfaces
