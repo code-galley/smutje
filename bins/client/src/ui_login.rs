@@ -9,7 +9,7 @@ use smutje_protocol::{
 
 use crate::{
     app::ClientApp,
-    components, platform,
+    platform,
     state::{ConnectionState, Dialog, SettingsState},
     task, theme,
     theme::space,
@@ -346,7 +346,7 @@ impl ClientApp {
                 ui.vertical_centered(|ui| {
                     ui.set_max_width(560.0);
 
-                    components::emblem(
+                    primitives::emblem(
                         ui,
                         if narrow {
                             space::P24 * 4.0
@@ -421,7 +421,7 @@ impl ClientApp {
                 ConnectionState::Offline(_) => (colors.danger, "offline"),
                 ConnectionState::Unknown => (colors.text_muted, "not checked"),
             };
-            components::dot(ui, color, label, &colors);
+            primitives::dot(ui, color, label, &colors);
             if !self.server_input_valid() {
                 ui.label(
                     RichText::new("address must start with http:// or https://")

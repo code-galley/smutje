@@ -9,7 +9,6 @@ use smutje_protocol::{CreateProjectRequest, CreateSessionRequest, Project, Proje
 
 use crate::{
     app::ClientApp,
-    components,
     reducer::short_time,
     router::{LayoutClass, Screen},
     state::{ConnectionState, ContextTab, Dialog, MobileTab, NewProjectForm, NewSessionForm},
@@ -463,7 +462,7 @@ impl ClientApp {
         let colors = theme::colors(&ctx);
 
         ui.horizontal(|ui| {
-            components::emblem(ui, 20.0);
+            primitives::emblem(ui, 20.0);
             ui.label(
                 RichText::new("Smutje")
                     .monospace()
@@ -669,7 +668,7 @@ impl ClientApp {
         let colors = theme::colors(ui.ctx());
         ui.vertical_centered(|ui| {
             ui.add_space((ui.available_height() * 0.18).max(20.0));
-            components::emblem(ui, space::P24 * 2.0 + space::P8);
+            primitives::emblem(ui, space::P24 * 2.0 + space::P8);
             ui.add_space(space::P12);
             ui.label(RichText::new("NO PROJECT SELECTED").small().color(colors.text_muted));
             ui.add_space(space::P4);
@@ -766,7 +765,7 @@ impl ClientApp {
         if sessions.is_empty() {
             ui.add_space(space::P16);
             ui.vertical_centered(|ui| {
-                components::emblem(ui, space::P24 * 2.0);
+                primitives::emblem(ui, space::P24 * 2.0);
                 ui.add_space(space::P8);
                 hint(
                     ui,
@@ -818,7 +817,7 @@ impl ClientApp {
                                     if ui.button("Open").clicked() {
                                         open = true;
                                     }
-                                    components::status_chip(ui, session.status, &colors);
+                                    primitives::status_chip(ui, session.status, &colors);
                                 });
                             });
                         });

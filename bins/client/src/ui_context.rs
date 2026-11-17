@@ -6,7 +6,6 @@ use smutje_protocol::{FileEntry, ProjectId, SyncChange, SyncChangeStatus, SyncFi
 
 use crate::{
     app::ClientApp,
-    components,
     reducer::short_time,
     state::{ContextTab, Dialog, SyncActionKind},
     task, theme,
@@ -441,7 +440,7 @@ impl ClientApp {
             };
             let indent = depth as f32 * space::P12;
 
-            let (response, _) = components::clickable_row(ui, 21.0, selected, colors, |ui| {
+            let (response, _) = primitives::clickable_row(ui, 21.0, selected, colors, |ui| {
                 ui.horizontal(|ui| {
                     ui.add_space(indent);
                     ui.label(

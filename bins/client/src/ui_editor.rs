@@ -16,7 +16,7 @@ use smutje_protocol::{
 
 use crate::{
     app::ClientApp,
-    components, editor_util,
+    editor_util,
     state::{CompletionPopup, ContextTab, HoverPopup, LocationKind, LocationsPopup, MobileTab},
     task, theme,
     theme::{Colors, Syntax, space},
@@ -1047,7 +1047,7 @@ impl ClientApp {
         if self.editor.store.is_empty() {
             ui.add_space(space::P16);
             ui.vertical_centered(|ui| {
-                components::emblem(ui, 48.0);
+                primitives::emblem(ui, 48.0);
                 ui.add_space(space::P8);
                 hint(
                     ui,

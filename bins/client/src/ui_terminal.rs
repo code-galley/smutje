@@ -11,7 +11,7 @@ use smutje_terminal::{CellStyle, TerminalScreen, decode_base64};
 
 use crate::{
     app::ClientApp,
-    components, editor_util,
+    editor_util,
     state::{MobileTab, TerminalLinkState, TerminalTabState},
     task, theme,
     theme::{Colors, space},
@@ -366,7 +366,7 @@ impl ClientApp {
                         TerminalLinkState::Failed => colors.danger,
                         TerminalLinkState::Idle => colors.text_muted,
                     };
-                    components::dot(ui, color, tab.link.label(), &colors);
+                    primitives::dot(ui, color, tab.link.label(), &colors);
                 }
             });
         });
