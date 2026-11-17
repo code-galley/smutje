@@ -83,6 +83,11 @@ pub struct SessionState {
     pub live_diffs: BTreeMap<String, LiveDiff>,
     /// Last checkpoint reported by the executor.
     pub last_checkpoint: Option<SyncCheckpointResponse>,
+    /// Completed agent turns, i.e. checkpoints applied. The header's `turn N`.
+    pub checkpoints: u32,
+    /// Whether the server is mid-message, set by a part delta and cleared when
+    /// the message is committed or the turn ends.
+    pub streaming: bool,
     /// Qualified model id from the most recent usage event.
     pub last_model: Option<String>,
     /// Number of events applied.
@@ -119,6 +124,9 @@ impl SessionState {
                 self.rebuild_todos();
             }
             EventPayload::MessageUpdated { message } => {
+                // The commit replaces the parts, which is the authoritative end
+                // of the stream.
+                self.streaming = false;
                 self.upsert(message, false);
                 self.rebuild_todos();
             }
@@ -127,6 +135,11 @@ impl SessionState {
                 part_id,
                 delta,
             } => {
+                // Set before `apply_delta`: a delta that cannot be placed (no
+                // session id yet) still means the server is mid-message, and
+                // silently claiming idleness would be the inversion this
+                // predicate was rebuilt to remove.
+                self.streaming = true;
                 self.apply_delta(message_id, part_id, &delta);
             }
             EventPayload::SessionUpdated { session } => {
@@ -191,6 +204,10 @@ impl SessionState {
                 conflicts,
                 pushed,
             } => {
+                self.checkpoints = self.checkpoints.saturating_add(1);
+                // The turn is over; whatever the last message looked like, it
+                // is no longer being written.
+                self.streaming = false;
                 self.last_checkpoint = Some(SyncCheckpointResponse {
                     change,
                     conflicts,
@@ -232,19 +249,15 @@ impl SessionState {
         self.usage.total_tokens()
     }
 
-    /// Returns the newest streaming text for a live "typing" indicator.
+    /// Whether the server is mid-message on an active session.
+    ///
+    /// True while the server is mid-message on an active session. The previous
+    /// body required every part to be empty, which made it true before the
+    /// first token and false for the entire time text was arriving (Pitfall 1);
+    /// it is not a "typing indicator" and must not be painted as one.
     #[must_use]
     pub fn is_streaming(&self) -> bool {
-        let Some(last) = self.messages.last() else {
-            return false;
-        };
-        last.role == MessageRole::Assistant
-            && last.parts.iter().all(|part| match part {
-                Part::Text { text, .. } => text.is_empty(),
-                Part::Reasoning { .. } => true,
-                _ => false,
-            })
-            && self.status() == SessionStatus::Active
+        self.streaming && self.status() == SessionStatus::Active
     }
 
     fn apply_delta(
@@ -933,10 +946,7 @@ mod tests {
             !state.streaming,
             "the turn is over, so the activity flag must be clear"
         );
-        assert_eq!(
-            state.checkpoints, 1,
-            "one checkpoint is one completed turn"
-        );
+        assert_eq!(state.checkpoints, 1, "one checkpoint is one completed turn");
     }
 
     #[test]
