@@ -198,9 +198,10 @@ impl ClientApp {
         }
 
         ui.add_space(space::P8);
-        self.compaction_ui(ui, &colors);
+        // D-41: the prompt is chrome outside the scroll area, pinned above the
+        // composer, because the one thing a user must answer cannot be
+        // something they have to hunt for.
         self.permissions_ui(ui, &colors);
-        self.todos_ui(ui, &colors);
 
         Panel::bottom("smutje-composer")
             .resizable(false)
@@ -221,45 +222,6 @@ impl ClientApp {
                 // Keep the last message clear of the composer edge.
                 ui.add_space(space::P12);
             });
-    }
-
-    fn compaction_ui(&self, ui: &mut Ui, colors: &Colors) {
-        if self.session.compacted.is_empty() {
-            return;
-        }
-        let latest = self.session.compacted.last();
-        CollapsingHeader::new(
-            RichText::new(format!(
-                "CONTEXT COMPACTED · {} marker(s)",
-                self.session.compacted.len()
-            ))
-            .small()
-            .color(colors.warning),
-        )
-        .id_salt("compaction-banner")
-        .default_open(false)
-        .show(ui, |ui| {
-            if let Some(marker) = latest {
-                hint(
-                    ui,
-                    &format!(
-                        "{} older messages replaced with a summary:",
-                        marker.removed_messages
-                    ),
-                    colors,
-                );
-                ui.add(
-                    Label::new(
-                        RichText::new(&marker.summary)
-                            .small()
-                            .color(colors.text_muted)
-                            .italics(),
-                    )
-                    .wrap(),
-                );
-            }
-        });
-        ui.add_space(space::P4);
     }
 
     fn permissions_ui(&mut self, ui: &mut Ui, colors: &Colors) {
@@ -318,50 +280,6 @@ impl ClientApp {
                 });
             ui.add_space(space::P8);
         }
-    }
-
-    fn todos_ui(&self, ui: &mut Ui, colors: &Colors) {
-        if self.session.todos.is_empty() {
-            return;
-        }
-        let done = self
-            .session
-            .todos
-            .iter()
-            .filter(|todo| todo.is_closed())
-            .count();
-        CollapsingHeader::new(
-            RichText::new(format!(
-                "TODOS · {done}/{} complete",
-                self.session.todos.len()
-            ))
-            .small()
-            .strong()
-            .color(colors.text),
-        )
-        .id_salt("session-todos")
-        .default_open(true)
-        .show(ui, |ui| {
-            for todo in &self.session.todos {
-                ui.horizontal_wrapped(|ui| {
-                    let color = match todo.status.as_str() {
-                        "completed" => colors.text_muted,
-                        "in_progress" => colors.accent,
-                        "cancelled" => colors.text_muted,
-                        _ => colors.text,
-                    };
-                    ui.label(RichText::new(todo.glyph()).monospace().small().color(color));
-                    let mut text = RichText::new(&todo.content).small().color(color);
-                    if todo.is_closed() {
-                        text = text.strikethrough();
-                    }
-                    ui.label(text);
-                    primitives::chip(ui, &todo.priority, colors.text_muted, colors.bg_panel);
-                });
-                ui.add_space(space::P2);
-            }
-        });
-        ui.add_space(space::P4);
     }
 
     fn composer_ui(&mut self, ui: &mut Ui, colors: &Colors) {
@@ -635,6 +553,13 @@ impl ClientApp {
                     crate::ui::diff::show_patch(ui, patch, self.persisted.compact_diffs, colors);
                 });
             }
+            StreamItem::CompactionMarker {
+                summary,
+                removed_messages,
+                ..
+            } => {
+                self.compaction_marker_ui(ui, summary, *removed_messages, colors);
+            }
         }
     }
 
@@ -740,17 +665,13 @@ impl ClientApp {
     /// A result whose call is genuinely absent (D-40).
     ///
     /// It names no call id and offers no affordance: the call is absent, not
-    /// merely late.
+    /// merely late. The row reads as "a result arrived with no call", which is
+    /// the fact — never as a call block with a missing header.
     fn orphan_result_ui(&self, ui: &mut Ui, result: &ToolResultRef<'_>, colors: &Colors) {
         primitives::card(colors).show(ui, |ui| {
             ui.horizontal(|ui| {
                 primitives::chip(ui, "RESULT WITHOUT A CALL", colors.warning, colors.bg_panel);
-                ui.label(
-                    RichText::new(result.tool)
-                        .small()
-                        .strong()
-                        .color(colors.text),
-                );
+                primitives::chip(ui, result.tool, colors.text, colors.bg_panel);
             });
             ui.add_space(space::P4);
             ui.add(
@@ -758,12 +679,44 @@ impl ClientApp {
                     RichText::new(truncate_text(result.output, 12_000))
                         .small()
                         .monospace()
-                        .color(colors.text),
+                        .color(if result.is_error {
+                            colors.danger
+                        } else {
+                            colors.text_muted
+                        }),
                 )
                 .selectable(true)
                 .wrap(),
             );
         });
+    }
+
+    /// A compaction boundary in the transcript (D-41, T-03-12).
+    ///
+    /// One line, not a collapsing header: a marker is a boundary, not content to
+    /// explore. The summary is painted verbatim and untruncated — it is the one
+    /// sentence that explains why history is missing (T-03-14).
+    fn compaction_marker_ui(
+        &self,
+        ui: &mut Ui,
+        summary: &str,
+        removed_messages: u32,
+        colors: &Colors,
+    ) {
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = space::P4;
+            ui.label(RichText::new("─").small().color(colors.border));
+            ui.label(
+                RichText::new(format!(
+                    "CONTEXT COMPACTED · {removed_messages} older messages"
+                ))
+                .small()
+                .color(colors.warning),
+            );
+            ui.label(RichText::new("─").small().color(colors.border));
+        });
+        ui.add(Label::new(RichText::new(summary).small().color(colors.text_muted)).wrap());
+        ui.add_space(space::P4);
     }
 }
 

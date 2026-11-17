@@ -28,25 +28,6 @@ pub struct TodoItem {
     pub priority: String,
 }
 
-impl TodoItem {
-    /// Returns a glyph for the todo status.
-    #[must_use]
-    pub fn glyph(&self) -> &'static str {
-        match self.status.as_str() {
-            "completed" => "[x]",
-            "in_progress" => "[~]",
-            "cancelled" => "[-]",
-            _ => "[ ]",
-        }
-    }
-
-    /// Returns whether this item is done or abandoned.
-    #[must_use]
-    pub fn is_closed(&self) -> bool {
-        matches!(self.status.as_str(), "completed" | "cancelled")
-    }
-}
-
 /// A file diff streamed live during an agent turn.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LiveDiff {
@@ -901,7 +882,11 @@ mod tests {
             },
         });
         assert_eq!(state.todos.len(), 2);
-        assert_eq!(state.todos[1].glyph(), "[~]");
-        assert!(state.todos[0].is_closed());
+        // The reducer owns the status strings; the glyph and the done/abandoned
+        // predicate live beside the component that paints them
+        // (`ui::todo_list::TodoItem`). Asserting the data here is what keeps
+        // this test about derivation rather than presentation.
+        assert_eq!(state.todos[0].status, "completed");
+        assert_eq!(state.todos[1].status, "in_progress");
     }
 }
