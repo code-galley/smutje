@@ -260,11 +260,6 @@ pub fn counts(rows: &[DiffRow]) -> (u32, u32) {
 /// range, so the ranges plus those leading rows account for every row exactly
 /// once. The editor's hunk view (D-33) slices `rows` by these ranges, so its
 /// per-hunk body and counts come from the same parse as the unified painter.
-///
-/// The editor's hunk view is the consumer; until it lands (Task 2 of this
-/// plan) the bin target has no caller, so the dead-code allowance matches
-/// `show`'s.
-#[allow(dead_code)]
 #[must_use]
 pub fn hunk_ranges(rows: &[DiffRow]) -> Vec<Range<usize>> {
     let mut ranges = Vec::new();
