@@ -19,6 +19,7 @@
 
 use crate::{
     router::{LayoutClass, Screen},
+    state::MobileTab,
     theme::ThemeChoice,
     ui::{
         fixtures::{self, Fixture},
@@ -349,5 +350,28 @@ fn the_welcome_helpers_paint_before_and_after_their_move() {
         "welcome: error banner",
         1,
         &["the server refused the connection"],
+    );
+}
+
+/// A full-screen destination draws on Phone whatever tab was selected before.
+///
+/// The tab bar chooses between the *session's* panels; it must never suppress a
+/// route. Without this, tapping `SET` from the Files tab painted the Settings
+/// breadcrumb over a file tree — and the 40-case matrix could not see it,
+/// because every fixture leaves `mobile_tab` at its `Chat` default.
+#[test]
+fn a_phone_destination_draws_over_any_selected_tab() {
+    let size = egui::vec2(390.0, 844.0);
+    let theme = ThemeChoice::Dark;
+
+    let mut app = fixtures::mid_stream().app();
+    app.router.go(Screen::Settings);
+    app.mobile_tab = MobileTab::Files;
+
+    let capture = Harness::render_with(size, theme, |ui| app.frame_ui(ui));
+    capture.assert_drew(
+        "Settings over the Files tab at 390×844",
+        floor(size, theme),
+        &["Account & devices"],
     );
 }

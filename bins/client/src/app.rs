@@ -453,6 +453,16 @@ impl ClientApp {
         );
     }
 
+    /// Whether the Escape keystroke belongs to the shell rather than to whatever
+    /// holds focus.
+    ///
+    /// `true` only when there is a modal to dismiss. Consuming Escape with no
+    /// modal open would eat the editor's own Escape (vim insert→normal, the
+    /// finder, the completion and hover popups) — someone else's keystroke.
+    fn owns_escape(&self) -> bool {
+        self.palette.open || self.dialog != Dialog::None
+    }
+
     /// Handles global keyboard shortcuts.
     pub(crate) fn handle_shortcuts(&mut self, ctx: &Context) {
         if !self.is_authed() {
@@ -474,9 +484,12 @@ impl ClientApp {
         // D-27: Escape has one job — dismiss the topmost modal — and never
         // navigates. The client has a single `Dialog` slot, so the open dialog
         // *is* the topmost modal; the palette is an overlay above it and closes
-        // first. `consume_key` removes the event, so no widget underneath also
-        // reacts to the same press.
-        let escape = ctx.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape));
+        // first. The key is consumed only when there is something to dismiss:
+        // consuming it unconditionally would eat the editor's Escape (vim
+        // insert→normal, the finder, the popups), which is a different owner's
+        // keystroke.
+        let escape = self.owns_escape()
+            && ctx.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape));
         if escape {
             if self.palette.open {
                 self.palette.open = false;
@@ -835,6 +848,27 @@ mod tests {
             "Escape must not navigate"
         );
         assert_eq!(app.composer, "draft", "Escape must not clear the draft");
+    }
+
+    /// D-27's scope is exactly "dismiss the topmost modal": with nothing open the
+    /// shell must leave Escape alone, because the focused widget owns it (the
+    /// editor's vim insert→normal, its finder, its popups). Consuming it
+    /// unconditionally is what made those dead while signed in.
+    #[test]
+    fn escape_belongs_to_the_focused_widget_when_nothing_is_open() {
+        let mut app = fixtures::empty().app();
+        app.router.go(Screen::Session);
+        assert!(
+            !app.owns_escape(),
+            "nothing is open, so the shell must not take Escape"
+        );
+
+        app.dialog = Dialog::CreateProject;
+        assert!(app.owns_escape(), "an open dialog owns Escape");
+
+        app.dialog = Dialog::None;
+        app.palette.open = true;
+        assert!(app.owns_escape(), "the palette owns Escape");
     }
 
     /// The palette is an overlay above the single `Dialog` slot, so it closes

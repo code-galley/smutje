@@ -57,14 +57,24 @@ impl ClientApp {
                         .fill(colors.bg_app)
                         .inner_margin(theme::margin(space::P8)),
                 )
-                .show(ui, |ui| match self.mobile_tab {
-                    MobileTab::Sessions => self.sidebar(ui),
-                    MobileTab::Chat => self.central(ui),
-                    MobileTab::Files => self.files_panel(ui),
-                    MobileTab::Editor => self.editor_panel(ui),
-                    MobileTab::Terminal => self.terminal_panel(ui),
-                    MobileTab::Diff => self.diff_panel(ui),
-                    MobileTab::Sync => self.sync_panel(ui),
+                .show(ui, |ui| {
+                    // A full-screen destination replaces the body on Phone too.
+                    // The tab bar chooses between the session's panels; it must
+                    // never suppress a route, or tapping SET from the Files tab
+                    // would paint the breadcrumb for Settings over a file tree.
+                    if self.router.screen() != Screen::Session {
+                        self.central(ui);
+                        return;
+                    }
+                    match self.mobile_tab {
+                        MobileTab::Sessions => self.sidebar(ui),
+                        MobileTab::Chat => self.central(ui),
+                        MobileTab::Files => self.files_panel(ui),
+                        MobileTab::Editor => self.editor_panel(ui),
+                        MobileTab::Terminal => self.terminal_panel(ui),
+                        MobileTab::Diff => self.diff_panel(ui),
+                        MobileTab::Sync => self.sync_panel(ui),
+                    }
                 });
             return;
         }
