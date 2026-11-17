@@ -107,18 +107,18 @@ impl<'a> ToolCard<'a> {
 
             match self.body {
                 ToolCardBody::Diff { patch, compact } => {
-                    ui.add_space(space::SM);
+                    ui.add_space(space::P8);
                     components::render_diff(ui, patch, compact, colors);
                 }
                 ToolCardBody::Text(text) => {
-                    ui.add_space(space::SM);
+                    ui.add_space(space::P8);
                     ui.label(RichText::new(text).monospace().small().color(colors.text));
                 }
                 ToolCardBody::Empty => {}
             }
 
             if let Some(footer) = self.footer {
-                ui.add_space(space::SM);
+                ui.add_space(space::P8);
                 ui.label(RichText::new(footer).small().color(colors.text_muted));
             }
         });

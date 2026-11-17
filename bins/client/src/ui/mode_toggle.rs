@@ -72,10 +72,10 @@ impl ModeToggle {
             .fill(colors.bg_raised)
             .stroke(Stroke::new(1.0, colors.border))
             .corner_radius(radius::CONTROL)
-            .inner_margin(theme::margin(space::XXS))
+            .inner_margin(theme::margin(space::P2))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = space::XXS;
+                    ui.spacing_mut().item_spacing.x = space::P2;
                     for mode in AgentMode::all() {
                         let active = mode == self.mode;
                         let (fill, stroke, ink) = segment_style(active, colors);

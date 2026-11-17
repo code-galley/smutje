@@ -174,7 +174,7 @@ pub fn section_label(ui: &mut Ui, text: &str, colors: &Colors) {
             .rich(text.to_uppercase())
             .color(colors.text_muted),
     );
-    ui.add_space(space::XXS);
+    ui.add_space(space::P2);
 }
 
 /// A tag chip such as `read`, `edit`, or `bash · sandbox`.
@@ -188,7 +188,7 @@ pub fn chip(ui: &mut Ui, text: &str, fg: Color32, bg: Color32) {
     egui::Frame::new()
         .fill(bg)
         .corner_radius(radius::CHIP)
-        .inner_margin(theme::margin_xy(space::XS, space::XXS))
+        .inner_margin(theme::margin_xy(space::P4, space::P2))
         .show(ui, |ui| {
             ui.label(scale.text(Weight::Medium, Role::Label).rich(text).color(fg));
         });
@@ -201,7 +201,7 @@ pub fn pill(ui: &mut Ui, tone: StatusTone, text: &str, colors: &Colors) -> Respo
         .stroke(Stroke::new(1.0, colors.border_strong))
         // A pill is fully rounded; egui clamps the radius to half the height.
         .corner_radius(u8::MAX)
-        .inner_margin(theme::margin_xy(space::SM, space::XXS))
+        .inner_margin(theme::margin_xy(space::P8, space::P2))
         .show(ui, |ui| {
             ui.horizontal(|ui| {
                 StatusDot::bare(tone).show(ui, colors);
@@ -218,7 +218,7 @@ pub fn keycap(ui: &mut Ui, text: &str, colors: &Colors) {
         .fill(colors.bg_raised)
         .stroke(Stroke::new(1.0, colors.border))
         .corner_radius(radius::CHIP)
-        .inner_margin(theme::margin_xy(space::XS, space::XXS))
+        .inner_margin(theme::margin_xy(space::P4, space::P2))
         .show(ui, |ui| {
             ui.label(RichText::new(text).small().color(colors.text_muted));
         });
@@ -230,7 +230,7 @@ pub fn card(colors: &Colors) -> egui::Frame {
         .fill(colors.bg_panel)
         .stroke(Stroke::new(1.0, colors.border))
         .corner_radius(radius::CARD)
-        .inner_margin(theme::margin(space::MD))
+        .inner_margin(theme::margin(space::P12))
 }
 
 /// A card that needs attention: accent ground and an accent border.
@@ -239,7 +239,7 @@ pub fn accent_card(colors: &Colors) -> egui::Frame {
         .fill(colors.accent_tint)
         .stroke(Stroke::new(1.0, colors.accent))
         .corner_radius(radius::CARD)
-        .inner_margin(theme::margin(space::MD))
+        .inner_margin(theme::margin(space::P12))
 }
 
 /// Paints a vertical inset bar along the left edge of `rect`.

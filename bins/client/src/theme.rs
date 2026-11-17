@@ -28,25 +28,48 @@ pub fn install_fonts(ctx: &egui::Context) {
     ctx.set_fonts(font_definitions());
 }
 
-/// One spacing scale shared by every panel.
+/// The complete `docs/ui-design.md` §2.3 spacing scale.
 ///
-/// `docs/ui-design.md` §2.3 lists a fine-grained scale (2…48); these are the
-/// rungs the chrome actually uses. Panels, cards, rows, and dialogs take their
-/// padding from here so desktop and narrow layouts keep the same rhythm
-/// instead of drifting into ad-hoc numbers.
+/// Thirteen rungs, named by their point value so a call site reads the same
+/// number the design document prints: `space::P12` is twelve points. Panels,
+/// cards, rows and dialogs take their padding from here, so desktop and
+/// narrow layouts keep one rhythm instead of drifting into ad-hoc numbers.
+///
+/// The list is closed and ascending; the gallery draws every rung at true
+/// width and `the_spacing_scale_is_the_design_table` pins the exact values.
+// Temporary: the seven rungs no call site needs yet are drawn by the gallery
+// spacing row in plan 01-06 Task 2, which removes this attribute.
+#[allow(
+    dead_code,
+    reason = "the gallery spacing row draws every rung next task"
+)]
 pub mod space {
-    /// Hairline gap, e.g. between a chip and its label.
-    pub const XXS: f32 = 2.0;
-    /// Tight gap inside a control, e.g. a field and its hint.
-    pub const XS: f32 = 4.0;
-    /// Gap between a label and its value, or between stacked chips.
-    pub const SM: f32 = 8.0;
+    /// Hairline gap — the smallest separation §2.3 allows.
+    pub const P2: f32 = 2.0;
+    /// Tight control gap inside a single control.
+    pub const P4: f32 = 4.0;
+    /// Chip gap: between chips, tags and their labels.
+    pub const P6: f32 = 6.0;
+    /// Label-to-value gap: a field and its hint.
+    pub const P8: f32 = 8.0;
+    /// Input padding.
+    pub const P10: f32 = 10.0;
     /// Group gap: between form sections and panel blocks.
-    pub const MD: f32 = 12.0;
+    pub const P12: f32 = 12.0;
+    /// List row gap: the rhythm of a vertical list.
+    pub const P14: f32 = 14.0;
     /// Panel padding and generous card padding.
-    pub const LG: f32 = 16.0;
-    /// Separation around major blocks and empty states.
-    pub const XL: f32 = 24.0;
+    pub const P16: f32 = 16.0;
+    /// Section gap: between one labelled group and the next.
+    pub const P20: f32 = 20.0;
+    /// Block separation around major blocks and empty states.
+    pub const P24: f32 = 24.0;
+    /// Page gutter.
+    pub const P32: f32 = 32.0;
+    /// Hero margin.
+    pub const P40: f32 = 40.0;
+    /// Phone page margin — the widest rung in §2.3.
+    pub const P48: f32 = 48.0;
 }
 
 /// Corner radii from `docs/ui-design.md` §2.3.
@@ -842,13 +865,13 @@ pub fn apply(ctx: &egui::Context, choice: ThemeChoice, font_size: f32, accent: A
             ),
         ]
         .into();
-        style.spacing.item_spacing = vec2(space::SM, space::XS);
-        style.spacing.button_padding = vec2(space::SM, space::XS);
-        style.spacing.interact_size = vec2(space::XL, space::XL);
-        style.spacing.indent = space::LG;
-        style.spacing.window_margin = margin(space::MD);
-        style.spacing.extra_text_line_spacing = space::XXS;
-        style.spacing.scroll.bar_width = space::SM;
+        style.spacing.item_spacing = vec2(space::P8, space::P4);
+        style.spacing.button_padding = vec2(space::P8, space::P4);
+        style.spacing.interact_size = vec2(space::P24, space::P24);
+        style.spacing.indent = space::P16;
+        style.spacing.window_margin = margin(space::P12);
+        style.spacing.extra_text_line_spacing = space::P2;
+        style.spacing.scroll.bar_width = space::P8;
         style.spacing.scroll.floating = true;
     });
 }

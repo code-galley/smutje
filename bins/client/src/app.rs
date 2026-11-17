@@ -590,9 +590,9 @@ impl ClientApp {
                     .strong()
                     .color(colors.accent),
             );
-            ui.add_space(theme::space::MD);
+            ui.add_space(theme::space::P12);
             crate::components::error_banner(ui, &colors, message);
-            ui.add_space(theme::space::SM);
+            ui.add_space(theme::space::P8);
             crate::components::hint(
                 ui,
                 "The client cannot run without its async runtime. Restart the application.",
@@ -627,7 +627,7 @@ impl ClientApp {
                         .fill(colors.bg_panel)
                         .stroke(egui::Stroke::new(1.0, accent))
                         .corner_radius(4)
-                        .inner_margin(theme::margin(theme::space::MD))
+                        .inner_margin(theme::margin(theme::space::P12))
                         .show(ui, |ui| {
                             ui.horizontal_wrapped(|ui| {
                                 ui.label(egui::RichText::new(glyph).strong().color(accent));
@@ -636,7 +636,7 @@ impl ClientApp {
                                 );
                             });
                         });
-                    ui.add_space(theme::space::SM);
+                    ui.add_space(theme::space::P8);
                 }
             });
     }

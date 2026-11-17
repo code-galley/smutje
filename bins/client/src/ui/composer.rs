@@ -78,7 +78,7 @@ impl<'a> Composer<'a> {
                     .small()
                     .color(colors.accent_tint_text),
             );
-            ui.add_space(space::XXS);
+            ui.add_space(space::P2);
         }
 
         if !self.prompt_style {
@@ -89,7 +89,7 @@ impl<'a> Composer<'a> {
             .fill(colors.bg_raised)
             .stroke(Stroke::new(1.0, colors.border_strong))
             .corner_radius(radius::CONTROL)
-            .inner_margin(theme::margin(space::SM))
+            .inner_margin(theme::margin(space::P8))
             .show(ui, |ui| {
                 ui.horizontal_top(|ui| {
                     if self.prompt_style {
@@ -112,9 +112,9 @@ impl<'a> Composer<'a> {
                 });
             });
 
-        ui.add_space(space::XS);
+        ui.add_space(space::P4);
         ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing.x = space::SM;
+            ui.spacing_mut().item_spacing.x = space::P8;
             if self.prompt_style {
                 action.pick_agent |= flat_button(ui, self.agent, colors).clicked();
             }

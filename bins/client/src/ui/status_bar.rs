@@ -71,7 +71,7 @@ impl<'a> StatusBar<'a> {
     pub fn show(self, ui: &mut Ui, colors: &Colors) -> Option<Response> {
         let mut pill = None;
         ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = space::LG;
+            ui.spacing_mut().item_spacing.x = space::P16;
             if let Some((tone, label)) = self.executor {
                 pill = Some(
                     primitives::pill(ui, tone, label, colors)

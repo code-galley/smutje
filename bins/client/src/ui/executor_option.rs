@@ -105,7 +105,7 @@ impl<'a> ExecutorOption<'a> {
             .fill(fill)
             .stroke(stroke)
             .corner_radius(radius::CARD)
-            .inner_margin(theme::margin(space::MD))
+            .inner_margin(theme::margin(space::P12))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.vertical(|ui| {

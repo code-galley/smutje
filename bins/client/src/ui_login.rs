@@ -330,9 +330,9 @@ impl ClientApp {
 
         let narrow = rect.width() < 620.0;
         let (top, bottom) = if narrow {
-            (space::XL, space::LG)
+            (space::P24, space::P16)
         } else {
-            (space::XL * 2.0, space::XL + space::LG)
+            (space::P24 * 2.0, space::P24 + space::P16)
         };
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
@@ -344,12 +344,12 @@ impl ClientApp {
                     components::emblem(
                         ui,
                         if narrow {
-                            space::XL * 4.0
+                            space::P24 * 4.0
                         } else {
-                            space::XL * 6.0
+                            space::P24 * 6.0
                         },
                     );
-                    ui.add_space(space::MD);
+                    ui.add_space(space::P12);
                     ui.label(
                         RichText::new("Smutje")
                             .size(30.0)
@@ -357,25 +357,25 @@ impl ClientApp {
                             .monospace()
                             .color(colors.text),
                     );
-                    ui.add_space(space::XXS);
+                    ui.add_space(space::P2);
                     ui.label(
                         RichText::new("the ship's cook")
                             .small()
                             .color(colors.text_muted),
                     );
-                    ui.add_space(space::LG);
+                    ui.add_space(space::P16);
 
                     egui::Frame::new()
                         .fill(colors.bg_panel)
                         .stroke(egui::Stroke::new(1.0, colors.border))
                         .corner_radius(4)
-                        .inner_margin(theme::margin(if narrow { space::MD } else { space::LG }))
+                        .inner_margin(theme::margin(if narrow { space::P12 } else { space::P16 }))
                         .show(ui, |ui| {
                             ui.set_width(if narrow { 248.0 } else { 504.0 });
                             self.login_form(ui, narrow);
                         });
 
-                    ui.add_space(space::MD);
+                    ui.add_space(space::P12);
                     ui.horizontal(|ui| {
                         ui.label(
                             RichText::new(format!(
@@ -388,7 +388,7 @@ impl ClientApp {
                             .color(colors.text_muted),
                         );
                     });
-                    ui.add_space(space::XS);
+                    ui.add_space(space::P4);
                     ui.horizontal(|ui| {
                         ui.hyperlink_to(
                             RichText::new("source (AGPL-3.0-or-later)").small(),
@@ -429,7 +429,7 @@ impl ClientApp {
             components::error_banner(ui, &colors, message);
         }
 
-        ui.add_space(space::SM);
+        ui.add_space(space::P8);
         components::section(ui, "Access token", &colors);
         ui.add(
             TextEdit::singleline(&mut self.login.token_input)
@@ -445,7 +445,7 @@ impl ClientApp {
             &colors,
         );
 
-        ui.add_space(space::MD);
+        ui.add_space(space::P12);
         ui.horizontal(|ui| {
             let can_connect = !self.login.token_input.trim().is_empty() && !self.login.busy;
             if ui
@@ -463,17 +463,17 @@ impl ClientApp {
         });
 
         if let Some(error) = &self.login.error {
-            ui.add_space(space::SM);
+            ui.add_space(space::P8);
             components::error_banner(ui, &colors, error);
         }
         if let Some(notice) = &self.login.notice {
-            ui.add_space(space::SM);
+            ui.add_space(space::P8);
             components::notice_banner(ui, &colors, notice);
         }
 
-        ui.add_space(space::MD);
+        ui.add_space(space::P12);
         ui.separator();
-        ui.add_space(space::XS);
+        ui.add_space(space::P4);
         components::section(ui, "Or sign in", &colors);
 
         let providers = self.login.providers.clone();
@@ -512,7 +512,7 @@ impl ClientApp {
         }
 
         if atproto {
-            ui.add_space(space::XS);
+            ui.add_space(space::P4);
             components::section(ui, "AT Protocol", &colors);
             if narrow {
                 ui.add(
@@ -549,7 +549,7 @@ impl ClientApp {
             self.start_oidc(provider);
         }
 
-        ui.add_space(space::SM);
+        ui.add_space(space::P8);
         #[cfg(target_arch = "wasm32")]
         components::hint(
             ui,

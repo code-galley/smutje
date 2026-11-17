@@ -49,7 +49,7 @@ impl<'a> ToolLine<'a> {
     pub fn show(self, ui: &mut Ui, colors: &Colors) {
         let scale = theme::type_scale(ui.ctx());
         ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing.x = space::XS;
+            ui.spacing_mut().item_spacing.x = space::P4;
             ui.label(RichText::new("→").small().color(colors.text_faint));
             ui.label(
                 scale

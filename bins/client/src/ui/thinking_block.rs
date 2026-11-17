@@ -54,7 +54,7 @@ impl<'a> ThinkingBlock<'a> {
         .id_salt("thinking")
         .default_open(self.default_open)
         .show(ui, |ui| {
-            ui.add_space(space::XXS);
+            ui.add_space(space::P2);
             // Dimmed reasoning is a real italic face, not a tessellator shear.
             ui.label(
                 scale

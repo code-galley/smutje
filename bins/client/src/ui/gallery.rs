@@ -59,7 +59,7 @@ impl Gallery {
                     .small()
                     .color(colors.text_muted),
             );
-            ui.add_space(space::LG);
+            ui.add_space(space::P16);
 
             self.palette(ui, colors);
             self.typography(ui, colors);
@@ -87,7 +87,7 @@ impl Gallery {
                     swatch(ui, name, color, colors);
                 }
             });
-            ui.add_space(space::SM);
+            ui.add_space(space::P8);
             let applied = theme::accent(ui.ctx());
             ui.label(
                 RichText::new(format!("Accent: {}", applied.label()))
@@ -100,7 +100,7 @@ impl Gallery {
                     accent_pair(ui, swatch, &resolved, swatch == applied, colors);
                 }
             });
-            ui.add_space(space::SM);
+            ui.add_space(space::P8);
             ui.horizontal_wrapped(|ui| {
                 StatusDot::new(StatusTone::Good, "online").show(ui, colors);
                 StatusDot::new(StatusTone::Waiting, "waiting for you").show(ui, colors);
@@ -108,7 +108,7 @@ impl Gallery {
                 StatusDot::new(StatusTone::Idle, "offline").show(ui, colors);
                 StatusDot::new(StatusTone::Agent, "agent").show(ui, colors);
             });
-            ui.add_space(space::SM);
+            ui.add_space(space::P8);
             ui.horizontal_wrapped(|ui| {
                 for (index, name) in ["Ana Oliveira", "Jonas", "Mira Soto"].iter().enumerate() {
                     let (chip, _) = theme::presence(index);
@@ -148,7 +148,7 @@ impl Gallery {
                 );
             });
 
-            ui.add_space(space::SM);
+            ui.add_space(space::P8);
 
             // The role ramp: every role, its name and the point size it
             // resolved to on the current scale.
@@ -170,7 +170,7 @@ impl Gallery {
                 });
             }
 
-            ui.add_space(space::SM);
+            ui.add_space(space::P8);
 
             // The two tokens every later screen uses, side by side, so the
             // weight difference is visible where it matters.
@@ -221,7 +221,7 @@ impl Gallery {
                 }])
                 .share(true)
                 .show(ui, colors);
-            ui.add_space(space::SM);
+            ui.add_space(space::P8);
             // The narrow variant: wordmark and breadcrumb both collapse.
             TopBar::new(&["code-galley", "smutje", "Fix sync push retries"])
                 .compact(true)
@@ -242,7 +242,7 @@ impl Gallery {
             )
             .executor(StatusTone::Good, "desktop · executor")
             .show(ui, colors);
-            ui.add_space(space::SM);
+            ui.add_space(space::P8);
             // The editor variant carries different facts, not a different bar.
             StatusBar::new(
                 &[
@@ -308,13 +308,13 @@ impl Gallery {
                 primitives::keycap(ui, "Ctrl K", colors);
                 primitives::tag_chip(ui, "bash · sandbox", colors);
             });
-            ui.add_space(space::SM);
+            ui.add_space(space::P8);
             if let Some(tab) =
                 Tabs::new(&["Files", "Diff", "jj log", "Todo"], self.tab).show(ui, colors)
             {
                 self.tab = tab;
             }
-            ui.add_space(space::SM);
+            ui.add_space(space::P8);
             JjLogItem::new(
                 JjNode::WorkingCopy,
                 "kxqzrv",
@@ -341,7 +341,7 @@ impl Gallery {
                         .color(colors.text),
                 );
             });
-            ui.add_space(space::SM);
+            ui.add_space(space::P8);
 
             ui.horizontal(|ui| {
                 message::agent_avatar(ui, colors);
@@ -362,7 +362,7 @@ impl Gallery {
                 .detail("exit 101")
                 .failed(true)
                 .show(ui, colors);
-            ui.add_space(space::SM);
+            ui.add_space(space::P8);
 
             TaskCard::new(
                 "Audit the greeting call sites",
@@ -371,7 +371,7 @@ impl Gallery {
                 "Only main.rs prints a greeting; nothing else needs changing.",
             )
             .show(ui, colors);
-            ui.add_space(space::SM);
+            ui.add_space(space::P8);
 
             ToolCard::new("edit", "src/main.rs")
                 .counts(count_changes(SAMPLE_PATCH).0, count_changes(SAMPLE_PATCH).1)
@@ -382,7 +382,7 @@ impl Gallery {
                     compact: true,
                 })
                 .show(ui, colors);
-            ui.add_space(space::SM);
+            ui.add_space(space::P8);
 
             ToolCard::new("read", "crates/debug/src/lib.rs")
                 .action("Open in editor")
@@ -390,7 +390,7 @@ impl Gallery {
                     "//! Debug Adapter Protocol client.\n#![forbid(unsafe_code)]",
                 ))
                 .show(ui, colors);
-            ui.add_space(space::SM);
+            ui.add_space(space::P8);
 
             ShellBlock::new(
                 "cargo test -p smutje-client",
@@ -399,7 +399,7 @@ impl Gallery {
             .meta(&shell_block::sandbox_meta(true, 4.13))
             .ok(true)
             .show(ui, colors);
-            ui.add_space(space::SM);
+            ui.add_space(space::P8);
 
             let todos = [
                 TodoItem::new("Read the greeting call sites", TodoState::Done),
@@ -412,14 +412,14 @@ impl Gallery {
                     .small()
                     .color(colors.text_muted),
             );
-            ui.add_space(space::SM);
+            ui.add_space(space::P8);
 
             PermissionPrompt::new(
                 "Smutje wants network access",
                 "crates.io is needed to add the `nautical` crate to Cargo.toml.",
             )
             .show(ui, colors);
-            ui.add_space(space::XS);
+            ui.add_space(space::P4);
             PermissionPrompt::new(
                 "Smutje wants to run `rm -rf target`",
                 "Freeing disk space before the release build.",
@@ -427,15 +427,15 @@ impl Gallery {
             .compact(true)
             .answered("Ana", PermissionAnswer::Deny)
             .show(ui, colors);
-            ui.add_space(space::SM);
+            ui.add_space(space::P8);
 
             message::live_status(ui, "Writing docs/decisions.md…", 0.3, colors);
-            ui.add_space(space::SM);
+            ui.add_space(space::P8);
 
             Composer::new(&mut self.composer_text, "build", "claude-opus-5")
                 .queued("Ana: also update the README")
                 .show(ui, colors);
-            ui.add_space(space::MD);
+            ui.add_space(space::P12);
             Composer::new(&mut self.prompt_text, "build", "claude-opus-5")
                 .prompt_style(true)
                 .enabled(!self.composer_text.is_empty())
@@ -452,13 +452,13 @@ impl Gallery {
             )
             .selected(true)
             .show(ui, colors);
-            ui.add_space(space::XS);
+            ui.add_space(space::P4);
             ExecutorOption::new("This desktop", "macOS · local sandbox", ExecutorState::Busy)
                 .show(ui, colors);
-            ui.add_space(space::XS);
+            ui.add_space(space::P4);
             ExecutorOption::new("Laptop", "last seen yesterday", ExecutorState::Offline)
                 .show(ui, colors);
-            ui.add_space(space::MD);
+            ui.add_space(space::P12);
             ProgressSteps::new(&[
                 ("Paused after current step", StepState::Done),
                 ("jj snapshot pushed", StepState::Done),
@@ -477,7 +477,7 @@ fn group(ui: &mut Ui, title: &str, colors: &Colors, add_contents: impl FnOnce(&m
         ui.set_width(ui.available_width());
         add_contents(ui);
     });
-    ui.add_space(space::LG);
+    ui.add_space(space::P16);
 }
 
 fn swatch(ui: &mut Ui, name: &str, color: egui::Color32, colors: &Colors) {

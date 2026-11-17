@@ -99,7 +99,7 @@ impl ClientApp {
                      working copy first, so nothing committed is lost.",
                     &colors,
                 );
-                ui.add_space(space::MD);
+                ui.add_space(space::P12);
 
                 if self.executors.items.is_empty() {
                     components::hint(ui, "No executors reported yet.", &colors);
@@ -116,10 +116,10 @@ impl ClientApp {
                     if response.clicked() && info.selectable() {
                         self.executors.selected = target;
                     }
-                    ui.add_space(space::XS);
+                    ui.add_space(space::P4);
                 }
 
-                ui.add_space(space::MD);
+                ui.add_space(space::P12);
                 ui.horizontal(|ui| {
                     if ui.add(components::secondary_button("Cancel")).clicked() {
                         self.dialog = Dialog::None;
@@ -155,9 +155,9 @@ impl ClientApp {
                 });
 
                 if let Some(progress) = self.session.handoff.clone() {
-                    ui.add_space(space::MD);
+                    ui.add_space(space::P12);
                     ui.separator();
-                    ui.add_space(space::SM);
+                    ui.add_space(space::P8);
                     handoff_card(ui, &progress, &colors);
                 }
             });
@@ -214,7 +214,7 @@ pub fn handoff_card(
         }
     }
     if let Some(warning) = &progress.warning {
-        ui.add_space(space::XS);
+        ui.add_space(space::P4);
         components::notice_banner(ui, colors, warning);
     }
 }

@@ -32,7 +32,7 @@ impl<'a> ProgressSteps<'a> {
     pub fn show(self, ui: &mut Ui, colors: &Colors) {
         for (label, state) in self.steps {
             ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = space::SM;
+                ui.spacing_mut().item_spacing.x = space::P8;
                 let (rect, _) = ui.allocate_exact_size(vec2(14.0, 14.0), egui::Sense::hover());
                 let painter = ui.painter();
                 match state {
@@ -65,7 +65,7 @@ impl<'a> ProgressSteps<'a> {
             });
         }
 
-        ui.add_space(space::SM);
+        ui.add_space(space::P8);
         let width = ui.available_width();
         let (rect, _) = ui.allocate_exact_size(vec2(width, 3.0), egui::Sense::hover());
         ui.painter().rect_filled(rect, 1.5, colors.bg_raised);

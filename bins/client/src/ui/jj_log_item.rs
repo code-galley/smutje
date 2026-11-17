@@ -60,7 +60,7 @@ impl<'a> JjLogItem<'a> {
     pub fn show(self, ui: &mut Ui, colors: &Colors) -> Option<Response> {
         let mut undo = None;
         ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = space::SM;
+            ui.spacing_mut().item_spacing.x = space::P8;
             let (rect, _) = ui.allocate_exact_size(vec2(12.0, 12.0), egui::Sense::hover());
             let painter = ui.painter();
             match self.node {
