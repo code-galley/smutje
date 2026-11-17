@@ -876,6 +876,77 @@ mod tests {
         }
     }
 
+    /// The phase's content gate: every §3 group paints in both themes.
+    ///
+    /// The 6000 px viewport is the mechanism, not a preference. `Gallery::show`
+    /// wraps every group in a `ScrollArea`; a clipped `Label` paints nothing, so
+    /// a 900 px capture holds only the first viewport's text. At 6000 px the
+    /// whole tree is on screen, which is also why this is the only pass whose
+    /// tree carries every group's nodes — hence the label assertion here rather
+    /// than beside the design-size test.
+    ///
+    /// `group()` paints through `primitives::section_label`, which uppercases,
+    /// so a lower-case title can never match and every signature below is the
+    /// painted form.
+    #[test]
+    fn the_gallery_draws_every_component_in_both_themes() {
+        let signatures = [
+            "Component gallery",
+            "PALETTE",
+            "SPACING",
+            "TYPE",
+            "TOP BAR",
+            "STATUS BAR",
+            "SIDEBAR",
+            "CHROME",
+            "CONVERSATION",
+            "DIFF",
+            "HANDOFF",
+        ];
+        for (theme_choice, case) in [
+            (theme::ThemeChoice::Dark, "gallery 1440×6000 dark"),
+            (theme::ThemeChoice::Light, "gallery 1440×6000 light"),
+        ] {
+            let capture = crate::ui::test_harness::Harness::render_with(
+                egui::vec2(1440.0, 6000.0),
+                theme_choice,
+                |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        let colors = crate::theme::colors(ui.ctx());
+                        Gallery::default().show(ui, &colors);
+                    });
+                },
+            );
+            capture.assert_drew(case, 40, &signatures);
+            // T-02-20: a component that lost its `widget_info` in the move to
+            // `ui/` shows up here, in the one capture that holds every group.
+            capture.assert_controls_are_labelled(case);
+        }
+    }
+
+    /// The layout gate at the design's two reference sizes (§4).
+    ///
+    /// No group-title signatures here, deliberately: the `ScrollArea` clips at
+    /// 900 px and at 844 px, so a below-fold string would fail on a correct
+    /// tree. This test is the no-panic and above-fold check; the tall capture in
+    /// `the_gallery_draws_every_component_in_both_themes` is the content sweep.
+    #[test]
+    fn the_gallery_lays_out_at_the_design_sizes() {
+        for (width, height, theme_name, theme_choice) in [
+            (1440.0, 900.0, "dark", theme::ThemeChoice::Dark),
+            (1440.0, 900.0, "light", theme::ThemeChoice::Light),
+            (390.0, 844.0, "dark", theme::ThemeChoice::Dark),
+            (390.0, 844.0, "light", theme::ThemeChoice::Light),
+        ] {
+            let case = format!("gallery {width:.0}×{height:.0} {theme_name}");
+            let capture = crate::ui::test_harness::Harness::render_gallery(
+                egui::vec2(width, height),
+                theme_choice,
+            );
+            capture.assert_drew(&case, 1, &["Component gallery"]);
+        }
+    }
+
     /// Lays one case out and names the width and theme if it panics.
     ///
     /// The gallery draws every component in one pass, so an overflow surfaces

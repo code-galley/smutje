@@ -8,7 +8,6 @@ use smutje_protocol::{Message, MessageRole, Part, PermissionDecision, SessionSta
 
 use crate::{
     app::ClientApp,
-    components,
     reducer::short_time,
     task, theme,
     theme::Colors,
@@ -173,8 +172,8 @@ impl ClientApp {
                         self.load_messages(session);
                     }
                 }
-                components::status_chip(ui, status, &colors);
-                components::dot(
+                primitives::status_chip(ui, status, &colors);
+                primitives::dot(
                     ui,
                     if self.live.state.is_open() {
                         colors.accent
@@ -476,7 +475,7 @@ impl ClientApp {
         if self.session.messages.is_empty() {
             ui.add_space(space::P24);
             ui.vertical_centered(|ui| {
-                components::emblem(ui, space::P24 * 2.0);
+                primitives::emblem(ui, space::P24 * 2.0);
                 ui.add_space(space::P8);
                 hint(
                     ui,

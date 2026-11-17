@@ -6,7 +6,6 @@ use smutje_protocol::{DeviceId, ModelInfo, ProviderSummary, UpdateProviderCreden
 
 use crate::{
     app::ClientApp,
-    components,
     reducer::short_time,
     router::Screen,
     state::{CredentialForm, SettingsCategory},
@@ -706,7 +705,7 @@ impl ClientApp {
             ui.add_space(space::P8);
             match self.executor.as_ref().map(|handle| handle.snapshot()) {
                 Some(snapshot) if snapshot.registered => {
-                    components::dot(
+                    primitives::dot(
                         ui,
                         colors.success,
                         &format!("registered · {} running", snapshot.running.len()),
@@ -715,9 +714,9 @@ impl ClientApp {
                 }
                 Some(snapshot) => {
                     let reason = snapshot.error.unwrap_or_else(|| "registering…".to_owned());
-                    components::dot(ui, colors.warning, &reason, colors);
+                    primitives::dot(ui, colors.warning, &reason, colors);
                 }
-                None => components::dot(ui, colors.text_faint, "off", colors),
+                None => primitives::dot(ui, colors.text_faint, "off", colors),
             }
 
             ui.add_space(space::P8);
@@ -890,7 +889,7 @@ impl ClientApp {
         ui.add_space(space::P12);
         ui.separator();
         ui.add_space(space::P4);
-        components::brand_strip(ui, colors);
+        primitives::brand_strip(ui, colors);
         ui.add_space(space::P4);
         ui.label(
             RichText::new("Artwork: Smutje, the ship's cook")

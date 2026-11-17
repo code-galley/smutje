@@ -1240,3 +1240,43 @@ kinds — `Context`, `Add`, `Del`, `Hunk`, `File` — and there is no sixth.
   rows already, so it uses the row path and therefore paints no "more lines"
   note — the truncation count comes from the parser, and compaction cannot
   change it.
+
+## 2026-11-17 — One component vocabulary
+
+D-34 retires `components.rs` in this phase. The module is **deleted, not
+frozen**: a frozen module with an empty body invites the next screen to reach
+back into it, and FOUND-11 says "migrated rather than duplicated". Its last five
+helpers moved into `ui/primitives.rs` — `dot`, `status_chip`, `emblem`,
+`brand_strip`, `clickable_row` — and their call sites were repointed in the same
+change. The six widget helpers had already moved there, and the pure formatters
+live in `ui/text.rs`; no helper has a second copy anywhere.
+
+- **`dot` keeps a raw `Color32`, not a `StatusTone`.** Its six call sites pass
+  `theme::presence` colours, `colors.warning` and `colors.text_faint`; mapping
+  them onto the five tones would collapse information the caller already knows.
+  The design's rule is that a dot always carries its word, and the word is
+  already a parameter.
+- **`clickable_row`'s role and label are Phase 9's (A11Y-03).** It is the only
+  helper here the gallery does not draw — the jj log in `ui_context.rs` is its
+  single user — so the tall-capture label assertion cannot cover it. Inventing a
+  label parameter now would guess at the text; the custom-painted hit-target
+  sweep is the phase that owns it.
+- **`emblem`'s image path gained one `..`.** `include_image!` resolves relative
+  to the file that contains the macro, and `ui/primitives.rs` sits one directory
+  deeper than `components.rs` did, so the path is four segments up now. A wrong
+  depth is a compile error, which is why it is recorded here rather than trusted.
+- **The scan is rooted at `src/` with an empty allowlist.** Eight of the ten
+  migrated call sites lived outside `ui/`, so a `ui/`-rooted walk would have
+  missed most of the surface. The needle is assembled with `concat!` and the
+  test asserts its own source carries none of it whole; the walk refuses a
+  result over fewer than 20 files so a wrong root cannot pass vacuously. There
+  is no allowlist: one without a plan that removes it is a permanent hole.
+- **The phase-closing gallery gate is two tests, not one.** `Gallery::show`
+  wraps its groups in a `ScrollArea`, and a clipped `Label` paints nothing, so
+  one size cannot do both jobs: `the_gallery_draws_every_component_in_both_themes`
+  sweeps every group title in a 6000 px capture and checks the same tree's
+  controls are labelled, while `the_gallery_lays_out_at_the_design_sizes` lays
+  the gallery out at 1440×900 and 390×844 in both themes and asserts only the
+  above-fold heading. A below-fold signature in the second test would fail on a
+  correct tree.
+
