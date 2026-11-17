@@ -34,6 +34,11 @@ pub mod tool_card;
 pub mod tool_line;
 pub mod top_bar;
 
+#[cfg(test)]
+pub(crate) mod fixtures;
+#[cfg(test)]
+pub(crate) mod test_harness;
+
 pub use gallery::Gallery;
 
 /// Source-scan tests that keep the widget set on the design's tokens.

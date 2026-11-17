@@ -151,8 +151,6 @@ pub enum Dialog {
     CreateProject,
     /// Create a session.
     NewSession,
-    /// Settings.
-    Settings,
     /// Confirm a jj undo.
     ConfirmUndo,
     /// The component gallery from `docs/ui-design.md` §7.

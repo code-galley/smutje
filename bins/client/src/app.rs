@@ -15,6 +15,7 @@ use crate::{
     api::{Api, ApiError, ApiResult, is_valid_base, normalize_base},
     live::Live,
     platform,
+    router::Router,
     state::{
         ConnectionState, ContextTab, Dialog, FilesState, LoginState, MobileTab, NewProjectForm,
         NewSessionForm, PaletteState, Persisted, STORAGE_KEY, SettingsState, SyncState, Toast,
@@ -107,6 +108,8 @@ pub struct ClientApp {
 
     /// Open dialog.
     pub dialog: Dialog,
+    /// The destination currently drawn (D-26).
+    pub router: Router,
     /// Command palette.
     pub palette: PaletteState,
     /// Component gallery state; only touched while the gallery is open.
@@ -131,7 +134,6 @@ pub struct ClientApp {
 impl ClientApp {
     /// Builds the app, restores persisted state, and starts the first checks.
     pub fn new(cc: &CreationContext<'_>) -> Self {
-        let runtime_error = task::init().err();
         egui_extras::install_image_loaders(&cc.egui_ctx);
         theme::install_fonts(&cc.egui_ctx);
 
@@ -148,10 +150,42 @@ impl ClientApp {
         }
         persisted.font_size = persisted.font_size.clamp(11.0, 16.0);
 
+        let mut app = Self::from_persisted(persisted);
+        // One runtime start for the whole process: `from_persisted` cannot do
+        // it (the fixture constructor must not spawn), so the single call lives
+        // here and its error is reported instead of being taken twice.
+        app.runtime_error = task::init().err();
+
+        app.selected_project = app.persisted.selected_project;
+        app.selected_session = app.persisted.selected_session;
+        app.pending_restore_session = app.persisted.selected_session;
+        app.login.server_input = app.persisted.server_url.clone();
+        app.login.token_input = app.persisted.token.clone();
+        app.login.device_name = app.persisted.device_name.clone();
+        app.apply_theme(&cc.egui_ctx, true);
+
+        app.load_login_providers();
+        app.check_health();
+        if !app.persisted.token.is_empty() {
+            app.try_restore_session();
+        }
+        if let Some(code) = platform::take_login_code() {
+            app.exchange_code(code);
+        }
+        app
+    }
+
+    /// Builds the app from a persisted blob alone.
+    ///
+    /// This is the only constructor of the struct literal: [`ClientApp::new`]
+    /// adds the window-bound setup (fonts, image loaders, the async runtime,
+    /// the first requests) on top, and the frame-test fixtures build a whole
+    /// shell from plain data through this one (D-36).
+    pub(crate) fn from_persisted(persisted: Persisted) -> Self {
         let api = Api::new(&persisted.server_url, &persisted.token);
-        let mut app = Self {
+        Self {
             persisted,
-            runtime_error,
+            runtime_error: None,
             api,
             applied_theme: None,
             probed: false,
@@ -188,6 +222,7 @@ impl ClientApp {
             sync: SyncState::default(),
             settings_data: SettingsState::default(),
             dialog: Dialog::None,
+            router: Router::default(),
             palette: PaletteState::default(),
             gallery: crate::ui::Gallery::default(),
             executors: crate::state::ExecutorsState::default(),
@@ -198,25 +233,7 @@ impl ClientApp {
             left_open: true,
             right_open: true,
             toasts: Vec::new(),
-        };
-
-        app.selected_project = app.persisted.selected_project;
-        app.selected_session = app.persisted.selected_session;
-        app.pending_restore_session = app.persisted.selected_session;
-        app.login.server_input = app.persisted.server_url.clone();
-        app.login.token_input = app.persisted.token.clone();
-        app.login.device_name = app.persisted.device_name.clone();
-        app.apply_theme(&cc.egui_ctx, true);
-
-        app.load_login_providers();
-        app.check_health();
-        if !app.persisted.token.is_empty() {
-            app.try_restore_session();
         }
-        if let Some(code) = platform::take_login_code() {
-            app.exchange_code(code);
-        }
-        app
     }
 
     /// Whether an account is loaded.
@@ -428,7 +445,7 @@ impl ClientApp {
     }
 
     /// Handles global keyboard shortcuts.
-    fn handle_shortcuts(&mut self, ctx: &Context) {
+    pub(crate) fn handle_shortcuts(&mut self, ctx: &Context) {
         if !self.is_authed() {
             return;
         }
@@ -583,6 +600,42 @@ impl ClientApp {
         self.dirty_persist = false;
     }
 
+    /// Runs the first-frame glyph probe, once (D-21).
+    ///
+    /// `fonts_mut` panics before the first `Context::run`, so this cannot live
+    /// in [`ClientApp::new`]; the gallery header reads the same line back out
+    /// of the context.
+    pub(crate) fn probe_glyphs(&mut self, ctx: &Context) {
+        if self.probed {
+            return;
+        }
+        self.probed = true;
+        let line = ctx.fonts_mut(|fonts| {
+            let id = egui::FontId::new(13.0, egui::FontFamily::Proportional);
+            theme::probe_line(|sample| fonts.has_glyphs(&id, sample))
+        });
+        theme::log_probe_line(&line);
+        ctx.data_mut(|data| data.insert_temp(theme::probe_id(), line));
+    }
+
+    /// Draws one visible frame: the shell, any dialogs, the palette, toasts.
+    ///
+    /// `eframe::App::ui` and the frame-test harness both call this, so a screen
+    /// test exercises the shipped shell instead of a re-implementation of it
+    /// (D-35).
+    pub(crate) fn frame_ui(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        if self.is_authed() {
+            self.main_ui(ui);
+            self.dialogs_ui(&ctx);
+            self.palette_ui(&ctx);
+        } else {
+            self.login_ui(ui);
+        }
+        let now = self.now;
+        self.toasts_ui(&ctx, now);
+    }
+
     fn fatal_ui(&self, ui: &mut egui::Ui, message: &str) {
         let colors = theme::colors(ui.ctx());
         ui.vertical_centered(|ui| {
@@ -649,20 +702,7 @@ impl eframe::App for ClientApp {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.now = ui.input(|input| input.time);
-
-        // D-21: one glyph-coverage line, on the first frame only. `fonts_mut`
-        // panics before the first `Context::run`, so this cannot live in
-        // `ClientApp::new`; the gallery header reads the same line back out of
-        // the context.
-        if !self.probed {
-            self.probed = true;
-            let line = ctx.fonts_mut(|fonts| {
-                let id = egui::FontId::new(13.0, egui::FontFamily::Proportional);
-                theme::probe_line(|sample| fonts.has_glyphs(&id, sample))
-            });
-            theme::log_probe_line(&line);
-            ctx.data_mut(|data| data.insert_temp(theme::probe_id(), line));
-        }
+        self.probe_glyphs(&ctx);
 
         let runtime_error = self.runtime_error.clone();
         if let Some(error) = runtime_error {
@@ -675,14 +715,7 @@ impl eframe::App for ClientApp {
         self.apply_theme(&ctx, false);
         self.persist_if_dirty(frame);
 
-        if self.is_authed() {
-            self.main_ui(ui);
-            self.dialogs_ui(&ctx);
-            self.palette_ui(&ctx);
-        } else {
-            self.login_ui(ui);
-        }
-        self.toasts_ui(&ctx, self.now);
+        self.frame_ui(ui);
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
