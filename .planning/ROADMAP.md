@@ -79,7 +79,7 @@ Plans:
   3. A frame test that renders an empty screen fails, so no screen can pass acceptance by drawing nothing.
   4. Every interactive component in the gallery exposes a role and a label, and its accessibility check stays on: an icon-only button and a selected tab are both discoverable and operable by keyboard.
   5. The tool card, the session diff tab, the editor hunk view and the gallery paint diffs from the same module, and a rebuilt screen imports only `ui::` — no second component vocabulary survives.
-**Plans**: 4/10 plans executed
+**Plans**: 6/10 plans executed
 Plans:
 **Wave 1**
 - [x] 02-01-PLAN.md — The router, the harness and one routed Settings screen, proven by a frame test that can fail a blank frame
@@ -94,8 +94,8 @@ Plans:
 - [x] 02-04-PLAN.md — `ui/diff.rs` as the one parser and painter, five call sites repointed, the gallery drawing from it
 
 **Wave 5** *(blocked on Wave 4 completion)*
-- [ ] 02-05-PLAN.md — The editor's hunk view reads the same rows, with the hunk-count equality pinned
-- [ ] 02-06-PLAN.md — AccessKit roles and labels in the constructors, with the icon button and selected tab keyboard-proven
+- [x] 02-05-PLAN.md — The editor's hunk view reads the same rows, with the hunk-count equality pinned
+- [x] 02-06-PLAN.md — AccessKit roles and labels in the constructors, with the icon button and selected tab keyboard-proven
 
 **Wave 6** *(blocked on Wave 5 completion)*
 - [ ] 02-07-PLAN.md — The 40-case matrix: five screens × four sizes × two themes, with a floor the shell cannot satisfy
@@ -224,7 +224,7 @@ Phases execute in numeric order: 1 → 2 → 3 → 4 → 5 → 6 → 7 → 8 →
 | Phase | Plans Complete | Status | Completed |
 |-------|----------------|--------|-----------|
 | 1. Typography and design tokens | 8/8 | Complete    | 2026-11-17 |
-| 2. Routing, layout class and frame-test harness | 4/10 | In Progress | - |
+| 2. Routing, layout class and frame-test harness | 6/10 | In Progress | - |
 | 3. Session transcript | 0/TBD | Not started | - |
 | 4. Session interaction and shell | 0/TBD | Not started | - |
 | 5. Agent chat focus mode | 0/TBD | Not started | - |
