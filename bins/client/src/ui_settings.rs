@@ -874,7 +874,7 @@ impl ClientApp {
                     .wrap(),
                 );
                 ui.add_space(space::P4);
-                components::render_diff(
+                crate::ui::diff::show_patch(
                     ui,
                     "@@ -1 +1 @@\n-old line\n+new line\n context",
                     self.persisted.compact_diffs,

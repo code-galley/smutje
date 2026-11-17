@@ -687,7 +687,7 @@ impl ClientApp {
                 .id_salt(("file-diff", id.to_string()))
                 .default_open(true)
                 .show(ui, |ui| {
-                    components::render_diff(ui, patch, self.persisted.compact_diffs, colors);
+                    crate::ui::diff::show_patch(ui, patch, self.persisted.compact_diffs, colors);
                 });
             }
         }

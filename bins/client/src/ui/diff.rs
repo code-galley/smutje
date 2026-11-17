@@ -10,11 +10,6 @@
 //! The row model is closed at five kinds. `\ No newline at end of file` and the
 //! compact placeholder are unnumbered [`DiffKind::Context`] rows, not a sixth
 //! kind, because neither is a diff line: the text itself says what they are.
-//!
-//! The parser and painter land in Task 1 of plan 02-04; the five call sites are
-//! repointed in Task 2, so the exported surface has no caller until then. This
-//! is the same allowance `ui/test_harness.rs` carries while its consumers land.
-#![allow(dead_code)]
 
 use egui::{Color32, FontId, Label, Stroke, TextFormat, TextStyle, Ui, text::LayoutJob};
 
@@ -261,6 +256,11 @@ pub fn counts(rows: &[DiffRow]) -> (u32, u32) {
 /// Callers that hand this rows supply no remainder, so no "more lines" note is
 /// painted; the editor's hunk preview uses this path. Use [`show_patch`] when
 /// the patch text is at hand and the truncation note matters.
+///
+/// D-32 fixes this signature, and the editor's hunk view (plan 05) is the
+/// consumer that owns rows already; this plan's five call sites all take the
+/// text path through [`show_patch`], so the row entry point has no caller yet.
+#[allow(dead_code)]
 pub fn show(ui: &mut Ui, rows: &[DiffRow], colors: &Colors) {
     show_parsed(ui, rows, None, colors);
 }
