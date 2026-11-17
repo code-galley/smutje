@@ -11,7 +11,10 @@ use crate::{
     state::{ContextTab, Dialog, SyncActionKind},
     task, theme,
     theme::{Colors, space},
-    ui::{primitives, text},
+    ui::{
+        primitives::{self, danger_button, error_banner, hint, primary_button, secondary_button},
+        text,
+    },
 };
 
 impl ClientApp {
@@ -364,7 +367,7 @@ impl ClientApp {
         }
 
         if let Some(error) = &self.files.error {
-            components::error_banner(ui, &colors, error);
+            error_banner(ui, &colors, error);
         }
 
         let height = (ui.available_height() * 0.40).clamp(110.0, 320.0);
@@ -376,7 +379,7 @@ impl ClientApp {
                 if self.files.root.is_none() {
                     ui.horizontal(|ui| {
                         ui.spinner();
-                        components::hint(ui, "Loading tree", &colors);
+                        hint(ui, "Loading tree", &colors);
                     });
                 } else {
                     let entries = self
@@ -386,7 +389,7 @@ impl ClientApp {
                         .map(|tree| tree.entries.clone())
                         .unwrap_or_default();
                     if entries.is_empty() {
-                        components::hint(ui, "This project has no files yet.", &colors);
+                        hint(ui, "This project has no files yet.", &colors);
                     }
                     if let Some(project) = self.selected_project {
                         self.file_tree_entries(ui, &entries, 0, project, &colors);
@@ -397,7 +400,7 @@ impl ClientApp {
         ui.add_space(space::P8);
         ui.separator();
         ui.add_space(space::P4);
-        components::hint(
+        hint(
             ui,
             "Select a file to open it in the editor. Edits are saved through the server.",
             &colors,
@@ -509,7 +512,7 @@ impl ClientApp {
         }
 
         if let Some(error) = &self.sync.error {
-            components::error_banner(ui, &colors, error);
+            error_banner(ui, &colors, error);
         }
 
         let mut hunk_actions: Vec<(String, Vec<(usize, bool)>)> = Vec::new();
@@ -520,13 +523,13 @@ impl ClientApp {
                 if self.sync.diff_pending.is_some() && self.sync.diff.is_none() {
                     ui.horizontal(|ui| {
                         ui.spinner();
-                        components::hint(ui, "Loading diff", &colors);
+                        hint(ui, "Loading diff", &colors);
                     });
                 }
 
                 if let Some(diff) = self.sync.diff.as_ref() {
                     if diff.files.is_empty() {
-                        components::hint(
+                        hint(
                             ui,
                             "The working copy is clean against the last checkpoint.",
                             &colors,
@@ -540,7 +543,7 @@ impl ClientApp {
                 ui.add_space(space::P8);
                 primitives::section_label(ui, "Live agent diffs", &colors);
                 if self.session.live_diffs.is_empty() {
-                    components::hint(
+                    hint(
                         ui,
                         "File changes stream here while the agent is working.",
                         &colors,
@@ -606,10 +609,10 @@ impl ClientApp {
                                     }
                                 }
                                 (Some(_), None) => {
-                                    components::hint(ui, "Loading the disk version...", &colors);
+                                    hint(ui, "Loading the disk version...", &colors);
                                 }
                                 _ => {
-                                    components::hint(
+                                    hint(
                                         ui,
                                         "Open this file in the editor to accept hunks.",
                                         &colors,
@@ -673,7 +676,7 @@ impl ClientApp {
         let ctx = ui.ctx().clone();
         let colors = theme::colors(&ctx);
         let Some(project) = self.selected_project else {
-            components::hint(ui, "Select a project to see its jj log.", &colors);
+            hint(ui, "Select a project to see its jj log.", &colors);
             return;
         };
 
@@ -716,7 +719,7 @@ impl ClientApp {
 
         ui.add_space(space::P4);
         if let Some(error) = &self.sync.error {
-            components::error_banner(ui, &colors, error);
+            error_banner(ui, &colors, error);
         }
 
         ui.horizontal(|ui| {
@@ -726,19 +729,16 @@ impl ClientApp {
                     .hint_text("checkpoint message (optional)"),
             );
             if ui
-                .add_enabled(!busy, components::primary_button("Checkpoint", &colors))
+                .add_enabled(!busy, primary_button("Checkpoint", &colors))
                 .clicked()
             {
                 self.run_checkpoint(project);
             }
-            if ui
-                .add_enabled(!busy, components::secondary_button("Fetch"))
-                .clicked()
-            {
+            if ui.add_enabled(!busy, secondary_button("Fetch")).clicked() {
                 self.run_fetch(project);
             }
             if ui
-                .add_enabled(!busy, components::danger_button("Undo", &colors))
+                .add_enabled(!busy, danger_button("Undo", &colors))
                 .clicked()
             {
                 self.dialog = Dialog::ConfirmUndo;
@@ -748,7 +748,7 @@ impl ClientApp {
             }
         });
         ui.add_space(space::P4);
-        components::hint(
+        hint(
             ui,
             "Checkpoint snapshots the working copy, describes it, and pushes. Undo replays the jj operation log.",
             &colors,
@@ -810,7 +810,7 @@ impl ClientApp {
                                 .wrap(),
                             );
                         }
-                        components::hint(
+                        hint(
                             ui,
                             "Resolve by editing the file (or asking the agent to) until jj sees one version, then checkpoint.",
                             &colors,
@@ -842,14 +842,14 @@ impl ClientApp {
                 if self.sync.status_pending.is_some() && status.is_none() {
                     ui.horizontal(|ui| {
                         ui.spinner();
-                        components::hint(ui, "Loading jj log", &colors);
+                        hint(ui, "Loading jj log", &colors);
                     });
                 }
                 let Some(status) = &status else {
                     return;
                 };
                 if status.changes.is_empty() {
-                    components::hint(ui, "No changes yet.", &colors);
+                    hint(ui, "No changes yet.", &colors);
                 }
                 let head = status.head.as_ref().map(|head| head.change_id.clone());
                 for change in &status.changes {
@@ -941,7 +941,7 @@ impl ClientApp {
                         close = true;
                     }
                     if ui
-                        .add(components::danger_button("Undo operation", &colors))
+                        .add(danger_button("Undo operation", &colors))
                         .clicked()
                     {
                         confirm = true;

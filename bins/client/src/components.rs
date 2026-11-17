@@ -1,19 +1,23 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Shared screen helpers.
+//! Shared screen helpers — scheduled for deletion.
 //!
-//! The diff parser and painter live in `ui/diff.rs` now; this module holds the
-//! screen-level helpers only.
+//! Plan 10 of Phase 2 deletes this module: every helper a screen still uses is
+//! replaced by its `ui/` equivalent before the phase closes (D-34).
+//!
+//! What remains at the plan-09 waypoint is exactly five helpers — `emblem`,
+//! `brand_strip`, `dot`, `status_chip` and `clickable_row`. The six widget
+//! helpers (`hint`, `primary_button`, `secondary_button`, `danger_button`,
+//! `error_banner`, `notice_banner`) moved to `ui::primitives` and their call
+//! sites were repointed in the same change, so nothing here has a second copy.
+//!
+//! The diff parser and painter live in `ui/diff.rs`; this module never parsed a
+//! patch again after phase 1.
 
 use egui::{Color32, RichText, Stroke, Ui, vec2};
 use smutje_protocol::SessionStatus;
 
-use crate::theme::{self, Colors, space};
+use crate::theme::{Colors, space};
 use crate::ui::text::session_status_style;
-
-/// Muted explanatory text.
-pub fn hint(ui: &mut Ui, text: &str, colors: &Colors) {
-    ui.label(RichText::new(text).small().color(colors.text_muted));
-}
 
 /// The circular Smutje emblem, embedded at compile time.
 ///
@@ -63,27 +67,6 @@ pub fn status_chip(ui: &mut Ui, status: SessionStatus, colors: &Colors) {
     crate::ui::primitives::chip(ui, label, color, colors.bg_raised);
 }
 
-/// Primary action button.
-pub fn primary_button(text: impl Into<String>, colors: &Colors) -> egui::Button<'static> {
-    egui::Button::new(RichText::new(text.into()).color(colors.bg_app).strong())
-        .fill(colors.accent)
-        .stroke(Stroke::NONE)
-        .corner_radius(3)
-}
-
-/// Secondary action button.
-pub fn secondary_button(text: impl Into<String>) -> egui::Button<'static> {
-    egui::Button::new(RichText::new(text.into())).corner_radius(3)
-}
-
-/// Destructive action button.
-pub fn danger_button(text: impl Into<String>, colors: &Colors) -> egui::Button<'static> {
-    egui::Button::new(RichText::new(text.into()).color(colors.danger))
-        .fill(colors.bg_raised)
-        .stroke(Stroke::new(1.0, colors.danger))
-        .corner_radius(3)
-}
-
 /// A full-width row that highlights on hover and selection.
 pub fn clickable_row<R>(
     ui: &mut Ui,
@@ -112,31 +95,4 @@ pub fn clickable_row<R>(
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     (response, inner)
-}
-
-/// Prominent error banner.
-pub fn error_banner(ui: &mut Ui, colors: &Colors, text: &str) {
-    egui::Frame::new()
-        .fill(colors.bg_raised)
-        .stroke(Stroke::new(1.0, colors.danger))
-        .corner_radius(3)
-        .inner_margin(theme::margin(space::P8))
-        .show(ui, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new("!").strong().color(colors.danger));
-                ui.label(RichText::new(text).small().color(colors.text));
-            });
-        });
-}
-
-/// Informational banner.
-pub fn notice_banner(ui: &mut Ui, colors: &Colors, text: &str) {
-    egui::Frame::new()
-        .fill(colors.bg_raised)
-        .stroke(Stroke::new(1.0, colors.info))
-        .corner_radius(3)
-        .inner_margin(theme::margin(space::P8))
-        .show(ui, |ui| {
-            ui.label(RichText::new(text).small().color(colors.text));
-        });
 }

@@ -12,7 +12,10 @@ use crate::{
     state::{CredentialForm, SettingsCategory},
     task, theme,
     theme::{Colors, ThemeChoice, space},
-    ui::{primitives, text},
+    ui::{
+        primitives::{self, danger_button, error_banner, hint, notice_banner, primary_button},
+        text,
+    },
 };
 
 /// Every settings category, in nav order.
@@ -245,7 +248,7 @@ impl ClientApp {
                                     self.settings_data.category = category;
                                 }
                             }
-                            components::hint(ui, "Preferences are stored on this device.", &colors);
+                            hint(ui, "Preferences are stored on this device.", &colors);
                         });
                 }
 
@@ -276,7 +279,7 @@ impl ClientApp {
             ui.add_space(space::P8);
             primitives::section_label(ui, "Identities", colors);
             if me.identities.is_empty() {
-                components::hint(ui, "No linked identities.", colors);
+                hint(ui, "No linked identities.", colors);
             }
             for identity in &me.identities {
                 ui.label(
@@ -294,7 +297,7 @@ impl ClientApp {
                 );
             }
         } else {
-            components::hint(ui, "No account loaded.", colors);
+            hint(ui, "No account loaded.", colors);
         }
 
         ui.add_space(space::P12);
@@ -313,12 +316,12 @@ impl ClientApp {
         let Some(devices) = devices else {
             ui.horizontal(|ui| {
                 ui.spinner();
-                components::hint(ui, "Loading devices", colors);
+                hint(ui, "Loading devices", colors);
             });
             return;
         };
         if devices.is_empty() {
-            components::hint(ui, "No registered devices.", colors);
+            hint(ui, "No registered devices.", colors);
             return;
         }
 
@@ -353,19 +356,13 @@ impl ClientApp {
                         });
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if self.settings_data.revoke_confirm == Some(device.id) {
-                                if ui
-                                    .add(components::danger_button("Confirm revoke", colors))
-                                    .clicked()
-                                {
+                                if ui.add(danger_button("Confirm revoke", colors)).clicked() {
                                     revoke = Some(device.id);
                                 }
                                 if ui.button("Cancel").clicked() {
                                     self.settings_data.revoke_confirm = None;
                                 }
-                            } else if ui
-                                .add(components::danger_button("Revoke", colors))
-                                .clicked()
-                            {
+                            } else if ui.add(danger_button("Revoke", colors)).clicked() {
                                 self.settings_data.revoke_confirm = Some(device.id);
                             }
                             if self.settings_data.revoke_pending.contains_key(&device.id) {
@@ -398,12 +395,12 @@ impl ClientApp {
             None => {
                 ui.horizontal(|ui| {
                     ui.spinner();
-                    components::hint(ui, "Loading providers", colors);
+                    hint(ui, "Loading providers", colors);
                 });
             }
             Some(providers) => {
                 if providers.is_empty() {
-                    components::hint(ui, "No providers configured on the server.", colors);
+                    hint(ui, "No providers configured on the server.", colors);
                 }
                 for provider in &providers {
                     self.provider_card(ui, provider, colors, &mut save, &mut delete);
@@ -420,11 +417,11 @@ impl ClientApp {
             None => {
                 ui.horizontal(|ui| {
                     ui.spinner();
-                    components::hint(ui, "Loading models", colors);
+                    hint(ui, "Loading models", colors);
                 });
             }
             Some(models) if models.is_empty() => {
-                components::hint(
+                hint(
                     ui,
                     "No models reported. Add a provider key or base URL above.",
                     colors,
@@ -551,13 +548,13 @@ impl ClientApp {
                 // rejected key, so say which.
                 if let Some(error) = &provider.error {
                     ui.add_space(space::P4);
-                    components::error_banner(
+                    error_banner(
                         ui,
                         colors,
                         &format!("Could not list models: {}", text::shorten(error, 160)),
                     );
                     if provider.id == "ollama" && error.contains("404") {
-                        components::hint(
+                        hint(
                             ui,
                             "Ollama's OpenAI-compatible API lives under /v1 — set \
                              SMUTJE_OLLAMA_BASE_URL to http://127.0.0.1:11434/v1.",
@@ -595,7 +592,7 @@ impl ClientApp {
                             .font(TextStyle::Monospace)
                             .hint_text("optional override, e.g. http://localhost:11434/v1"),
                     );
-                    components::hint(
+                    hint(
                         ui,
                         "Keys are never shown again. An empty key with a base URL stores no secret; saving an empty key keeps an existing key.",
                         colors,
@@ -606,7 +603,7 @@ impl ClientApp {
                         if ui
                             .add_enabled(
                                 can_save,
-                                components::primary_button("Save credentials", colors),
+                                primary_button("Save credentials", colors),
                             )
                             .clicked()
                         {
@@ -614,7 +611,7 @@ impl ClientApp {
                         }
                         if self.settings_data.delete_confirm.as_deref() == Some(provider.id.as_str()) {
                             if ui
-                                .add(components::danger_button("Confirm delete", colors))
+                                .add(danger_button("Confirm delete", colors))
                                 .clicked()
                             {
                                 request_delete = true;
@@ -626,7 +623,7 @@ impl ClientApp {
                             if ui
                                 .add_enabled(
                                     provider.configured && !pending,
-                                    components::danger_button("Delete key", colors),
+                                    danger_button("Delete key", colors),
                                 )
                                 .clicked()
                             {
@@ -680,7 +677,7 @@ impl ClientApp {
 
         #[cfg(target_arch = "wasm32")]
         {
-            components::hint(
+            hint(
                 ui,
                 "The browser client is a controller: it cannot run the agent loop, \
                  which needs a filesystem, processes, and a sandbox. Use the desktop \
@@ -699,7 +696,7 @@ impl ClientApp {
                 self.persisted.act_as_executor = enabled;
                 self.dirty_persist = true;
             }
-            components::hint(
+            hint(
                 ui,
                 "The server assigns sessions; this device never claims them itself. \
                  Provider keys are fetched per turn and kept in memory only.",
@@ -725,7 +722,7 @@ impl ClientApp {
 
             ui.add_space(space::P8);
             primitives::section_label(ui, "Detected runtime", colors);
-            components::hint(
+            hint(
                 ui,
                 &crate::executor::control::probe_runtime().join(", "),
                 colors,
@@ -733,7 +730,7 @@ impl ClientApp {
 
             if self.api.token.is_empty() {
                 ui.add_space(space::P8);
-                components::error_banner(
+                error_banner(
                     ui,
                     colors,
                     "Sign in before offering this device: an executor authenticates as a \
@@ -768,7 +765,7 @@ impl ClientApp {
                 }
             }
         });
-        components::hint(ui, self.persisted.theme.palette_name(), colors);
+        hint(ui, self.persisted.theme.palette_name(), colors);
 
         ui.add_space(space::P12);
         ui.separator();
@@ -782,7 +779,7 @@ impl ClientApp {
         if response.changed() {
             self.dirty_persist = true;
         }
-        components::hint(
+        hint(
             ui,
             "JetBrains Mono NL, three weights. The size scales the whole ramp: labels, \
              code, body, titles.",
@@ -884,7 +881,7 @@ impl ClientApp {
             });
 
         ui.add_space(space::P12);
-        components::notice_banner(
+        notice_banner(
             ui,
             colors,
             "OpenCode config note: project appearance, agents, MCP, and LSP are edited server-side in the OpenCode-compatible config. This phase keeps client-side theme and type overrides local to the device.",
@@ -938,10 +935,7 @@ impl ClientApp {
 
         ui.add_space(space::P12);
         ui.horizontal(|ui| {
-            if ui
-                .add(components::primary_button("Save & reconnect", colors))
-                .clicked()
-            {
+            if ui.add(primary_button("Save & reconnect", colors)).clicked() {
                 if self.persisted.device_name.trim().is_empty() {
                     self.persisted.device_name = crate::platform::default_device_name();
                 }
@@ -951,23 +945,20 @@ impl ClientApp {
             if ui.button("Test connection").clicked() {
                 self.check_health();
             }
-            if ui
-                .add(components::danger_button("Sign out", colors))
-                .clicked()
-            {
+            if ui.add(danger_button("Sign out", colors)).clicked() {
                 self.logout();
             }
         });
         if let Some(error) = &self.login.error {
             ui.add_space(space::P8);
-            components::error_banner(ui, colors, error);
+            error_banner(ui, colors, error);
         }
 
         ui.add_space(space::P12);
         ui.separator();
         ui.add_space(space::P4);
         primitives::section_label(ui, "Storage", colors);
-        components::hint(
+        hint(
             ui,
             "Server URL, token, theme, and the last selection are stored as a small JSON blob in this device's local storage. Tokens are never written to logs.",
             colors,
