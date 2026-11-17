@@ -337,3 +337,352 @@ fn tool_result_ref(part: &Part) -> Option<ToolResultRef<'_>> {
         _ => None,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use chrono::{Duration, TimeZone};
+    use serde_json::json;
+    use smutje_protocol::{Message, ProjectId, Session, SessionId, SessionStatus};
+    use uuid::Uuid;
+
+    use super::*;
+
+    fn ts() -> DateTime<Utc> {
+        Utc.with_ymd_and_hms(2026, 11, 10, 12, 0, 0)
+            .single()
+            .unwrap()
+    }
+
+    fn session() -> Session {
+        Session {
+            id: SessionId::from_uuid(Uuid::from_u128(1)),
+            project_id: ProjectId::from_uuid(Uuid::from_u128(2)),
+            title: "Test".into(),
+            status: SessionStatus::Idle,
+            executor_device_id: None,
+            agent: Some("build".into()),
+            model: Some("test/model".into()),
+            created_at: ts(),
+            updated_at: ts(),
+        }
+    }
+
+    fn state(messages: Vec<Message>) -> SessionState {
+        let mut state = SessionState::new(session());
+        state.messages = messages;
+        state
+    }
+
+    fn part(n: u128) -> PartId {
+        PartId::from_uuid(Uuid::from_u128(n))
+    }
+
+    fn message(id: u128, role: MessageRole, parts: Vec<Part>) -> Message {
+        Message {
+            id: MessageId::from_uuid(Uuid::from_u128(id)),
+            session_id: SessionId::from_uuid(Uuid::from_u128(1)),
+            role,
+            parts,
+            author: None,
+            created_at: ts() + Duration::seconds(id as i64),
+        }
+    }
+
+    fn text(id: u128, value: &str) -> Part {
+        Part::Text {
+            id: part(id),
+            text: value.to_owned(),
+        }
+    }
+
+    fn tool_call(id: u128, call_id: &str, tool: &str) -> Part {
+        Part::ToolCall {
+            id: part(id),
+            call_id: call_id.to_owned(),
+            tool: tool.to_owned(),
+            input: json!({ "path": "src/lib.rs" }),
+        }
+    }
+
+    fn tool_result(id: u128, call_id: &str, tool: &str, output: &str) -> Part {
+        Part::ToolResult {
+            id: part(id),
+            call_id: call_id.to_owned(),
+            tool: tool.to_owned(),
+            output: output.to_owned(),
+            is_error: false,
+            metadata: None,
+        }
+    }
+
+    #[test]
+    fn items_follow_the_order_of_the_parts() {
+        let state = state(vec![
+            message(1, MessageRole::User, vec![text(10, "hello")]),
+            message(
+                2,
+                MessageRole::Assistant,
+                vec![text(11, "hi"), tool_call(12, "call-1", "read")],
+            ),
+        ]);
+        let items = items(&state);
+        let keys: Vec<ItemKey> = items.iter().map(StreamItem::key).collect();
+        assert_eq!(
+            keys,
+            vec![
+                ItemKey::Part(part(10)),
+                ItemKey::Part(part(11)),
+                ItemKey::Part(part(12)),
+            ],
+            "items must follow message and part order: {items:?}"
+        );
+    }
+
+    #[test]
+    fn a_result_attaches_to_its_call_in_a_later_message() {
+        let state = state(vec![
+            message(
+                1,
+                MessageRole::Assistant,
+                vec![tool_call(10, "call-1", "read")],
+            ),
+            message(
+                2,
+                MessageRole::Tool,
+                vec![tool_result(11, "call-1", "read", "contents")],
+            ),
+        ]);
+        let items = items(&state);
+        assert_eq!(
+            items.len(),
+            1,
+            "the result must not contribute a second row: {items:?}"
+        );
+        let StreamItem::ToolRun { result, .. } = &items[0] else {
+            panic!("the call must become a ToolRun: {items:?}");
+        };
+        let result = result.expect("the result must attach to its call");
+        assert_eq!(result.output, "contents");
+    }
+
+    #[test]
+    fn an_orphan_result_keeps_its_position_between_its_neighbours() {
+        let state = state(vec![
+            message(1, MessageRole::User, vec![text(10, "before")]),
+            message(
+                2,
+                MessageRole::Tool,
+                vec![tool_result(11, "missing-call", "read", "orphan")],
+            ),
+            message(3, MessageRole::Assistant, vec![text(12, "after")]),
+        ]);
+        let items = items(&state);
+        assert_eq!(
+            items.len(),
+            3,
+            "the orphan must paint as its own row: {items:?}"
+        );
+        assert_eq!(
+            items[1].key(),
+            ItemKey::Part(part(11)),
+            "the orphan must sit between its neighbours, not be appended: {items:?}"
+        );
+        assert!(
+            matches!(items[1], StreamItem::OrphanResult { .. }),
+            "the middle row must be the orphan: {items:?}"
+        );
+    }
+
+    #[test]
+    fn the_first_result_wins_for_a_duplicate_call_id() {
+        let state = state(vec![
+            message(
+                1,
+                MessageRole::Assistant,
+                vec![tool_call(10, "call-1", "read")],
+            ),
+            message(
+                2,
+                MessageRole::Tool,
+                vec![tool_result(11, "call-1", "read", "first")],
+            ),
+            message(
+                3,
+                MessageRole::Tool,
+                vec![tool_result(12, "call-1", "read", "second")],
+            ),
+        ]);
+        let items = items(&state);
+        let StreamItem::ToolRun { result, .. } = &items[0] else {
+            panic!("the call must become a ToolRun: {items:?}");
+        };
+        let result = result.expect("one of the duplicate results must attach");
+        assert_eq!(
+            result.output, "first",
+            "the first result for a call id must win: {items:?}"
+        );
+    }
+
+    #[test]
+    fn a_tool_run_keeps_its_key_when_its_result_lands() {
+        let before = state(vec![message(
+            1,
+            MessageRole::Assistant,
+            vec![tool_call(10, "call-1", "read")],
+        )]);
+        let before_items = items(&before);
+        assert_eq!(before_items.len(), 1, "one call is one row");
+        let before_key = before_items[0].key();
+        let StreamItem::ToolRun { result, .. } = &before_items[0] else {
+            panic!("the call must become a ToolRun: {before_items:?}");
+        };
+        assert!(result.is_none(), "the call has no result yet");
+
+        let after = state(vec![
+            message(
+                1,
+                MessageRole::Assistant,
+                vec![tool_call(10, "call-1", "read")],
+            ),
+            message(
+                2,
+                MessageRole::Tool,
+                vec![tool_result(11, "call-1", "read", "done")],
+            ),
+        ]);
+        let after_items = items(&after);
+        assert_eq!(after_items.len(), 1, "the result must not add a row");
+        assert_eq!(
+            after_items[0].key(),
+            before_key,
+            "the row must keep its key when the result lands: {after_items:?}"
+        );
+        let StreamItem::ToolRun { result, .. } = &after_items[0] else {
+            panic!("the row must still be a ToolRun: {after_items:?}");
+        };
+        assert_eq!(
+            result.expect("the result is now present").output,
+            "done",
+            "the same row must resolve in place"
+        );
+    }
+
+    #[test]
+    fn empty_text_and_blank_reasoning_emit_nothing() {
+        let state = state(vec![message(
+            1,
+            MessageRole::Assistant,
+            vec![
+                Part::Text {
+                    id: part(10),
+                    text: String::new(),
+                },
+                Part::Reasoning {
+                    id: part(11),
+                    text: "   \n\t".into(),
+                },
+            ],
+        )]);
+        assert!(
+            items(&state).is_empty(),
+            "an empty text part and blank reasoning must paint nothing"
+        );
+    }
+
+    #[test]
+    fn todo_tools_emit_no_row_and_their_result_is_not_an_orphan() {
+        let state = state(vec![
+            message(
+                1,
+                MessageRole::Assistant,
+                vec![
+                    tool_call(10, "call-write", "todowrite"),
+                    tool_call(11, "call-read", "todoread"),
+                ],
+            ),
+            message(
+                2,
+                MessageRole::Tool,
+                vec![
+                    tool_result(12, "call-write", "todowrite", "ok"),
+                    tool_result(13, "call-read", "todoread", "[ ] (high) 1: read"),
+                ],
+            ),
+        ]);
+        assert!(
+            items(&state).is_empty(),
+            "the todo list is chrome (D-41), so neither call nor result paints"
+        );
+    }
+
+    #[test]
+    fn every_part_variant_reaches_an_item() {
+        let state = state(vec![message(
+            1,
+            MessageRole::Assistant,
+            vec![
+                text(10, "prose"),
+                Part::Reasoning {
+                    id: part(11),
+                    text: "thinking".into(),
+                },
+                tool_call(12, "call-1", "read"),
+                tool_result(13, "orphan-call", "read", "orphan output"),
+                Part::FileDiff {
+                    id: part(14),
+                    path: "src/lib.rs".into(),
+                    patch: "@@ -1 +1 @@\n-a\n+b\n".into(),
+                    additions: 1,
+                    deletions: 1,
+                },
+            ],
+        )]);
+        let items = items(&state);
+        let sequence: Vec<&'static str> = items
+            .iter()
+            .map(|item| match item {
+                StreamItem::Prose { .. } => "prose",
+                StreamItem::Thinking { .. } => "thinking",
+                StreamItem::ToolRun { .. } => "tool-run",
+                StreamItem::OrphanResult { .. } => "orphan",
+                StreamItem::FileDiff { .. } => "file-diff",
+            })
+            .collect();
+        assert_eq!(
+            sequence,
+            vec!["prose", "thinking", "tool-run", "orphan", "file-diff"],
+            "items must be total over Part, one row per part: {items:?}"
+        );
+        let StreamItem::FileDiff {
+            additions,
+            deletions,
+            ..
+        } = &items[4]
+        else {
+            panic!("the last row must be the FileDiff: {items:?}");
+        };
+        assert_eq!((*additions, *deletions), (1, 1));
+    }
+
+    #[test]
+    fn presentation_resolves_by_tool_and_result() {
+        for (tool, resolved, expected) in [
+            ("bash", false, Presentation::Line),
+            ("bash", true, Presentation::Shell),
+            ("edit", true, Presentation::Card),
+            ("write", true, Presentation::Card),
+            ("multiedit", true, Presentation::Card),
+            ("patch", true, Presentation::Card),
+            ("task", true, Presentation::Card),
+            ("read", false, Presentation::Line),
+            ("read", true, Presentation::Line),
+            ("grep", true, Presentation::Line),
+        ] {
+            assert_eq!(
+                presentation(tool, resolved),
+                expected,
+                "{tool} resolved={resolved} must paint as {expected:?}"
+            );
+        }
+    }
+}
