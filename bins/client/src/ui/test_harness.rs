@@ -224,7 +224,14 @@ impl Harness {
 }
 
 impl Capture {
-    /// The centre of the **topmost** node whose label is exactly `label`.
+    /// The centre of the **topmost** node whose accessible name is exactly
+    /// `label`.
+    ///
+    /// "Accessible name" is the node's `label` **or** its `value`: egui files a
+    /// `Role::Label`'s text under `value` (`response.rs`'s
+    /// `fill_accesskit_node_from_widget_info`), while a button, tab or
+    /// collapsing header keeps it in `label`. Consult both so a transcript's
+    /// prose and tool verbs are addressable the same way a crumb is.
     ///
     /// Only the top bar sits above everything else in the frame, so the
     /// topmost match is the crumb even when another widget carries the same
@@ -237,7 +244,7 @@ impl Capture {
         let tree = self.tree.as_ref()?;
         tree.nodes
             .iter()
-            .filter(|(_, node)| node.label() == Some(label))
+            .filter(|(_, node)| node.label() == Some(label) || node.value() == Some(label))
             .filter_map(|(_, node)| node.bounds())
             .map(|bounds| {
                 Pos2::new(

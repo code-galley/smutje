@@ -810,9 +810,17 @@ fn truncate_text(text: &str, max_chars: usize) -> String {
 
 #[cfg(test)]
 mod tests {
+    use egui::vec2;
     use serde_json::json;
+    use smutje_protocol::{Message, Part, PartId};
+    use uuid::Uuid;
 
     use super::*;
+    use crate::{
+        router::Screen,
+        theme::ThemeChoice,
+        ui::{fixtures, test_harness::Harness},
+    };
 
     /// `tool_target` prefers the keys a tool actually uses, in one stable order,
     /// and never returns an empty label.
@@ -858,6 +866,101 @@ mod tests {
             tool_target("bash", &json!({ "command": "" })),
             "bash",
             "an empty value must not become an empty label"
+        );
+    }
+
+    /// The item-driven transcript paints the fixture's rows in the order
+    /// `chat_stream::items` returns them.
+    ///
+    /// What this catches: a painter that appends rows as it finds parts, that
+    /// sorts them, or that drops an item whose text is not the first row.
+    /// Asserting geometry (`y`) rather than sorted text presence is what fails
+    /// when two match arms swap — a set of painted strings is order-blind.
+    /// Running both themes stops a token regression passing on one palette.
+    #[test]
+    fn the_mid_stream_transcript_paints_its_items_in_order() {
+        let size = vec2(1440.0, 900.0);
+        for theme in [ThemeChoice::Dark, ThemeChoice::Light] {
+            let case = format!("mid_stream Session 1440×900 {theme:?}");
+            let capture = Harness::render(&fixtures::mid_stream(), Screen::Session, size, theme);
+
+            // Presence first, so a missing row names itself before the
+            // geometry assertion below asks where it is.
+            capture.assert_drew(
+                &case,
+                1,
+                &[
+                    "Add retries to the push path.",
+                    "retry(|| send())?",
+                    "DIFF · crates/sync/src/push.rs",
+                ],
+            );
+
+            let user = capture
+                .label_center("Add retries to the push path.")
+                .unwrap_or_else(|| panic!("{case}: the user prose is missing"));
+            let tool = capture
+                .label_center("read")
+                .unwrap_or_else(|| panic!("{case}: the `read` tool line is missing"));
+            assert!(
+                user.y < tool.y,
+                "{case}: the user prose painted below the tool line ({user:?} then {tool:?})"
+            );
+
+            let diff = capture
+                .label_center("DIFF · crates/sync/src/push.rs  +4 −1")
+                .unwrap_or_else(|| panic!("{case}: the diff header is missing"));
+            assert!(
+                tool.y < diff.y,
+                "{case}: the tool line painted below the diff row ({tool:?} then {diff:?})"
+            );
+        }
+    }
+
+    /// A session whose messages hold nothing paintable draws the empty hint.
+    ///
+    /// What this catches: `chat_ui` guarding on `messages.is_empty()` instead
+    /// of `items.is_empty()`. With one message whose only part is empty text,
+    /// the old guard would paint its (empty) body and neither assertion below
+    /// holds: the hint must be present, and the fixture's prose must be gone
+    /// (a silent item-list failure would show neither).
+    #[test]
+    fn a_session_with_nothing_paintable_draws_the_nothing_yet_hint() {
+        let mut app = fixtures::mid_stream().app();
+        let session_id = app
+            .selected_session
+            .expect("mid_stream selects its session");
+        app.session.messages = vec![Message {
+            id: MessageId::from_uuid(Uuid::from_u128(90)),
+            session_id,
+            role: MessageRole::Assistant,
+            parts: vec![Part::Text {
+                id: PartId::from_uuid(Uuid::from_u128(91)),
+                text: String::new(),
+            }],
+            author: None,
+            created_at: chrono::Utc::now(),
+        }];
+        app.router.go(Screen::Session);
+
+        let capture =
+            Harness::new(vec2(1440.0, 900.0), ThemeChoice::Dark).settle(|ui| app.frame_ui(ui));
+
+        assert!(
+            capture
+                .texts
+                .iter()
+                .any(|text| text.contains("No messages yet")),
+            "an unpaintable session must draw the empty hint: {:?}",
+            capture.texts
+        );
+        assert!(
+            !capture
+                .texts
+                .iter()
+                .any(|text| text.contains("Add retries")),
+            "the replaced messages must not survive in the frame: {:?}",
+            capture.texts
         );
     }
 }
