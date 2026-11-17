@@ -883,6 +883,39 @@ The `.planning/` tree is committed (codebase map, research, PROJECT.md,
 REQUIREMENTS.md, ROADMAP.md, STATE.md) because `commit_docs` is on and the
 planning is worth reviewing in history alongside the code.
 
+## 2026-11-16 — JetBrains Mono NL faces: what they cost
+
+The client bundles **four full JetBrains Mono NL faces** — Regular, Medium, Bold
+and Italic, the four `assets/fonts/*.ttf` files committed in this phase — rather
+than subsets of them. Subsets would be roughly four times smaller but add a
+pinned font-generation step and a subsetting recipe to the licence obligations;
+full faces need no generation step, keep the provenance trivial (upstream files,
+`OFL.txt` beside them) and the OFL permits either. The cost of that choice is
+measured, not estimated:
+
+| Figure | Bytes | Source |
+|---|---|---|
+| Release `.wasm` before this phase | 15,375,696 | `mbx build -p smutje-client --target wasm32-unknown-unknown --release`, measured before any phase work (`01-RESEARCH.md`) |
+| Release `.wasm` after this phase | **16,262,700** | the same command, measured for this entry |
+| Delta | **+887,004 (+5.77 %)** | 16,262,700 − 15,375,696 |
+| gzip -9 delta of the four faces alone | 410,264 | compressing the four `.ttf` files in isolation (`01-RESEARCH.md`); not the delta of the build |
+| brotli -q11 delta of the four faces alone | 342,352 | the same isolation measurement |
+
+The measured build delta is 47,540 bytes larger than the four faces' 839,464 raw
+bytes, because it also contains the rest of this phase's client code: the type
+scale, the gallery, the glyph probe and the wasm panic hook. So 887,004 is the
+whole phase's wasm cost and an upper bound on the fonts' share; the four faces
+alone are 839,464 raw. What a browser downloads is the compressed figure, which
+is why the two isolation numbers are quoted beside the build delta rather than
+added to it.
+
+Subsetting stays a **separately recorded optimisation, not a requirement**: if
+the served size ever matters, the recipe is `pyftsubset` with
+`--no-hinting --desubroutinize` over Latin, punctuation, arrows and geometric
+shapes — measured in the research at ~53,504 bytes per face, ~210 KB for four —
+and it would be a new entry here with its licence text amended, not a change of
+policy applied silently.
+
 ## 2026-11-17 — Logo refresh: one bust mark, one geometry source
 
 The user supplied a new mark and asked for a full rebrand. It replaces the
