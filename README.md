@@ -4,7 +4,7 @@
 
 <p align="center">
   <img src="assets/branding/smutje-artboard.png" width="820"
-       alt="Smutje, the ship's cook: a friendly chef in a striped shirt with a terminal prompt on his toque">
+       alt="Smutje, the ship's cook: a bust of a friendly chef in a white toque carrying a terminal prompt, with a rust neckerchief">
 </p>
 
 Smutje (German for a ship's cook) is a self-hostable coding-agent harness written

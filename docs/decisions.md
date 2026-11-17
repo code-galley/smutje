@@ -882,3 +882,48 @@ and the history says "spec phase 1". The roadmap states this explicitly.
 The `.planning/` tree is committed (codebase map, research, PROJECT.md,
 REQUIREMENTS.md, ROADMAP.md, STATE.md) because `commit_docs` is on and the
 planning is worth reviewing in history alongside the code.
+
+## 2026-11-17 — Logo refresh: one bust mark, one geometry source
+
+The user supplied a new mark and asked for a full rebrand. It replaces the
+round-faced, full-body chef with an angular bust: rectangular peach face with
+ear tabs, square white toque whose band carries `>_`, rust blush, navy
+moustache, white shoulders with a rust neckerchief.
+
+- The mark is a bust, so the artboard no longer shows a body, apron, ladle, or
+  striped shirt. Those elements are removed from `ui-design.md` §5.3 rather
+  than redrawn, because there is no supplied geometry for them and inventing
+  one would drift from the delivery.
+- The circular badge from the delivery is the emblem (`smutje-emblem.svg`,
+  rendered to a 320 px avatar) and is what the client embeds and the web shell
+  shows at boot. The application icon stays a navy rounded square: platform
+  icon grids expect a square, and a full-bleed disc reads as a floating badge
+  in a dock. The same bust sits on the existing tile and hairline rim.
+- `>_` is stroked geometry in the emblem and the icon, not `<text>`, so no
+  renderer needs JetBrains Mono. The artboard uses `<text>` only for the
+  wordmark, the label, the terminal copy, and the captions.
+- `smutje-emblem.png` is now rendered from a committed SVG source instead of
+  being exported by hand, and `scripts/branding.sh` also renders
+  `smutje-artboard.png` from its SVG, so every committed rendition has a
+  reproducible source.
+- `scripts/branding.sh` assembles `smutje.icns` itself from PNG payloads (with
+  the 824/1024 Big Sur inset) instead of shelling out to macOS `iconutil`. The
+  old branch left a stale `.icns` whenever the script ran off macOS, which
+  would have shipped the previous logo in the macOS bundle.
+
+Deviations taken while re-authoring the mark, all deliberate:
+
+- Bust strokes are navy `#14213d`; the delivery used `#0b1222`, which is off
+  the palette and visually indistinguishable at these sizes.
+- The emblem drops the delivery's inner safe-area mask, which cut the bust
+  10 px above the disc edge, and clips to the circle only, so the shoulders
+  and neckerchief bleed to the bottom arc.
+- The app icon's shoulders are widened to reach the tile edges below the neck;
+  otherwise the bottom corners stay navy. All other bust geometry is 1:1.
+- The 40 px rendition keeps a stroked `>_` instead of the delivery's rust
+  stripe, so the prompt still reads in a favicon.
+- The artboard's old white card is gone and its captions are rewritten: the
+  previous copy described the apron, stripes, and ladle that no longer exist.
+
+`ui-design.md` §5.2/§5.3 and the first-run wireframe now describe the bust;
+`README.md`'s alt text follows the new mark.

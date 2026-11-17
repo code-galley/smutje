@@ -1,13 +1,18 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 <!--
-  Smutje application icon: the avatar from assets/branding/smutje-artboard.svg
-  cropped to a bust and set on a navy rounded-square tile.
+  Smutje application icon: the ship's cook bust set on a navy rounded
+  square tile. The mark is the bust: rectangular toque with the >_ prompt
+  in the band, peach face with ears, closed eyes, rust blush, peach nose,
+  navy moustache and smile, white shoulders with a rust neckerchief. The
+  >_ prompt is two stroked paths, so renderers need no fonts.
 
-  Everything is geometry; no text elements, so renderers need no fonts. The
-  avatar is authored in the artboard's 400-unit space and placed by the single
-  transform on <g id="avatar">. Regenerate the PNG/ICNS/ICO renditions with
-  scripts/branding.sh after editing.
+  Everything is hand authored geometry: no masks, no use references, no unused
+  design-tool export cruft. The whole bust is authored in the mark's own
+  units and placed by the single transform on the bust group. The shoulder
+  shape is the one widened rendition: it reaches the tile edges below the
+  neck so the bottom corners stay white instead of gathering navy wedges.
+  scripts/branding.sh renders this file to the PNG/ICNS/ICO renditions.
 -->
 <svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024"
      viewBox="0 0 1024 1024" role="img" aria-label="Smutje">
@@ -21,38 +26,59 @@
   <!-- Brand navy tile. The 22.37% corner radius matches the macOS icon grid. -->
   <rect width="1024" height="1024" rx="229" ry="229" fill="#14213d"/>
 
-  <g id="avatar" clip-path="url(#tile)" transform="translate(-88 40) scale(3)"
-     fill="none" stroke="#14213d" stroke-width="6" stroke-linejoin="round">
-    <!-- Shoulders. Wider than the artboard's so they reach the tile edges at
-         the crop line instead of leaving navy wedges in the bottom corners. -->
-    <path d="M10,400 L10,330 Q10,262 200,262 Q390,262 390,330 L390,400 Z"
-          fill="#ffffff"/>
+  <g id="avatar" clip-path="url(#tile)">
+  <g id="bust" transform="matrix(3.3 0 0 3.3 -148 -50)">
+    <!-- Shoulders. Wider than the emblem's so they reach the tile edges
+         below the neck instead of leaving navy wedges in the bottom
+         corners; the neckerchief keeps its position under the chin. -->
+    <path d="M10 400 L10 330 Q10 268 200 268 Q390 268 390 330 L390 400 Z"
+          fill="#ffffff" stroke="#14213d" stroke-width="6"/>
     <!-- Neckerchief. -->
-    <path d="M170,262 L230,262 L200,298 Z" fill="#b7410e" stroke-width="4"/>
-    <!-- Toque. -->
-    <circle cx="150" cy="82" r="44" fill="#ffffff"/>
-    <circle cx="250" cy="82" r="44" fill="#ffffff"/>
-    <circle cx="200" cy="62" r="54" fill="#ffffff"/>
+    <path d="M166 266 L234 266 L200 302 Z" fill="#b7410e"/>
+    <!-- Ears. -->
+    <rect x="110" y="176" width="20" height="34" rx="8"
+          fill="#f2c8a0" stroke="#14213d" stroke-width="5"/>
+    <rect x="270" y="176" width="20" height="34" rx="8"
+          fill="#f2c8a0" stroke="#14213d" stroke-width="5"/>
     <!-- Face. -->
-    <circle cx="200" cy="200" r="70" fill="#f2c8a0"/>
-    <!-- Hat band carrying the shell prompt. -->
-    <rect x="128" y="96" width="144" height="56" rx="12" fill="#ffffff"/>
-    <path d="M178,110 L194,124 L178,138" stroke-width="7" stroke-linecap="round"/>
-    <path d="M202,138 L222,138" stroke-width="7" stroke-linecap="round"/>
-    <!-- Eyes, blush, nose, moustache, smile. -->
-    <path d="M163,196 Q174,184 185,196" stroke-linecap="round"/>
-    <path d="M215,196 Q226,184 237,196" stroke-linecap="round"/>
-    <circle cx="158" cy="222" r="9" fill="#b7410e" fill-opacity="0.3" stroke="none"/>
-    <circle cx="242" cy="222" r="9" fill="#b7410e" fill-opacity="0.3" stroke="none"/>
-    <circle cx="200" cy="212" r="10" fill="#e3a77f" stroke="none"/>
-    <path d="M200,224 Q180,214 162,232 Q182,240 200,230 Q218,240 238,232 Q220,214 200,224 Z"
-          fill="#14213d" stroke="none"/>
-    <path d="M186,246 Q200,257 214,246" stroke-width="5" stroke-linecap="round"/>
+    <rect x="124" y="124" width="152" height="136" rx="30"
+          fill="#f2c8a0" stroke="#14213d" stroke-width="6"/>
+    <!-- Toque: crown and band. -->
+    <rect x="128" y="44" width="144" height="62" rx="26"
+          fill="#ffffff" stroke="#14213d" stroke-width="6"/>
+    <rect x="134" y="94" width="132" height="38" rx="8"
+          fill="#ffffff" stroke="#14213d" stroke-width="6"/>
+    <!-- The >_ prompt, two stroked paths. -->
+    <path d="M188.7 107.7 L196 112.2 L188.7 116.7"
+          fill="none" stroke="#14213d" stroke-width="2.6"
+          stroke-linecap="butt" stroke-linejoin="bevel"/>
+    <path d="M200 123.85 L213.9 123.85"
+          fill="none" stroke="#14213d" stroke-width="2.4"
+          stroke-linecap="butt"/>
+    <!-- Closed eyes. -->
+    <path d="M151 188 Q163 174 175 188"
+          fill="none" stroke="#14213d" stroke-width="6" stroke-linecap="round"/>
+    <path d="M225 188 Q237 174 249 188"
+          fill="none" stroke="#14213d" stroke-width="6" stroke-linecap="round"/>
+    <!-- Rust blush tabs. -->
+    <rect x="140" y="204" width="20" height="11" rx="5"
+          fill="#b7410e" fill-opacity="0.35"/>
+    <rect x="240" y="204" width="20" height="11" rx="5"
+          fill="#b7410e" fill-opacity="0.35"/>
+    <!-- Nose. -->
+    <rect x="190" y="192" width="20" height="18" rx="8" fill="#e3a77f"/>
+    <!-- Moustache. -->
+    <path d="M200 214 Q178 206 158 220 L162 230 Q182 228 200 222
+             Q218 228 238 230 L242 220 Q222 206 200 214 Z" fill="#14213d"/>
+    <!-- Smile. -->
+    <path d="M184 238 Q200 250 216 238"
+          fill="none" stroke="#14213d" stroke-width="5" stroke-linecap="round"/>
+  </g>
   </g>
 
-  <!-- Inner rim. The navy tile would otherwise dissolve into a dark dock or a
-       dark wallpaper; this keeps the icon's silhouette readable there without
-       lightening the ground. -->
+  <!-- Inner rim. The navy tile would otherwise dissolve into a dark dock
+       or a dark wallpaper; this keeps the icon's silhouette readable
+       there without lightening the ground. -->
   <rect x="3" y="3" width="1018" height="1018" rx="226" ry="226"
         fill="none" stroke="#2c3b60" stroke-width="6"/>
 </svg>

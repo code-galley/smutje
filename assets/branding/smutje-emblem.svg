@@ -1,0 +1,79 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+<!--
+  Smutje emblem: the ship's cook as a bust on a navy disc.
+
+  The mark is the bust: a white rectangular toque whose band carries the
+  >_ shell prompt, a peach rectangular face with ears, closed curved eyes,
+  rust blush tabs, a peach nose, a navy moustache and a small smile, white
+  shoulders with a rust neckerchief. Angular, thick navy outlines. The >_
+  prompt is two stroked paths, so no font is ever needed to render it.
+
+  The avatar is clipped to the disc and the shoulders are left to bleed
+  off the bottom edge, where the disc cuts them. Everything is hand
+  authored geometry: no masks, no use references, no design-tool export cruft.
+  scripts/branding.sh renders this file to smutje-emblem.png; it also
+  renders smutje-app-icon.svg (the tile icon) and smutje-artboard.svg
+  (the README artboard).
+-->
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256"
+     viewBox="0 0 256 256" role="img" aria-label="Smutje">
+  <title>Smutje</title>
+  <defs>
+    <clipPath id="disc"><circle cx="128" cy="128" r="128"/></clipPath>
+  </defs>
+
+  <!-- Brand navy disc with the bust clipped to it. -->
+  <g id="emblem" clip-path="url(#disc)">
+    <circle cx="128" cy="128" r="128" fill="#14213d"/>
+
+    <!-- The bust, rebased from the supplied 320px emblem to this 256px
+         canvas. One transform carries the whole bust. -->
+    <g id="bust"
+       transform="matrix(0.888889 0 0 0.888889 -49.778 -18.667)">
+    <!-- Shoulders (bleed off the bottom edge of the disc). -->
+    <rect x="118" y="268" width="164" height="60" rx="24"
+          fill="#ffffff" stroke="#14213d" stroke-width="6"/>
+    <!-- Neckerchief. -->
+    <path d="M166 266 L234 266 L200 302 Z" fill="#b7410e"/>
+    <!-- Ears. -->
+    <rect x="110" y="176" width="20" height="34" rx="8"
+          fill="#f2c8a0" stroke="#14213d" stroke-width="5"/>
+    <rect x="270" y="176" width="20" height="34" rx="8"
+          fill="#f2c8a0" stroke="#14213d" stroke-width="5"/>
+    <!-- Face. -->
+    <rect x="124" y="124" width="152" height="136" rx="30"
+          fill="#f2c8a0" stroke="#14213d" stroke-width="6"/>
+    <!-- Toque: crown and band. -->
+    <rect x="128" y="44" width="144" height="62" rx="26"
+          fill="#ffffff" stroke="#14213d" stroke-width="6"/>
+    <rect x="134" y="94" width="132" height="38" rx="8"
+          fill="#ffffff" stroke="#14213d" stroke-width="6"/>
+    <!-- The >_ prompt, two stroked paths. -->
+    <path d="M188.7 107.7 L196 112.2 L188.7 116.7"
+          fill="none" stroke="#14213d" stroke-width="2.6"
+          stroke-linecap="butt" stroke-linejoin="bevel"/>
+    <path d="M200 123.85 L213.9 123.85"
+          fill="none" stroke="#14213d" stroke-width="2.4"
+          stroke-linecap="butt"/>
+    <!-- Closed eyes. -->
+    <path d="M151 188 Q163 174 175 188"
+          fill="none" stroke="#14213d" stroke-width="6" stroke-linecap="round"/>
+    <path d="M225 188 Q237 174 249 188"
+          fill="none" stroke="#14213d" stroke-width="6" stroke-linecap="round"/>
+    <!-- Rust blush tabs. -->
+    <rect x="140" y="204" width="20" height="11" rx="5"
+          fill="#b7410e" fill-opacity="0.35"/>
+    <rect x="240" y="204" width="20" height="11" rx="5"
+          fill="#b7410e" fill-opacity="0.35"/>
+    <!-- Nose. -->
+    <rect x="190" y="192" width="20" height="18" rx="8" fill="#e3a77f"/>
+    <!-- Moustache. -->
+    <path d="M200 214 Q178 206 158 220 L162 230 Q182 228 200 222
+             Q218 228 238 230 L242 220 Q222 206 200 214 Z" fill="#14213d"/>
+    <!-- Smile. -->
+    <path d="M184 238 Q200 250 216 238"
+          fill="none" stroke="#14213d" stroke-width="5" stroke-linecap="round"/>
+    </g>
+  </g>
+</svg>

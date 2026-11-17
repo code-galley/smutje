@@ -188,18 +188,28 @@ Full-width OpenCode-style conversation; reachable from the session view and as i
 - App: **Smutje** (German for a ship's cook). Written lowercase in the wordmark: `smutje` followed by a solid block cursor in accent.
 - GitHub organisation: **code-galley** (the galley is where the Smutje cooks). Tagline: "home of smutje, the ship's cook".
 
-### 5.2 App icon (pick one; current favourite A)
+### 5.2 App icon
+
+Shipped: the avatar bust (§5.3) on the navy tile. The three sketches below are kept
+for history; the shape rule is the one that survived.
 
 - A · Porthole prompt: a thick navy ring with 8 rivets, `>_` prompt inside in accent. Reads best at small sizes.
 - B · Anchor ladle: anchor whose top ring is a filled ladle bowl in accent.
 - C · Code pot: cooking pot with three curly steam wisps in accent.
-- App icon: dark rounded square (radius ≈ 22% of size), symbol in cream `#F4F1EA` with accent details.
+- App icon: navy rounded square (radius ≈ 22% of size) carrying the avatar bust; the mark keeps its cream, peach, and rust details on the tile.
 
 ### 5.3 Character (mascot and avatar)
 
-Smutje is a friendly cartoon ship's cook: puffy white chef's hat (three circles + band) with `>_` stitched on the band in accent, round peach face (`#F2C8A0`), closed happy eyes, rosy accent cheeks, navy mustache, small smile, white sailor shirt with navy horizontal stripes, accent neckerchief, cream apron with `$_` on the pocket, holding a ladle with an accent bowl. Outlines navy, 5–6 px at 400 px height.
+Smutje is a friendly cartoon ship's cook drawn as a bust: white rectangular toque
+with a band carrying the `>_` shell prompt, peach rectangular face (`#F2C8A0`,
+30 px corner radius at 400 px height) with ears, closed curved eyes, rust blush
+tabs, peach nose, navy mustache and a small smile, white shoulders with a rust
+neckerchief. Angular, thick navy outlines (6 px at 400 px height). There is no
+body below the shoulders, and no apron or ladle: the mark is the bust.
 
-Avatar crops: round navy background, head and hat only. At 40 px simplify to hat, accent band, face and mustache. Use the avatar for the agent in chat (where the "S" avatar is today), notifications, and the GitHub/Bluesky profile.
+Avatar crops: circular navy field, head and hat only. At 40 px simplify to toque
+band, face and mustache. Use the avatar for the agent in chat (where the "S"
+avatar is today), notifications, and the GitHub/Bluesky profile.
 
 ### 5.4 code-galley logo
 
@@ -414,8 +424,8 @@ Each screen below has an ASCII wireframe (layout and copy) and, in Appendix A, t
 │          ┌──────────────────────────────────────┬───────────────────────────────────────┐        │
 │          │                                      │ (1 Sign in)(2 Provider)(3 Sandbox)    │        │
 │          │        [ Smutje character ]          │ (4 Project)(5 Make it yours)          │        │
-│          │     chef's hat with >_, mustache,    │ Server                                │        │
-│          │     striped shirt, rust neckerchief  │ [https://smutje.code-galley.dev     ] │        │
+│          │     toque with >_, mustache,         │ Server                                │        │
+│          │     bust, rust neckerchief           │ [https://smutje.code-galley.dev     ] │        │
 │          │                                      │ Your AT Protocol handle               │        │
 │          │        Ahoy, I'm Smutje.             │ [you.bsky.social                    ] │        │
 │          │  Your ship's cook for code. Sign in, │ [      Continue with handle         ] │        │
