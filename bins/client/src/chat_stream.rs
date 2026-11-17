@@ -31,13 +31,15 @@ use crate::reducer::SessionState;
 /// The identity of one painted row.
 ///
 /// A part id is stable from a part's first delta through its commit (D-39), so
-/// `push_id(item.key())` keeps per-item egui state across a commit. This plan
-/// declares exactly one variant; plan 04 adds the compaction anchor in the same
-/// edit that constructs it.
+/// `push_id(item.key())` keeps per-item egui state across a commit. A
+/// compaction marker has no part: it is keyed by its own index into
+/// [`SessionState::compacted`], which is stable for as long as the marker is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ItemKey {
     /// A row derived from one protocol part.
     Part(PartId),
+    /// A row derived from the compaction marker at this index.
+    Compaction(usize),
 }
 
 /// The header facts of the message an item belongs to.
@@ -81,8 +83,9 @@ pub struct ToolResultRef<'a> {
 
 /// One row of the transcript.
 ///
-/// D-41's sixth variant, the compaction-marker row, arrives in plan 04 together
-/// with the reducer anchor it reads.
+/// D-41's sixth variant, the compaction-marker row, is a history item: its
+/// position is the one [`SessionState::compacted`]'s anchor names, never a
+/// painter-side guess.
 #[derive(Debug, Clone)]
 pub enum StreamItem<'a> {
     /// A message's prose; `message.role` decides the ground it paints on.
@@ -142,6 +145,20 @@ pub enum StreamItem<'a> {
         /// Removed lines.
         deletions: u32,
     },
+    /// A compaction boundary: the summary that replaced older messages (D-41).
+    ///
+    /// It is an item, not chrome, so it paints immediately before the message it
+    /// preceded — or at the end when nothing followed. The reducer stamped that
+    /// position (`CompactionMarker::before` in `reducer`); the painter never
+    /// infers it.
+    CompactionMarker {
+        /// Row identity.
+        key: ItemKey,
+        /// The summary that replaced the removed messages.
+        summary: &'a str,
+        /// How many older messages the summary stands in for.
+        removed_messages: u32,
+    },
 }
 
 impl<'a> StreamItem<'a> {
@@ -153,14 +170,16 @@ impl<'a> StreamItem<'a> {
             | Self::Thinking { key, .. }
             | Self::ToolRun { key, .. }
             | Self::OrphanResult { key, .. }
-            | Self::FileDiff { key, .. } => *key,
+            | Self::FileDiff { key, .. }
+            | Self::CompactionMarker { key, .. } => *key,
         }
     }
 
     /// The message this row belongs to.
     ///
-    /// Every variant in this plan is message-bearing; the `Option` is the
-    /// type-level place plan 04's compaction marker returns `None`.
+    /// Every message-bearing variant returns `Some`; a compaction marker sits
+    /// between messages, so it returns `None` — which is why the painter treats
+    /// it as starting no message header.
     #[must_use]
     pub fn message(&self) -> Option<MessageRef<'a>> {
         match self {
@@ -169,6 +188,7 @@ impl<'a> StreamItem<'a> {
             | Self::ToolRun { message, .. }
             | Self::OrphanResult { message, .. }
             | Self::FileDiff { message, .. } => Some(*message),
+            Self::CompactionMarker { .. } => None,
         }
     }
 }
@@ -229,6 +249,18 @@ pub fn items(state: &SessionState) -> Vec<StreamItem<'_>> {
     }
 
     // Second pass: emit one item per paintable part, at its own position.
+    //
+    // A compaction marker's position is the message the reducer anchored it to
+    // (`CompactionMarker::before`), so the anchor table is built once and the
+    // markers are emitted before that message's own items. The `Vec` preserves
+    // `compacted` order, so two markers on one message stay in arrival order.
+    let mut anchors: HashMap<MessageId, Vec<usize>> = HashMap::new();
+    for (index, marker) in state.compacted.iter().enumerate() {
+        if let Some(before) = marker.before {
+            anchors.entry(before).or_default().push(index);
+        }
+    }
+
     let mut items = Vec::new();
     for message in &state.messages {
         let message_ref = MessageRef {
@@ -240,6 +272,15 @@ pub fn items(state: &SessionState) -> Vec<StreamItem<'_>> {
                 .as_ref()
                 .and_then(|author| author.display_name.as_deref()),
         };
+        if let Some(indices) = anchors.get(&message.id) {
+            for index in indices {
+                items.push(StreamItem::CompactionMarker {
+                    key: ItemKey::Compaction(*index),
+                    summary: &state.compacted[*index].summary,
+                    removed_messages: state.compacted[*index].removed_messages,
+                });
+            }
+        }
         for part in &message.parts {
             match part {
                 Part::Text { id, text } => {
@@ -318,6 +359,19 @@ pub fn items(state: &SessionState) -> Vec<StreamItem<'_>> {
             }
         }
     }
+
+    // A marker with nothing after it is still a fact about the log — "compacted,
+    // then nothing happened" — so it belongs at the end of the transcript, not
+    // hidden. Index order keeps several such markers in arrival order.
+    for (index, marker) in state.compacted.iter().enumerate() {
+        if marker.before.is_none() {
+            items.push(StreamItem::CompactionMarker {
+                key: ItemKey::Compaction(index),
+                summary: &marker.summary,
+                removed_messages: marker.removed_messages,
+            });
+        }
+    }
     items
 }
 
@@ -346,6 +400,7 @@ mod tests {
     use uuid::Uuid;
 
     use super::*;
+    use crate::reducer::CompactionMarker;
 
     fn ts() -> DateTime<Utc> {
         Utc.with_ymd_and_hms(2026, 11, 10, 12, 0, 0)
@@ -412,6 +467,14 @@ mod tests {
             output: output.to_owned(),
             is_error: false,
             metadata: None,
+        }
+    }
+
+    fn compaction(summary: &str, removed_messages: u32, before: Option<u128>) -> CompactionMarker {
+        CompactionMarker {
+            summary: summary.to_owned(),
+            removed_messages,
+            before: before.map(|id| MessageId::from_uuid(Uuid::from_u128(id))),
         }
     }
 
@@ -646,6 +709,7 @@ mod tests {
                 StreamItem::ToolRun { .. } => "tool-run",
                 StreamItem::OrphanResult { .. } => "orphan",
                 StreamItem::FileDiff { .. } => "file-diff",
+                StreamItem::CompactionMarker { .. } => "compaction",
             })
             .collect();
         assert_eq!(
@@ -737,6 +801,107 @@ mod tests {
         assert!(
             matches!(recommitted, StreamItem::Thinking { .. }),
             "the same item must have flipped from Prose to Thinking: {committed:?}"
+        );
+    }
+
+    /// A marker is emitted immediately before the message it preceded — by
+    /// index and variant, because presence alone cannot fail a reordering
+    /// (T-03-12).
+    #[test]
+    fn a_compaction_marker_lands_immediately_before_its_message() {
+        let mut state = state(vec![
+            message(1, MessageRole::User, vec![text(10, "before")]),
+            message(2, MessageRole::Assistant, vec![text(11, "after")]),
+        ]);
+        state.compacted = vec![compaction("Earlier: twelve messages.", 12, Some(2))];
+
+        let items = items(&state);
+        assert_eq!(
+            items.len(),
+            3,
+            "the marker must be a row of its own: {items:?}"
+        );
+        assert!(
+            matches!(items[1], StreamItem::CompactionMarker { .. }),
+            "the marker must sit between the two messages: {items:?}"
+        );
+        assert_eq!(
+            items[1].key(),
+            ItemKey::Compaction(0),
+            "the marker is keyed by its index in `compacted`: {items:?}"
+        );
+        assert_eq!(
+            items[2].key(),
+            ItemKey::Part(part(11)),
+            "the message it preceded must come immediately after it: {items:?}"
+        );
+    }
+
+    /// A marker with nothing after it belongs at the end: "compacted, then
+    /// nothing happened" is a fact about the log, not a reason to hide it.
+    #[test]
+    fn a_marker_with_nothing_after_it_lands_at_the_end() {
+        let mut state = state(vec![message(
+            1,
+            MessageRole::User,
+            vec![text(10, "before")],
+        )]);
+        state.compacted = vec![compaction("Earlier: nothing followed.", 3, None)];
+
+        let items = items(&state);
+        assert_eq!(items.len(), 2, "the marker must still paint: {items:?}");
+        assert!(
+            matches!(items[1], StreamItem::CompactionMarker { .. }),
+            "an unanchored marker must land last: {items:?}"
+        );
+    }
+
+    /// Two markers anchored to one message keep their arrival order, which is
+    /// what the `Vec` in the anchor table exists for.
+    #[test]
+    fn two_markers_on_one_message_keep_their_arrival_order() {
+        let mut state = state(vec![
+            message(1, MessageRole::User, vec![text(10, "before")]),
+            message(2, MessageRole::Assistant, vec![text(11, "after")]),
+        ]);
+        state.compacted = vec![
+            compaction("first compaction", 2, Some(2)),
+            compaction("second compaction", 5, Some(2)),
+        ];
+
+        let items = items(&state);
+        assert_eq!(items.len(), 4, "both markers must paint: {items:?}");
+        assert_eq!(items[1].key(), ItemKey::Compaction(0));
+        assert_eq!(items[2].key(), ItemKey::Compaction(1));
+        let StreamItem::CompactionMarker { summary, .. } = &items[1] else {
+            panic!("the first row must be a marker: {items:?}");
+        };
+        assert_eq!(*summary, "first compaction");
+    }
+
+    /// A marker belongs to no message, which is what stops the painter drawing
+    /// a message header above it.
+    #[test]
+    fn a_compaction_marker_has_no_message() {
+        let mut state = state(vec![message(
+            1,
+            MessageRole::User,
+            vec![text(10, "before")],
+        )]);
+        state.compacted = vec![compaction("Earlier: twelve messages.", 12, Some(1))];
+
+        let items = items(&state);
+        assert!(
+            matches!(items[0], StreamItem::CompactionMarker { .. }),
+            "the marker precedes the message it is anchored to: {items:?}"
+        );
+        assert!(
+            items[0].message().is_none(),
+            "a marker sits between messages and carries none: {items:?}"
+        );
+        assert!(
+            items[1].message().is_some(),
+            "the message after it still carries its own header facts: {items:?}"
         );
     }
 

@@ -198,9 +198,10 @@ impl ClientApp {
         }
 
         ui.add_space(space::P8);
-        self.compaction_ui(ui, &colors);
+        // D-41: the prompt is chrome outside the scroll area, pinned above the
+        // composer, because the one thing a user must answer cannot be
+        // something they have to hunt for.
         self.permissions_ui(ui, &colors);
-        self.todos_ui(ui, &colors);
 
         Panel::bottom("smutje-composer")
             .resizable(false)
@@ -221,45 +222,6 @@ impl ClientApp {
                 // Keep the last message clear of the composer edge.
                 ui.add_space(space::P12);
             });
-    }
-
-    fn compaction_ui(&self, ui: &mut Ui, colors: &Colors) {
-        if self.session.compacted.is_empty() {
-            return;
-        }
-        let latest = self.session.compacted.last();
-        CollapsingHeader::new(
-            RichText::new(format!(
-                "CONTEXT COMPACTED · {} marker(s)",
-                self.session.compacted.len()
-            ))
-            .small()
-            .color(colors.warning),
-        )
-        .id_salt("compaction-banner")
-        .default_open(false)
-        .show(ui, |ui| {
-            if let Some(marker) = latest {
-                hint(
-                    ui,
-                    &format!(
-                        "{} older messages replaced with a summary:",
-                        marker.removed_messages
-                    ),
-                    colors,
-                );
-                ui.add(
-                    Label::new(
-                        RichText::new(&marker.summary)
-                            .small()
-                            .color(colors.text_muted)
-                            .italics(),
-                    )
-                    .wrap(),
-                );
-            }
-        });
-        ui.add_space(space::P4);
     }
 
     fn permissions_ui(&mut self, ui: &mut Ui, colors: &Colors) {
@@ -318,50 +280,6 @@ impl ClientApp {
                 });
             ui.add_space(space::P8);
         }
-    }
-
-    fn todos_ui(&self, ui: &mut Ui, colors: &Colors) {
-        if self.session.todos.is_empty() {
-            return;
-        }
-        let done = self
-            .session
-            .todos
-            .iter()
-            .filter(|todo| todo.is_closed())
-            .count();
-        CollapsingHeader::new(
-            RichText::new(format!(
-                "TODOS · {done}/{} complete",
-                self.session.todos.len()
-            ))
-            .small()
-            .strong()
-            .color(colors.text),
-        )
-        .id_salt("session-todos")
-        .default_open(true)
-        .show(ui, |ui| {
-            for todo in &self.session.todos {
-                ui.horizontal_wrapped(|ui| {
-                    let color = match todo.status.as_str() {
-                        "completed" => colors.text_muted,
-                        "in_progress" => colors.accent,
-                        "cancelled" => colors.text_muted,
-                        _ => colors.text,
-                    };
-                    ui.label(RichText::new(todo.glyph()).monospace().small().color(color));
-                    let mut text = RichText::new(&todo.content).small().color(color);
-                    if todo.is_closed() {
-                        text = text.strikethrough();
-                    }
-                    ui.label(text);
-                    primitives::chip(ui, &todo.priority, colors.text_muted, colors.bg_panel);
-                });
-                ui.add_space(space::P2);
-            }
-        });
-        ui.add_space(space::P4);
     }
 
     fn composer_ui(&mut self, ui: &mut Ui, colors: &Colors) {
@@ -635,6 +553,13 @@ impl ClientApp {
                     crate::ui::diff::show_patch(ui, patch, self.persisted.compact_diffs, colors);
                 });
             }
+            StreamItem::CompactionMarker {
+                summary,
+                removed_messages,
+                ..
+            } => {
+                self.compaction_marker_ui(ui, summary, *removed_messages, colors);
+            }
         }
     }
 
@@ -740,17 +665,13 @@ impl ClientApp {
     /// A result whose call is genuinely absent (D-40).
     ///
     /// It names no call id and offers no affordance: the call is absent, not
-    /// merely late.
+    /// merely late. The row reads as "a result arrived with no call", which is
+    /// the fact — never as a call block with a missing header.
     fn orphan_result_ui(&self, ui: &mut Ui, result: &ToolResultRef<'_>, colors: &Colors) {
         primitives::card(colors).show(ui, |ui| {
             ui.horizontal(|ui| {
                 primitives::chip(ui, "RESULT WITHOUT A CALL", colors.warning, colors.bg_panel);
-                ui.label(
-                    RichText::new(result.tool)
-                        .small()
-                        .strong()
-                        .color(colors.text),
-                );
+                primitives::chip(ui, result.tool, colors.text, colors.bg_panel);
             });
             ui.add_space(space::P4);
             ui.add(
@@ -758,12 +679,44 @@ impl ClientApp {
                     RichText::new(truncate_text(result.output, 12_000))
                         .small()
                         .monospace()
-                        .color(colors.text),
+                        .color(if result.is_error {
+                            colors.danger
+                        } else {
+                            colors.text_muted
+                        }),
                 )
                 .selectable(true)
                 .wrap(),
             );
         });
+    }
+
+    /// A compaction boundary in the transcript (D-41, T-03-12).
+    ///
+    /// One line, not a collapsing header: a marker is a boundary, not content to
+    /// explore. The summary is painted verbatim and untruncated — it is the one
+    /// sentence that explains why history is missing (T-03-14).
+    fn compaction_marker_ui(
+        &self,
+        ui: &mut Ui,
+        summary: &str,
+        removed_messages: u32,
+        colors: &Colors,
+    ) {
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = space::P4;
+            ui.label(RichText::new("─").small().color(colors.border));
+            ui.label(
+                RichText::new(format!(
+                    "CONTEXT COMPACTED · {removed_messages} older messages"
+                ))
+                .small()
+                .color(colors.warning),
+            );
+            ui.label(RichText::new("─").small().color(colors.border));
+        });
+        ui.add(Label::new(RichText::new(summary).small().color(colors.text_muted)).wrap());
+        ui.add_space(space::P4);
     }
 }
 
@@ -965,6 +918,259 @@ mod tests {
                 .iter()
                 .any(|text| text.contains("Add retries")),
             "the replaced messages must not survive in the frame: {:?}",
+            capture.texts
+        );
+    }
+
+    /// The compaction marker paints **between** the messages it preceded.
+    ///
+    /// What this catches: a marker appended at the end (the pre-plan 04 reducer
+    /// had no anchor), a marker left as the deleted `compaction_ui` banner, and
+    /// a marker painted as a collapsing header above everything. A banner would
+    /// put it **above** the user message, so the lower bound is the assertion
+    /// that proves the banner is gone (T-03-12). Both themes, because a token
+    /// change must not pass one palette.
+    #[test]
+    fn the_compaction_marker_sits_between_the_messages_it_precedes() {
+        let size = vec2(1440.0, 900.0);
+        for theme in [ThemeChoice::Dark, ThemeChoice::Light] {
+            let case = format!("compacted Session 1440×900 {theme:?}");
+            let capture = Harness::render(&fixtures::compacted(), Screen::Session, size, theme);
+
+            let user = capture
+                .label_center("Add retries to the push path.")
+                .unwrap_or_else(|| {
+                    panic!("{case}: the user prose is missing: {:?}", capture.texts)
+                });
+            let agent = capture
+                .label_center("I'll wrap push() in a retry with exponential backoff.")
+                .unwrap_or_else(|| {
+                    panic!("{case}: the agent prose is missing: {:?}", capture.texts)
+                });
+            let marker_text = capture
+                .texts
+                .iter()
+                .find(|text| text.contains("CONTEXT COMPACTED"))
+                .unwrap_or_else(|| {
+                    panic!("{case}: the marker line is missing: {:?}", capture.texts)
+                })
+                .clone();
+            let marker = capture
+                .label_center(&marker_text)
+                .unwrap_or_else(|| panic!("{case}: the marker line {marker_text:?} has no centre"));
+
+            assert!(
+                user.y < marker.y,
+                "{case}: the marker painted above the user message it followed ({user:?} then {marker:?}) — the retired banner is back"
+            );
+            assert!(
+                marker.y < agent.y,
+                "{case}: the marker painted below the message it preceded ({marker:?} then {agent:?})"
+            );
+        }
+    }
+
+    /// An orphan result paints where it arrived, as its own row, and never
+    /// exposes a call id the user cannot act on.
+    ///
+    /// What this catches: appending the orphan to the end (it is the fourth
+    /// message, below the diff row), hiding it, or dressing it up as a call by
+    /// printing `call-missing` (T-03-13).
+    #[test]
+    fn an_orphan_result_paints_where_it_arrived() {
+        let size = vec2(1440.0, 900.0);
+        let case = "orphan_result Session 1440×900 Dark";
+        let capture = Harness::render(
+            &fixtures::orphan_result(),
+            Screen::Session,
+            size,
+            ThemeChoice::Dark,
+        );
+
+        capture.assert_drew(case, 1, &["RESULT WITHOUT A CALL", "4 matches in 2 files"]);
+
+        let diff = capture
+            .label_center("DIFF · crates/sync/src/push.rs  +4 −1")
+            .unwrap_or_else(|| {
+                panic!(
+                    "{case}: the file-diff header is missing: {:?}",
+                    capture.texts
+                )
+            });
+        let orphan = capture
+            .label_center("4 matches in 2 files")
+            .unwrap_or_else(|| {
+                panic!(
+                    "{case}: the orphan's output is missing: {:?}",
+                    capture.texts
+                )
+            });
+        assert!(
+            diff.y < orphan.y,
+            "{case}: the orphan painted above the item before it ({diff:?} then {orphan:?})"
+        );
+        assert!(
+            !capture
+                .texts
+                .iter()
+                .any(|text| text.contains("call-missing")),
+            "{case}: the orphan exposes a call id the user cannot act on: {:?}",
+            capture.texts
+        );
+    }
+
+    /// A pending permission prompt stays above the composer.
+    ///
+    /// What this catches: moving `permissions_ui` into the item loop, where the
+    /// prompt would scroll away with the history. The prompt is painted before
+    /// the composer panel claims the bottom, so this holds; if that changes, the
+    /// assertion inverts (D-41).
+    #[test]
+    fn a_pending_permission_stays_out_of_the_scroll_area() {
+        let size = vec2(1440.0, 900.0);
+        let case = "permission_pending Session 1440×900 Dark";
+        let capture = Harness::render(
+            &fixtures::permission_pending(),
+            Screen::Session,
+            size,
+            ThemeChoice::Dark,
+        );
+
+        let prompt = capture
+            .label_center("Run the test suite?")
+            .unwrap_or_else(|| panic!("{case}: the prompt is missing: {:?}", capture.texts));
+        // `section_label` uppercases, so the composer's own heading paints MESSAGE.
+        let composer = capture.label_center("MESSAGE").unwrap_or_else(|| {
+            panic!(
+                "{case}: the composer heading is missing: {:?}",
+                capture.texts
+            )
+        });
+        assert!(
+            prompt.y < composer.y,
+            "{case}: the permission prompt painted below the composer ({prompt:?} then {composer:?})"
+        );
+    }
+
+    /// A resolved bash call paints a shell block in place, above the orphan that
+    /// arrived after it.
+    ///
+    /// What this catches: a call that stays a one-line `ToolLine` after its
+    /// result lands, or a shell block appended after the later message. This is
+    /// criterion 1's "resolves into … a shell block with its result" as a frame
+    /// fact: the row the user watched while the call ran is the row that now
+    /// carries the output.
+    #[test]
+    fn a_resolved_bash_call_paints_a_shell_block_in_place() {
+        let size = vec2(1440.0, 900.0);
+        let case = "orphan_result Session 1440×900 Dark shell block";
+        let capture = Harness::render(
+            &fixtures::orphan_result(),
+            Screen::Session,
+            size,
+            ThemeChoice::Dark,
+        );
+
+        capture.assert_drew(
+            case,
+            1,
+            &["cargo test -p smutje-sync", "test result: ok. 12 passed"],
+        );
+
+        let shell = capture
+            .label_center("cargo test -p smutje-sync")
+            .unwrap_or_else(|| {
+                panic!(
+                    "{case}: the shell block's command is missing: {:?}",
+                    capture.texts
+                )
+            });
+        let orphan = capture
+            .label_center("4 matches in 2 files")
+            .unwrap_or_else(|| {
+                panic!(
+                    "{case}: the orphan is missing: {:?}/{:?}",
+                    capture.texts, shell
+                )
+            });
+        assert!(
+            shell.y < orphan.y,
+            "{case}: the shell block painted below the orphan that arrived later ({shell:?} then {orphan:?})"
+        );
+    }
+
+    /// The transcript renders agent prose instead of echoing its markdown.
+    ///
+    /// Criterion 3's in-transcript proof: plan 02 proved the renderer by calling
+    /// `markdown::show_text` directly, and plan 03 gave `mid_stream` a
+    /// markdown-bearing part; only this wiring test distinguishes rendered from
+    /// echoed. What it catches: unwiring `markdown::show_text` from `paint_item`
+    /// (the `**` survives), or a renderer that swallowed non-agent prose (the
+    /// user message disappears). Both themes.
+    #[test]
+    fn the_agent_prose_in_mid_stream_is_rendered_not_echoed() {
+        let size = vec2(1440.0, 900.0);
+        for theme in [ThemeChoice::Dark, ThemeChoice::Light] {
+            let case = format!("mid_stream Session 1440×900 {theme:?} markdown");
+            let capture = Harness::render(&fixtures::mid_stream(), Screen::Session, size, theme);
+
+            assert!(
+                capture.texts.iter().any(|text| text.contains("Plan:")),
+                "{case}: the rendered agent prose is missing: {:?}",
+                capture.texts
+            );
+            assert!(
+                !capture.texts.iter().any(|text| text.contains("**")),
+                "{case}: raw markdown survived a frame, so the prose is echoed: {:?}",
+                capture.texts
+            );
+            assert!(
+                capture
+                    .texts
+                    .iter()
+                    .any(|text| text.contains("Add retries to the push path.")),
+                "{case}: the user's own prose is painted by the same renderer and must survive: {:?}",
+                capture.texts
+            );
+        }
+    }
+
+    /// An edit call paints a tool card fed by its live diff.
+    ///
+    /// The `Card` arm is the one criterion 1 names and no other test reaches it.
+    /// What this catches: an empty card body, `counts(0, 0)` instead of the live
+    /// numbers, or a text body in place of the diff — the exact `edit` chip plus
+    /// the `+4`/`−1` labels from `diff_counts` and the patch line that exists
+    /// only in this fixture's `SAMPLE_EDIT_PATCH` all have to paint.
+    #[test]
+    fn an_edit_call_paints_a_tool_card_from_its_live_diff() {
+        let size = vec2(1440.0, 900.0);
+        let case = "diff_card Session 1440×900 Dark";
+        let capture = Harness::render(
+            &fixtures::diff_card(),
+            Screen::Session,
+            size,
+            ThemeChoice::Dark,
+        );
+
+        assert!(
+            capture.texts.iter().any(|text| text == "edit"),
+            "{case}: the card's tag chip is missing: {:?}",
+            capture.texts
+        );
+        for count in ["+4", "−1"] {
+            assert!(
+                capture.texts.iter().any(|text| text == count),
+                "{case}: the live diff's {count} count is missing (a zero count is skipped): {:?}",
+                capture.texts
+            );
+        }
+        assert!(
+            capture
+                .texts
+                .iter()
+                .any(|text| text.contains("retry_forever();")),
+            "{case}: the live diff's unique added line is missing: {:?}",
             capture.texts
         );
     }

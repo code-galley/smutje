@@ -79,43 +79,43 @@ const CASES: [Case; 5] = [
 /// moment a label changes.
 ///
 /// ```text
-/// empty Projects 1440×900 Desktop Dark: 35
-/// mid_stream Session 1440×900 Desktop Dark: 53
-/// settings Settings 1440×900 Desktop Dark: 48
-/// empty AgentChat 1440×900 Desktop Dark: 33
-/// empty FirstRun 1440×900 Desktop Dark: 33
-/// empty Projects 1440×900 Desktop Light: 35
-/// mid_stream Session 1440×900 Desktop Light: 53
-/// settings Settings 1440×900 Desktop Light: 48
-/// empty AgentChat 1440×900 Desktop Light: 33
-/// empty FirstRun 1440×900 Desktop Light: 33
-/// empty Projects 1280×720 Desktop Dark: 35
-/// mid_stream Session 1280×720 Desktop Dark: 52
-/// settings Settings 1280×720 Desktop Dark: 48
-/// empty AgentChat 1280×720 Desktop Dark: 33
-/// empty FirstRun 1280×720 Desktop Dark: 33
-/// empty Projects 1280×720 Desktop Light: 35
-/// mid_stream Session 1280×720 Desktop Light: 52
-/// settings Settings 1280×720 Desktop Light: 48
-/// empty AgentChat 1280×720 Desktop Light: 33
-/// empty FirstRun 1280×720 Desktop Light: 33
-/// empty Projects 900×900 Desktop Dark: 35
-/// mid_stream Session 900×900 Desktop Dark: 50
-/// settings Settings 900×900 Desktop Dark: 40
-/// empty AgentChat 900×900 Desktop Dark: 33
-/// empty FirstRun 900×900 Desktop Dark: 33
-/// empty Projects 900×900 Desktop Light: 35
-/// mid_stream Session 900×900 Desktop Light: 50
-/// settings Settings 900×900 Desktop Light: 40
-/// empty AgentChat 900×900 Desktop Light: 33
-/// empty FirstRun 900×900 Desktop Light: 33
+/// empty Projects 1440×900 Desktop Dark: 36
+/// mid_stream Session 1440×900 Desktop Dark: 60
+/// settings Settings 1440×900 Desktop Dark: 49
+/// empty AgentChat 1440×900 Desktop Dark: 34
+/// empty FirstRun 1440×900 Desktop Dark: 34
+/// empty Projects 1440×900 Desktop Light: 36
+/// mid_stream Session 1440×900 Desktop Light: 60
+/// settings Settings 1440×900 Desktop Light: 49
+/// empty AgentChat 1440×900 Desktop Light: 34
+/// empty FirstRun 1440×900 Desktop Light: 34
+/// empty Projects 1280×720 Desktop Dark: 36
+/// mid_stream Session 1280×720 Desktop Dark: 58
+/// settings Settings 1280×720 Desktop Dark: 49
+/// empty AgentChat 1280×720 Desktop Dark: 34
+/// empty FirstRun 1280×720 Desktop Dark: 34
+/// empty Projects 1280×720 Desktop Light: 36
+/// mid_stream Session 1280×720 Desktop Light: 58
+/// settings Settings 1280×720 Desktop Light: 49
+/// empty AgentChat 1280×720 Desktop Light: 34
+/// empty FirstRun 1280×720 Desktop Light: 34
+/// empty Projects 900×900 Desktop Dark: 36
+/// mid_stream Session 900×900 Desktop Dark: 58
+/// settings Settings 900×900 Desktop Dark: 41
+/// empty AgentChat 900×900 Desktop Dark: 34
+/// empty FirstRun 900×900 Desktop Dark: 34
+/// empty Projects 900×900 Desktop Light: 36
+/// mid_stream Session 900×900 Desktop Light: 58
+/// settings Settings 900×900 Desktop Light: 41
+/// empty AgentChat 900×900 Desktop Light: 34
+/// empty FirstRun 900×900 Desktop Light: 34
 /// empty Projects 390×844 Phone Dark: 18
-/// mid_stream Session 390×844 Phone Dark: 33
+/// mid_stream Session 390×844 Phone Dark: 39
 /// settings Settings 390×844 Phone Dark: 23
 /// empty AgentChat 390×844 Phone Dark: 15
 /// empty FirstRun 390×844 Phone Dark: 15
 /// empty Projects 390×844 Phone Light: 18
-/// mid_stream Session 390×844 Phone Light: 33
+/// mid_stream Session 390×844 Phone Light: 39
 /// settings Settings 390×844 Phone Light: 23
 /// empty AgentChat 390×844 Phone Light: 15
 /// empty FirstRun 390×844 Phone Light: 15
@@ -246,11 +246,14 @@ fn the_matrix_covers_every_screen() {
     }
 }
 
-/// D-36's three session states each draw at desktop width.
+/// D-36's five session states each draw at desktop width.
 ///
-/// `empty` has no session open, `mid_stream` has a turn in flight and
-/// `permission_pending` is blocked on a prompt. Each signature is visible text
-/// that only that state paints.
+/// `empty` has no session open, `mid_stream` has a turn in flight,
+/// `permission_pending` is blocked on a prompt, `compacted` carries a compaction
+/// marker at its anchored position, and `orphan_result` carries a result whose
+/// call is absent. Each signature is visible text that only that state paints;
+/// the two new states prove the marker is a row and an orphan is a row, rather
+/// than a banner and a hidden result.
 ///
 /// The empty state's minimum is one below the title-only floor, not two above
 /// it: the title-only `AgentChat` frame paints both a crumb (`Agent chat`) and
@@ -273,6 +276,12 @@ fn the_running_session_states_all_draw() {
         (
             fixtures::permission_pending(),
             "Run the test suite?",
+            shell_floor + 2,
+        ),
+        (fixtures::compacted(), "CONTEXT COMPACTED", shell_floor + 2),
+        (
+            fixtures::orphan_result(),
+            "RESULT WITHOUT A CALL",
             shell_floor + 2,
         ),
     ] {
