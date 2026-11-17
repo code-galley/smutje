@@ -495,4 +495,63 @@ mod discipline {
             offenders.join("\n")
         );
     }
+
+    /// The retired module's path, split so this file carries no whole needle.
+    ///
+    /// D-34: the module itself is gone, and FOUND-11's "migrated rather than
+    /// duplicated" means a new path reference would reopen a second vocabulary.
+    /// This scan is what makes the retirement permanent rather than a promise.
+    fn retired_module_needle() -> String {
+        concat!("components", "::").to_owned()
+    }
+
+    /// FOUND-11 / D-34: nothing under `src/` names the retired module's path.
+    ///
+    /// Rooted at `src/`, not `src/ui/`: eight of the ten migrated call sites
+    /// lived outside `ui/`, so a `ui/`-rooted walk would have missed most of
+    /// the migration surface. The allowlist is empty by construction — an
+    /// allowlist without a plan that removes it is a permanent hole.
+    #[test]
+    fn no_components_module_references() {
+        let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let needle = retired_module_needle();
+
+        // Self-match gate: this module lives inside the tree it walks, so its
+        // own source must carry zero whole needles. The needle is assembled
+        // from `concat!` fragments above for exactly this reason.
+        let scan_source =
+            std::fs::read_to_string(src.join("ui").join("mod.rs")).expect("read ui/mod.rs");
+        assert_eq!(
+            scan_source.matches(&needle).count(),
+            0,
+            "the scan's own source must not contain the needle it searches for"
+        );
+
+        let mut visited = 0usize;
+        let mut offenders = Vec::new();
+        for file in rs_files_under(&src) {
+            visited += 1;
+            let source = std::fs::read_to_string(&file)
+                .unwrap_or_else(|err| panic!("read {}: {err}", file.display()));
+            for (index, line) in source.lines().enumerate() {
+                if line.contains(&needle) {
+                    offenders.push(format!("{}:{}: {}", file.display(), index + 1, line.trim()));
+                }
+            }
+        }
+
+        // A root that resolved to an empty directory would make the offender
+        // list trivially empty; refuse that result loudly instead of passing.
+        assert!(
+            visited > 20,
+            "the source walk visited only {visited} .rs files under src/ — the root \
+             is wrong, so an empty offender list would prove nothing"
+        );
+        assert!(
+            offenders.is_empty(),
+            "the retired module path is a second component vocabulary; route this \
+             code through ui/ instead:\n{}",
+            offenders.join("\n")
+        );
+    }
 }
