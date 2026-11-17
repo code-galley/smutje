@@ -33,6 +33,12 @@ use crate::ui::{
 /// A sample patch, small enough to read and large enough to show both signs.
 const SAMPLE_PATCH: &str = "@@ -12,7 +12,8 @@\n fn main() {\n-    println!(\"hi\");\n+    println!(\"ahoy\");\n+    sail();\n }\n";
 
+/// A patch that exercises all five row kinds in one frame: a `diff --git`
+/// line, a `---`/`+++` pair, an extended header, a hunk header, context, an
+/// addition, a deletion and the no-newline marker. Its hunk counts are honest
+/// (3 old lines, 4 new), so the marker is the row just after the hunk ends.
+const MULTI_FILE_PATCH: &str = "diff --git a/src/sail.rs b/src/sail.rs\nnew file mode 100644\n--- /dev/null\n+++ b/src/sail.rs\n@@ -12,3 +12,4 @@\n fn main() {\n-    println!(\"hi\");\n+    println!(\"ahoy\");\n+    sail();\n }\n\\ No newline at end of file\n";
+
 /// The glyphs the bundled faces must carry: letters, digits, an arrow, a
 /// diamond and a tick. Rendered in every face so a wrong face is visible.
 const WEIGHT_FIXTURE: &str = "Smutje sails 400/500/700 · → ◆ ✓";
@@ -81,6 +87,7 @@ impl Gallery {
             self.shell(ui, colors);
             self.chrome(ui, colors);
             self.conversation(ui, colors);
+            self.diff(ui, colors);
             self.handoff(ui, colors);
         });
     }
@@ -513,6 +520,29 @@ impl Gallery {
         });
     }
 
+    /// The diff module's painting surface (§3's tool-card body and §4.8's
+    /// review rows).
+    ///
+    /// Every row kind appears at least once, in both densities, next to the
+    /// header arithmetic that describes the same rows.
+    fn diff(&mut self, ui: &mut Ui, colors: &Colors) {
+        group(ui, "Diff", colors, |ui| {
+            crate::ui::diff::show_patch(ui, SAMPLE_PATCH, false, colors);
+
+            ui.add_space(space::P12);
+            ui.label(RichText::new("full").small().color(colors.text_muted));
+            crate::ui::diff::show_patch(ui, MULTI_FILE_PATCH, false, colors);
+
+            ui.add_space(space::P8);
+            ui.label(RichText::new("compact").small().color(colors.text_muted));
+            crate::ui::diff::show_patch(ui, MULTI_FILE_PATCH, true, colors);
+
+            ui.add_space(space::P12);
+            ui.label(RichText::new("counts").small().color(colors.text_muted));
+            primitives::diff_counts(ui, 4, 1, colors);
+        });
+    }
+
     fn handoff(&mut self, ui: &mut Ui, colors: &Colors) {
         group(ui, "Handoff", colors, |ui| {
             ExecutorOption::new(
@@ -777,6 +807,44 @@ mod tests {
         ] {
             lay_out_named(width, height, theme_name, palette);
         }
+    }
+
+    /// The diff painters run, in one module, and every row kind reaches the
+    /// frame.
+    ///
+    /// The 6000 px viewport is the mechanism, not a preference: `Gallery::show`
+    /// wraps every group in a `ScrollArea`, which clips its content `Ui`, and
+    /// `egui::Label` paints only when `ui.is_rect_visible`. At 900 px only the
+    /// first groups emit text, and the Diff group sits below the fold, so the
+    /// assertions would find nothing.
+    ///
+    /// Two caveats. This capture proves the diff **painters** ran, not that the
+    /// gallery's proportions read correctly — shell fidelity is out of scope at
+    /// 6000 px. And the design-size layout check is plan 10's
+    /// `the_gallery_lays_out_at_the_design_sizes`, not this test. Do not tidy
+    /// the height back to 900.
+    #[test]
+    fn diff_paints_from_one_module() {
+        let capture = crate::ui::test_harness::Harness::render_with(
+            egui::vec2(1440.0, 6000.0),
+            theme::ThemeChoice::Dark,
+            |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    Gallery::default().show(ui, &theme::colors(ui.ctx()));
+                });
+            },
+        );
+        capture.assert_drew(
+            "diff paints from one module",
+            1,
+            &[
+                "@@ -12,7 +12,8 @@",
+                "sail();",
+                "+4",
+                "−1",
+                "\\ No newline at end of file",
+            ],
+        );
     }
 
     /// Lays one case out and names the width and theme if it panics.
