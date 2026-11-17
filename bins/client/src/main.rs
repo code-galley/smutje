@@ -12,6 +12,11 @@ mod executor;
 mod live;
 mod platform;
 mod reducer;
+// The route seam lands in plan 02-01 and its consumers — the shell dispatch
+// and the panel mount — arrive in the rest of the wave. Until they do, the
+// bin target legitimately has no caller for these items.
+#[allow(dead_code)]
+mod router;
 mod state;
 mod task;
 mod theme;
