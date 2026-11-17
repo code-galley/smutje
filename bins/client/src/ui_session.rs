@@ -1,13 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Session view: streamed messages, tool cards, diffs, permissions, composer.
 
-use std::collections::{HashMap, HashSet};
-
 use egui::{CollapsingHeader, Frame, Label, Panel, RichText, ScrollArea, TextEdit, TextStyle, Ui};
-use smutje_protocol::{Message, MessageRole, Part, PermissionDecision, SessionStatus};
+use smutje_protocol::{MessageId, MessageRole, PermissionDecision, SessionStatus};
 
 use crate::{
     app::ClientApp,
+    chat_stream::{MessageRef, Presentation, StreamItem, ToolRef, ToolResultRef},
     reducer::short_time,
     task, theme,
     theme::Colors,
@@ -471,8 +470,13 @@ impl ClientApp {
         }
     }
 
+    /// Paints the transcript as the derived item list (D-38).
+    ///
+    /// `chat_stream::items` is the only place a protocol part becomes a row;
+    /// this painter walks its result once and never scans `messages` itself.
     fn chat_ui(&self, ui: &mut Ui, colors: &Colors) {
-        if self.session.messages.is_empty() {
+        let items = crate::chat_stream::items(&self.session);
+        if items.is_empty() {
             ui.add_space(space::P24);
             ui.vertical_centered(|ui| {
                 primitives::emblem(ui, space::P24 * 2.0);
@@ -486,152 +490,94 @@ impl ClientApp {
             return;
         }
 
-        let mut results: HashMap<String, ToolResultView<'_>> = HashMap::new();
-        let mut call_ids: HashSet<String> = HashSet::new();
-        for message in &self.session.messages {
-            for part in &message.parts {
-                match part {
-                    Part::ToolCall { call_id, .. } => {
-                        call_ids.insert(call_id.clone());
-                    }
-                    Part::ToolResult {
-                        call_id,
-                        tool,
-                        output,
-                        is_error,
-                        ..
-                    } => {
-                        results.insert(
-                            call_id.clone(),
-                            ToolResultView {
-                                tool,
-                                output,
-                                is_error: *is_error,
-                            },
-                        );
-                    }
-                    _ => {}
-                }
-            }
-        }
-
-        for message in &self.session.messages {
-            if message.role == MessageRole::Tool {
-                let unmatched: Vec<&Part> = message
-                    .parts
-                    .iter()
-                    .filter(|part| match part {
-                        Part::ToolResult { call_id, .. } => !call_ids.contains(call_id),
-                        _ => true,
-                    })
-                    .collect();
-                if unmatched.is_empty() {
-                    continue;
-                }
-                self.message_ui(ui, message, &unmatched, &results, colors);
-                continue;
-            }
-            let parts: Vec<&Part> = message.parts.iter().collect();
-            self.message_ui(ui, message, &parts, &results, colors);
+        let mut last_message: Option<MessageId> = None;
+        for item in &items {
+            // One id per item: `thinking_block`'s constant salt would otherwise
+            // make every reasoning block share one collapsed state (Pitfall 2),
+            // and D-39 needs the key stable across a commit.
+            ui.push_id(item.key(), |ui| {
+                self.paint_item(ui, item, &mut last_message, colors);
+            });
+            ui.add_space(space::P8);
         }
     }
 
-    fn message_ui(
+    /// Paints one item, drawing its message header once per message.
+    fn paint_item(
         &self,
         ui: &mut Ui,
-        message: &Message,
-        parts: &[&Part],
-        results: &HashMap<String, ToolResultView<'_>>,
+        item: &StreamItem<'_>,
+        last_message: &mut Option<MessageId>,
         colors: &Colors,
     ) {
-        let role = text::role_label(message.role);
-        let role_color = match message.role {
-            MessageRole::User => colors.info,
-            MessageRole::Assistant => colors.accent,
-            MessageRole::System => colors.text_muted,
-            MessageRole::Tool => colors.warning,
-        };
-        let author = message
-            .author
-            .as_ref()
-            .and_then(|author| author.display_name.clone());
-
-        ui.add_space(space::P8);
-        ui.horizontal(|ui| {
-            ui.label(RichText::new(role).small().strong().color(role_color));
-            ui.label(
-                RichText::new(short_time(message.created_at))
-                    .small()
-                    .color(colors.text_muted),
-            );
-            if let Some(author) = author {
-                ui.label(RichText::new(author).small().color(colors.text_muted));
+        let starts_message = match item.message() {
+            Some(message) => {
+                let starts = *last_message != Some(message.id);
+                *last_message = Some(message.id);
+                starts
             }
-        });
-        ui.add_space(space::P4);
-
-        let body = |ui: &mut Ui| {
-            for part in parts {
-                self.part_ui(ui, part, results, colors, message.role);
-            }
+            None => true,
         };
 
-        match message.role {
-            MessageRole::User => {
-                Frame::new()
-                    .fill(colors.user_bubble)
-                    .stroke(egui::Stroke::new(1.0, colors.border))
-                    .corner_radius(4)
-                    .inner_margin(theme::margin(space::P12))
-                    .show(ui, body);
-            }
-            MessageRole::System => {
-                CollapsingHeader::new(
-                    RichText::new(format!("system message · {} part(s)", parts.len()))
-                        .small()
-                        .color(colors.text_muted),
-                )
-                .id_salt(("system", message.id.to_string()))
-                .default_open(false)
-                .show(ui, |ui| body(ui));
-            }
-            MessageRole::Tool => {
-                Frame::new()
-                    .fill(colors.bg_panel)
-                    .stroke(egui::Stroke::new(1.0, colors.border))
-                    .corner_radius(4)
-                    .inner_margin(theme::margin(space::P8))
-                    .show(ui, body);
-            }
-            MessageRole::Assistant => body(ui),
-        }
-    }
-
-    fn part_ui(
-        &self,
-        ui: &mut Ui,
-        part: &Part,
-        results: &HashMap<String, ToolResultView<'_>>,
-        colors: &Colors,
-        role: MessageRole,
-    ) {
-        match part {
-            Part::Text { text, .. } => {
-                if text.is_empty() {
-                    return;
+        match item {
+            StreamItem::Prose { message, text, .. } => match message.role {
+                MessageRole::User => {
+                    crate::ui::message::user_block(ui, colors, |ui| {
+                        if starts_message {
+                            crate::ui::message::UserMessageHeader::new(
+                                message.author.unwrap_or("You"),
+                                &short_time(message.at),
+                            )
+                            .show(ui, colors);
+                        }
+                        prose_label(ui, text, colors);
+                    });
                 }
-                let text = if role == MessageRole::Tool {
-                    truncate_text(text, 8_000)
-                } else {
-                    text.clone()
-                };
-                ui.add(
-                    Label::new(RichText::new(text).monospace().color(colors.text))
-                        .selectable(true)
-                        .wrap(),
-                );
-            }
-            Part::Reasoning { id, text } => {
+                MessageRole::Assistant => {
+                    if starts_message {
+                        self.agent_header(ui, message, colors);
+                    }
+                    prose_label(ui, text, colors);
+                }
+                MessageRole::System => {
+                    if starts_message {
+                        self.message_meta(ui, *message, colors);
+                    }
+                    CollapsingHeader::new(
+                        RichText::new(format!("system message · {} chars", text.chars().count()))
+                            .small()
+                            .color(colors.text_muted),
+                    )
+                    .id_salt("system-message")
+                    .default_open(false)
+                    .show(ui, |ui| prose_label(ui, text, colors));
+                }
+                MessageRole::Tool => {
+                    if starts_message {
+                        self.message_meta(ui, *message, colors);
+                    }
+                    Frame::new()
+                        .fill(colors.bg_panel)
+                        .stroke(egui::Stroke::new(1.0, colors.border))
+                        .corner_radius(4)
+                        .inner_margin(theme::margin(space::P8))
+                        .show(ui, |ui| {
+                            ui.add(
+                                Label::new(
+                                    RichText::new(truncate_text(text, 8_000))
+                                        .monospace()
+                                        .color(colors.text),
+                                )
+                                .selectable(true)
+                                .wrap(),
+                            );
+                        });
+                }
+            },
+            StreamItem::Thinking { message, text, .. } => {
+                if starts_message {
+                    self.agent_header(ui, message, colors);
+                }
                 if !self.persisted.show_reasoning {
                     hint(
                         ui,
@@ -640,59 +586,45 @@ impl ClientApp {
                     );
                     return;
                 }
-                if text.trim().is_empty() {
-                    return;
+                crate::ui::thinking_block::ThinkingBlock::new(text).show(ui, colors);
+            }
+            StreamItem::ToolRun {
+                message,
+                call,
+                result,
+                ..
+            } => {
+                if starts_message {
+                    self.agent_header(ui, message, colors);
                 }
-                CollapsingHeader::new(
-                    RichText::new(format!("REASONING · {} lines", text.lines().count()))
-                        .small()
-                        .color(colors.text_muted),
-                )
-                .id_salt(("reasoning", id.to_string()))
-                .default_open(false)
-                .show(ui, |ui| {
-                    ui.add(
-                        Label::new(
-                            RichText::new(truncate_text(text, 12_000))
-                                .small()
-                                .italics()
-                                .color(colors.text_muted),
-                        )
-                        .wrap(),
-                    );
-                });
+                self.tool_run_ui(ui, call, result.as_ref(), colors);
             }
-            Part::ToolCall {
-                call_id,
-                tool,
-                input,
-                ..
+            StreamItem::OrphanResult {
+                message, result, ..
             } => {
-                self.tool_call_ui(ui, tool, call_id, input, results, colors);
+                if starts_message {
+                    self.message_meta(ui, *message, colors);
+                }
+                self.orphan_result_ui(ui, result, colors);
             }
-            Part::ToolResult {
-                call_id,
-                tool,
-                output,
-                is_error,
-                ..
-            } => {
-                self.tool_result_ui(ui, call_id, tool, output, *is_error, colors);
-            }
-            Part::FileDiff {
-                id,
+            StreamItem::FileDiff {
+                message,
                 path,
                 patch,
                 additions,
                 deletions,
+                ..
             } => {
+                if starts_message {
+                    self.agent_header(ui, message, colors);
+                }
                 CollapsingHeader::new(
                     RichText::new(format!("DIFF · {path}  +{additions} −{deletions}"))
                         .small()
                         .strong()
                         .color(colors.info),
                 )
-                .id_salt(("file-diff", id.to_string()))
+                .id_salt("file-diff")
                 .default_open(true)
                 .show(ui, |ui| {
                     crate::ui::diff::show_patch(ui, patch, self.persisted.compact_diffs, colors);
@@ -701,153 +633,159 @@ impl ClientApp {
         }
     }
 
-    fn tool_call_ui(
+    /// The agent message header, from the session's own mode and model.
+    fn agent_header(&self, ui: &mut Ui, message: &MessageRef<'_>, colors: &Colors) {
+        let agent = self
+            .session
+            .session
+            .as_ref()
+            .and_then(|session| session.agent.clone())
+            .unwrap_or_else(|| "build".to_owned());
+        let model = self
+            .session
+            .session
+            .as_ref()
+            .and_then(|session| session.model.clone())
+            .or_else(|| self.session.last_model.clone())
+            .unwrap_or_else(|| "server default".to_owned());
+        crate::ui::message::AgentMessageHeader::new(&agent, &model, &short_time(message.at))
+            .show(ui, colors);
+    }
+
+    /// The role/author line a system or tool message carries.
+    fn message_meta(&self, ui: &mut Ui, message: MessageRef<'_>, colors: &Colors) {
+        let role_color = match message.role {
+            MessageRole::User => colors.info,
+            MessageRole::Assistant => colors.accent,
+            MessageRole::System => colors.text_muted,
+            MessageRole::Tool => colors.warning,
+        };
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new(text::role_label(message.role))
+                    .small()
+                    .strong()
+                    .color(role_color),
+            );
+            ui.label(
+                RichText::new(short_time(message.at))
+                    .small()
+                    .color(colors.text_muted),
+            );
+            if let Some(author) = message.author {
+                ui.label(RichText::new(author).small().color(colors.text_muted));
+            }
+        });
+        ui.add_space(space::P4);
+    }
+
+    /// One tool call, resolved into the component `presentation` chose.
+    fn tool_run_ui(
         &self,
         ui: &mut Ui,
-        tool: &str,
-        call_id: &str,
-        input: &serde_json::Value,
-        results: &HashMap<String, ToolResultView<'_>>,
+        call: &ToolRef<'_>,
+        result: Option<&ToolResultRef<'_>>,
         colors: &Colors,
     ) {
-        let result = results.get(call_id);
-        let (status, status_color) = match result {
-            Some(result) if result.is_error => ("ERROR", colors.danger),
-            Some(_) => ("OK", colors.accent),
-            None => ("RUNNING", colors.warning),
-        };
-
-        Frame::new()
-            .fill(colors.bg_panel)
-            .stroke(egui::Stroke::new(
-                1.0,
-                if result.is_some_and(|result| result.is_error) {
-                    colors.danger
+        let target = tool_target(call.tool, call.input);
+        match crate::chat_stream::presentation(call.tool, result.is_some()) {
+            Presentation::Line => {
+                let failed = result.is_some_and(|result| result.is_error);
+                let detail = result
+                    .map(|result| text::shorten(text::first_line(result.output), 60))
+                    .filter(|detail| !detail.trim().is_empty());
+                let line = crate::ui::tool_line::ToolLine::new(call.tool, &target).failed(failed);
+                match &detail {
+                    Some(detail) => line.detail(detail).show(ui, colors),
+                    None => line.show(ui, colors),
+                }
+            }
+            Presentation::Shell => {
+                let output = result.map_or("", |result| result.output);
+                let failed = result.is_some_and(|result| result.is_error);
+                // No `.meta(..)`: the result carries no reliable duration, and
+                // `sandbox_meta(false, 0.0)` would print an invented "host · 0.0s".
+                crate::ui::shell_block::ShellBlock::new(&target, &truncate_text(output, 12_000))
+                    .ok(!failed)
+                    .show(ui, colors);
+            }
+            Presentation::Card => {
+                let live = self.session.live_diffs.get(target.as_str());
+                let body = if live.is_none() {
+                    result.map(|result| truncate_text(result.output, 8_000))
                 } else {
-                    colors.border
-                },
-            ))
-            .corner_radius(4)
-            .inner_margin(theme::margin(space::P8))
-            .show(ui, |ui| {
-                let header = format!("{tool} · {} · {status}", short_id(call_id));
-                CollapsingHeader::new(
-                    RichText::new(header)
+                    None
+                };
+                let mut card = crate::ui::tool_card::ToolCard::new(call.tool, &target);
+                if let Some(live) = live {
+                    card = card.counts(live.additions, live.deletions).body(
+                        crate::ui::tool_card::ToolCardBody::Diff {
+                            patch: &live.patch,
+                            compact: self.persisted.compact_diffs,
+                        },
+                    );
+                } else if let Some(body) = &body {
+                    card = card.body(crate::ui::tool_card::ToolCardBody::Text(body.as_str()));
+                }
+                card.show(ui, colors);
+            }
+        }
+    }
+
+    /// A result whose call is genuinely absent (D-40).
+    ///
+    /// It names no call id and offers no affordance: the call is absent, not
+    /// merely late.
+    fn orphan_result_ui(&self, ui: &mut Ui, result: &ToolResultRef<'_>, colors: &Colors) {
+        primitives::card(colors).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                primitives::chip(ui, "RESULT WITHOUT A CALL", colors.warning, colors.bg_panel);
+                ui.label(
+                    RichText::new(result.tool)
+                        .small()
+                        .strong()
+                        .color(colors.text),
+                );
+            });
+            ui.add_space(space::P4);
+            ui.add(
+                Label::new(
+                    RichText::new(truncate_text(result.output, 12_000))
                         .small()
                         .monospace()
-                        .color(status_color),
+                        .color(colors.text),
                 )
-                .id_salt(("tool-call", call_id))
-                .default_open(false)
-                .show(ui, |ui| {
-                    ui.add_space(space::P4);
-                    primitives::section_label(ui, "Input", colors);
-                    let pretty =
-                        serde_json::to_string_pretty(input).unwrap_or_else(|_| input.to_string());
-                    ui.add(
-                        Label::new(
-                            RichText::new(truncate_text(&pretty, 20_000))
-                                .small()
-                                .monospace()
-                                .color(colors.text_muted),
-                        )
-                        .selectable(true)
-                        .wrap(),
-                    );
-                    if let Some(result) = result {
-                        ui.add_space(space::P4);
-                        primitives::section_label(
-                            ui,
-                            if result.is_error { "Error" } else { "Result" },
-                            colors,
-                        );
-                        self.tool_result_body(
-                            ui,
-                            result.tool,
-                            result.output,
-                            result.is_error,
-                            colors,
-                        );
-                    }
-                });
-            });
-        ui.add_space(space::P2);
-    }
-
-    fn tool_result_ui(
-        &self,
-        ui: &mut Ui,
-        call_id: &str,
-        tool: &str,
-        output: &str,
-        is_error: bool,
-        colors: &Colors,
-    ) {
-        Frame::new()
-            .fill(colors.bg_panel)
-            .stroke(egui::Stroke::new(
-                1.0,
-                if is_error {
-                    colors.danger
-                } else {
-                    colors.border
-                },
-            ))
-            .corner_radius(4)
-            .inner_margin(theme::margin(space::P8))
-            .show(ui, |ui| {
-                CollapsingHeader::new(
-                    RichText::new(format!(
-                        "{tool} result · {}",
-                        if is_error { "ERROR" } else { "OK" }
-                    ))
-                    .small()
-                    .monospace()
-                    .color(if is_error {
-                        colors.danger
-                    } else {
-                        colors.text_muted
-                    }),
-                )
-                .id_salt(("tool-result", call_id))
-                .default_open(false)
-                .show(ui, |ui| {
-                    ui.add_space(space::P4);
-                    self.tool_result_body(ui, tool, output, is_error, colors)
-                });
-            });
-        ui.add_space(space::P2);
-    }
-
-    fn tool_result_body(
-        &self,
-        ui: &mut Ui,
-        _tool: &str,
-        output: &str,
-        is_error: bool,
-        colors: &Colors,
-    ) {
-        if output.trim().is_empty() {
-            hint(ui, "(no output)", colors);
-            return;
-        }
-        ui.add(
-            Label::new(
-                RichText::new(truncate_text(output, 12_000))
-                    .small()
-                    .monospace()
-                    .color(if is_error { colors.danger } else { colors.text }),
-            )
-            .selectable(true)
-            .wrap(),
-        );
+                .selectable(true)
+                .wrap(),
+            );
+        });
     }
 }
 
-struct ToolResultView<'a> {
-    tool: &'a str,
-    output: &'a str,
-    is_error: bool,
+/// The prose body every text-bearing role shares.
+fn prose_label(ui: &mut Ui, text: &str, colors: &Colors) {
+    ui.add(
+        Label::new(RichText::new(text).monospace().color(colors.text))
+            .selectable(true)
+            .wrap(),
+    );
+}
+
+/// The one-line target a tool row or card shows.
+///
+/// Every tool names its subject under a different key; the first present key
+/// wins, and a tool with none falls back to its own name, so the label is never
+/// empty.
+fn tool_target(tool: &str, input: &serde_json::Value) -> String {
+    const KEYS: [&str; 5] = ["path", "filePath", "pattern", "command", "description"];
+    for key in KEYS {
+        if let Some(value) = input.get(key).and_then(serde_json::Value::as_str)
+            && !value.is_empty()
+        {
+            return value.to_owned();
+        }
+    }
+    tool.to_owned()
 }
 
 fn permission_label(decision: PermissionDecision) -> &'static str {
@@ -861,10 +799,6 @@ fn permission_label(decision: PermissionDecision) -> &'static str {
     }
 }
 
-fn short_id(id: &str) -> String {
-    id.chars().take(10).collect()
-}
-
 fn truncate_text(text: &str, max_chars: usize) -> String {
     if text.chars().count() <= max_chars {
         return text.to_owned();
@@ -872,4 +806,161 @@ fn truncate_text(text: &str, max_chars: usize) -> String {
     let mut shortened: String = text.chars().take(max_chars).collect();
     shortened.push_str("\n... (truncated)");
     shortened
+}
+
+#[cfg(test)]
+mod tests {
+    use egui::vec2;
+    use serde_json::json;
+    use smutje_protocol::{Message, Part, PartId};
+    use uuid::Uuid;
+
+    use super::*;
+    use crate::{
+        router::Screen,
+        theme::ThemeChoice,
+        ui::{fixtures, test_harness::Harness},
+    };
+
+    /// `tool_target` prefers the keys a tool actually uses, in one stable order,
+    /// and never returns an empty label.
+    ///
+    /// What this catches: a painter that looks up only `path` would label a
+    /// `bash` row with the tool name and a `grep` row with nothing; a missing
+    /// key must fall back to the tool, never to `""`.
+    #[test]
+    fn a_tool_target_prefers_each_known_key_and_never_empties() {
+        assert_eq!(
+            tool_target(
+                "read",
+                &json!({
+                    "path": "a.rs",
+                    "filePath": "b.rs",
+                    "pattern": "p",
+                    "command": "c",
+                    "description": "d"
+                })
+            ),
+            "a.rs",
+            "`path` wins when several keys are present"
+        );
+        assert_eq!(tool_target("read", &json!({ "filePath": "b.rs" })), "b.rs");
+        assert_eq!(
+            tool_target("grep", &json!({ "pattern": "needle" })),
+            "needle"
+        );
+        assert_eq!(
+            tool_target("bash", &json!({ "command": "mbx test" })),
+            "mbx test"
+        );
+        assert_eq!(
+            tool_target("task", &json!({ "description": "audit" })),
+            "audit"
+        );
+        assert_eq!(
+            tool_target("bash", &json!({})),
+            "bash",
+            "a tool with no key must fall back to its own name"
+        );
+        assert_eq!(
+            tool_target("bash", &json!({ "command": "" })),
+            "bash",
+            "an empty value must not become an empty label"
+        );
+    }
+
+    /// The item-driven transcript paints the fixture's rows in the order
+    /// `chat_stream::items` returns them.
+    ///
+    /// What this catches: a painter that appends rows as it finds parts, that
+    /// sorts them, or that drops an item whose text is not the first row.
+    /// Asserting geometry (`y`) rather than sorted text presence is what fails
+    /// when two match arms swap — a set of painted strings is order-blind.
+    /// Running both themes stops a token regression passing on one palette.
+    #[test]
+    fn the_mid_stream_transcript_paints_its_items_in_order() {
+        let size = vec2(1440.0, 900.0);
+        for theme in [ThemeChoice::Dark, ThemeChoice::Light] {
+            let case = format!("mid_stream Session 1440×900 {theme:?}");
+            let capture = Harness::render(&fixtures::mid_stream(), Screen::Session, size, theme);
+
+            // Presence first, so a missing row names itself before the
+            // geometry assertion below asks where it is.
+            capture.assert_drew(
+                &case,
+                1,
+                &[
+                    "Add retries to the push path.",
+                    "retry(|| send())?",
+                    "DIFF · crates/sync/src/push.rs",
+                ],
+            );
+
+            let user = capture
+                .label_center("Add retries to the push path.")
+                .unwrap_or_else(|| panic!("{case}: the user prose is missing"));
+            let tool = capture
+                .label_center("read")
+                .unwrap_or_else(|| panic!("{case}: the `read` tool line is missing"));
+            assert!(
+                user.y < tool.y,
+                "{case}: the user prose painted below the tool line ({user:?} then {tool:?})"
+            );
+
+            let diff = capture
+                .label_center("DIFF · crates/sync/src/push.rs  +4 −1")
+                .unwrap_or_else(|| panic!("{case}: the diff header is missing"));
+            assert!(
+                tool.y < diff.y,
+                "{case}: the tool line painted below the diff row ({tool:?} then {diff:?})"
+            );
+        }
+    }
+
+    /// A session whose messages hold nothing paintable draws the empty hint.
+    ///
+    /// What this catches: `chat_ui` guarding on `messages.is_empty()` instead
+    /// of `items.is_empty()`. With one message whose only part is empty text,
+    /// the old guard would paint its (empty) body and neither assertion below
+    /// holds: the hint must be present, and the fixture's prose must be gone
+    /// (a silent item-list failure would show neither).
+    #[test]
+    fn a_session_with_nothing_paintable_draws_the_nothing_yet_hint() {
+        let mut app = fixtures::mid_stream().app();
+        let session_id = app
+            .selected_session
+            .expect("mid_stream selects its session");
+        app.session.messages = vec![Message {
+            id: MessageId::from_uuid(Uuid::from_u128(90)),
+            session_id,
+            role: MessageRole::Assistant,
+            parts: vec![Part::Text {
+                id: PartId::from_uuid(Uuid::from_u128(91)),
+                text: String::new(),
+            }],
+            author: None,
+            created_at: chrono::Utc::now(),
+        }];
+        app.router.go(Screen::Session);
+
+        let capture =
+            Harness::new(vec2(1440.0, 900.0), ThemeChoice::Dark).settle(|ui| app.frame_ui(ui));
+
+        assert!(
+            capture
+                .texts
+                .iter()
+                .any(|text| text.contains("No messages yet")),
+            "an unpaintable session must draw the empty hint: {:?}",
+            capture.texts
+        );
+        assert!(
+            !capture
+                .texts
+                .iter()
+                .any(|text| text.contains("Add retries")),
+            "the replaced messages must not survive in the frame: {:?}",
+            capture.texts
+        );
+    }
 }
