@@ -17,13 +17,25 @@
 //! prose uses `###` constantly, and painting `### Foo` literally reads as a
 //! bug. The criterion is a floor, not a ceiling.
 
-// The parser and its model have no non-test caller until this plan's painter
-// task wires them into the transcript (`ui_session::paint_item`); that task
-// removes this allowance.
-#![allow(
-    dead_code,
-    reason = "wired into the transcript by this plan's painter task"
-)]
+use std::collections::HashMap;
+
+use egui::{Color32, FontId, Label, Stroke, TextFormat, Ui, text::LayoutJob};
+use smutje_editor::{Language, highlight_line};
+
+use crate::chat_stream::ItemKey;
+use crate::theme::{self, Colors, Role, Weight, space};
+use crate::ui::primitives;
+
+/// The most fence lines a single job will lay out (T-03-06).
+const MAX_FENCE_LINES: usize = 2_000;
+
+/// The most characters of one fence line a job will lay out (T-03-06).
+const MAX_FENCE_CHARS: usize = 4_000;
+
+/// A cache larger than this is cleared before inserting.
+///
+/// A bounded cache is the difference between a long session and a leak.
+const MAX_CACHE_ENTRIES: usize = 512;
 
 /// The marker a list item carries.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -523,6 +535,487 @@ fn find_from(text: &str, from: usize, needle: &str) -> Option<usize> {
     text.get(from..)?.find(needle).map(|offset| from + offset)
 }
 
+/// The language a fence's info string names.
+///
+/// `Language::from_path` takes a `Path` and a fence has no path, so the info
+/// string's first token maps here; anything unknown is the plain highlighter,
+/// which never panics.
+fn language_for(lang: &str) -> Language {
+    match lang.trim().to_ascii_lowercase().as_str() {
+        "rust" | "rs" => Language::Rust,
+        "ts" | "tsx" | "js" | "jsx" | "javascript" | "typescript" => Language::TypeScript,
+        "py" | "python" => Language::Python,
+        "go" => Language::Go,
+        "c" | "cpp" | "h" => Language::C,
+        _ => Language::Other,
+    }
+}
+
+/// A fence's lines as one syntax-coloured job.
+///
+/// The line count and each line are capped ([`MAX_FENCE_LINES`],
+/// [`MAX_FENCE_CHARS`]) before layout, so a hostile message cannot stall a
+/// frame (T-03-06). `in_block_comment` is carried from one `highlight_line`
+/// call into the next, so a comment that spans lines keeps its colour.
+#[must_use]
+pub fn fence_job(
+    text: &str,
+    lang: &str,
+    colors: &Colors,
+    font: &FontId,
+    line_height: f32,
+) -> LayoutJob {
+    let language = language_for(lang);
+    let mut job = LayoutJob::default();
+    let mut in_block_comment = false;
+    for (line_index, raw) in text.lines().enumerate() {
+        if line_index >= MAX_FENCE_LINES {
+            break;
+        }
+        let line = truncate_chars(raw, MAX_FENCE_CHARS);
+        let line = line.as_ref();
+        let (spans, next) = highlight_line(language, line, in_block_comment);
+        in_block_comment = next;
+        let char_count = line.chars().count();
+        let mut cursor = 0usize;
+        for span in &spans {
+            let start = span.range.start.min(char_count);
+            let end = span.range.end.min(char_count);
+            if start > cursor {
+                append_colored(
+                    &mut job,
+                    line,
+                    cursor..start,
+                    colors.text,
+                    font,
+                    line_height,
+                );
+            }
+            if end > start {
+                append_colored(
+                    &mut job,
+                    line,
+                    start..end,
+                    theme::syntax_color(span.kind, colors),
+                    font,
+                    line_height,
+                );
+            }
+            cursor = cursor.max(end);
+        }
+        if cursor < char_count {
+            append_colored(
+                &mut job,
+                line,
+                cursor..char_count,
+                colors.text,
+                font,
+                line_height,
+            );
+        }
+        job.append(
+            "\n",
+            0.0,
+            plain_format(font.clone(), colors.text, line_height),
+        );
+    }
+    job
+}
+
+/// Appends one character range of a line in `color`.
+fn append_colored(
+    job: &mut LayoutJob,
+    line: &str,
+    range: std::ops::Range<usize>,
+    color: Color32,
+    font: &FontId,
+    line_height: f32,
+) {
+    let text = crate::editor_util::char_slice(line, range);
+    if !text.is_empty() {
+        job.append(&text, 0.0, plain_format(font.clone(), color, line_height));
+    }
+}
+
+/// A run format with no background, underline or slant.
+fn plain_format(font_id: FontId, color: Color32, line_height: f32) -> TextFormat {
+    TextFormat {
+        font_id,
+        line_height: Some(line_height),
+        color,
+        ..TextFormat::default()
+    }
+}
+
+/// `line` when it is short, otherwise its first `max` characters.
+fn truncate_chars(line: &str, max: usize) -> std::borrow::Cow<'_, str> {
+    if line.chars().count() <= max {
+        std::borrow::Cow::Borrowed(line)
+    } else {
+        std::borrow::Cow::Owned(line.chars().take(max).collect())
+    }
+}
+
+/// One laid-out job per block, keyed by everything a job depends on.
+///
+/// `Block<'a>` borrows the session's text, so a parsed block list cannot live
+/// in egui memory; only the shaped result can. Every block in the painter ends
+/// in exactly one `Label` with one `LayoutJob`, so the cache stores one job per
+/// block index and the vector is valid only for the text its key names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Key {
+    item: ItemKey,
+    text_len: usize,
+    width: u32,
+    dark: bool,
+}
+
+/// The jobs of every block of one (item, text, width, theme) combination.
+///
+/// `dark` is in [`Key`] because the cache lives in `egui::Context` memory and
+/// survives a theme switch, while every job carries `Colors`; without it, a
+/// switch to light would keep painting dark syntax colours until the text
+/// changed.
+#[derive(Clone, Default)]
+pub struct Cache {
+    entries: HashMap<Key, Vec<LayoutJob>>,
+    #[cfg(test)]
+    pub hits: u32,
+    #[cfg(test)]
+    pub misses: u32,
+}
+
+impl Cache {
+    /// The jobs stored for `key`, when still valid.
+    fn get(&self, key: &Key) -> Option<&[LayoutJob]> {
+        self.entries.get(key).map(Vec::as_slice)
+    }
+
+    /// Stores `jobs`, clearing the map first when it is at its cap.
+    fn put(&mut self, key: Key, jobs: Vec<LayoutJob>) {
+        if self.entries.len() >= MAX_CACHE_ENTRIES {
+            self.entries.clear();
+        }
+        self.entries.insert(key, jobs);
+    }
+}
+
+/// The context slot the markdown cache lives in.
+///
+/// `ItemKey::Part(PartId)` is unique per part, so a job keyed by it cannot be
+/// served to another item; the key covers the session-switch case without an
+/// invalidation rule.
+fn cache_id() -> egui::Id {
+    egui::Id::unique("smutje-markdown-cache")
+}
+
+/// The cache's hit and miss counters, for the tests that prove it is read.
+#[cfg(test)]
+pub fn cache_stats(ctx: &egui::Context) -> Option<(u32, u32)> {
+    ctx.data(|data| {
+        data.get_temp::<Cache>(cache_id())
+            .map(|cache| (cache.hits, cache.misses))
+    })
+}
+
+/// Paints `text` as markdown under `key`.
+///
+/// The parse is re-derived each frame — it is cheap and linear, and
+/// `Block<'a>` borrows the state — while the layout jobs are what cost real
+/// time (galley shaping), and they are what the cache keeps. Caching the parse
+/// would need an owned block model, i.e. a second representation of the same
+/// text.
+pub fn show_text(ui: &mut Ui, key: ItemKey, text: &str, colors: &Colors) {
+    let blocks = parse(text);
+    let width = ui.available_width().round().max(0.0) as u32;
+    let lookup = Key {
+        item: key,
+        text_len: text.len(),
+        width,
+        dark: theme::is_dark(colors),
+    };
+
+    let cached = ui.ctx().data_mut(|data| {
+        let cache = data.get_temp_mut_or_default::<Cache>(cache_id());
+        match cache.get(&lookup) {
+            Some(jobs) => {
+                let jobs = jobs.to_vec();
+                #[cfg(test)]
+                {
+                    cache.hits += 1;
+                }
+                Some(jobs)
+            }
+            None => {
+                #[cfg(test)]
+                {
+                    cache.misses += 1;
+                }
+                None
+            }
+        }
+    });
+
+    if let Some(mut jobs) = cached {
+        show_cached(ui, &blocks, colors, &mut jobs);
+        return;
+    }
+
+    let mut jobs = Vec::new();
+    show_cached(ui, &blocks, colors, &mut jobs);
+    ui.ctx().data_mut(|data| {
+        data.get_temp_mut_or_default::<Cache>(cache_id())
+            .put(lookup, jobs);
+    });
+}
+
+/// The only painter: one `Label`/`LayoutJob` per block.
+///
+/// `jobs` is grown to `blocks.len()`; entries at or past the length it came in
+/// with are built from the block (a fresh text). A caller wanting no cache
+/// passes `&mut Vec::new()`.
+pub fn show_cached(ui: &mut Ui, blocks: &[Block<'_>], colors: &Colors, jobs: &mut Vec<LayoutJob>) {
+    let known = jobs.len();
+    if known < blocks.len() {
+        jobs.resize_with(blocks.len(), LayoutJob::default);
+    }
+
+    for (index, block) in blocks.iter().enumerate() {
+        if index >= known
+            && let Some(job) = jobs.get_mut(index)
+        {
+            *job = build_job(ui, block, colors);
+        }
+        let Some(job) = jobs.get(index).cloned() else {
+            continue;
+        };
+        paint_block(ui, block, colors, job);
+    }
+}
+
+/// Paints one block from its shaped job.
+fn paint_block(ui: &mut Ui, block: &Block<'_>, colors: &Colors, job: LayoutJob) {
+    let scale = theme::type_scale(ui.ctx());
+    match block {
+        Block::Paragraph(_) | Block::Heading { .. } => {
+            ui.add(Label::new(job).selectable(true).wrap());
+        }
+        Block::ListItem { depth, marker, .. } => {
+            ui.horizontal_top(|ui| {
+                if *depth > 0 {
+                    ui.add_space(*depth as f32 * space::P16);
+                }
+                let marker_text = match marker {
+                    ListMarker::Bullet => "•".to_owned(),
+                    ListMarker::Ordered(number) => format!("{number}."),
+                };
+                ui.add(
+                    Label::new(
+                        scale
+                            .text(Weight::Regular, Role::Meta)
+                            .rich(marker_text)
+                            .color(colors.text_muted),
+                    )
+                    .selectable(false),
+                );
+                ui.add(Label::new(job).selectable(true).wrap());
+            });
+        }
+        Block::Quote(_) => {
+            let response = egui::Frame::new()
+                .fill(colors.bg_raised)
+                .inner_margin(theme::margin(space::P8))
+                .show(ui, |ui| {
+                    ui.add(Label::new(job).selectable(true).wrap());
+                });
+            primitives::inset_bar(ui, response.response.rect, colors.border, 2.0);
+        }
+        Block::Code { .. } | Block::Pre(_) => {
+            egui::Frame::new()
+                .fill(colors.bg_raised)
+                .stroke(Stroke::new(1.0, colors.border))
+                .corner_radius(theme::radius::CHIP)
+                .inner_margin(theme::margin(space::P8))
+                .show(ui, |ui| {
+                    ui.add(Label::new(job).selectable(true));
+                });
+        }
+    }
+}
+
+/// Builds a block's one job.
+fn build_job(ui: &Ui, block: &Block<'_>, colors: &Colors) -> LayoutJob {
+    match block {
+        Block::Paragraph(spans) => {
+            inline_job(ui, spans, colors, Weight::Regular, Role::Body, colors.text)
+        }
+        Block::Heading { level, spans } => {
+            let role = match level {
+                1 => Role::PageTitle,
+                2 => Role::DialogTitle,
+                _ => Role::Body,
+            };
+            inline_job(ui, spans, colors, Weight::Bold, role, colors.text)
+        }
+        Block::ListItem { spans, .. } => {
+            inline_job(ui, spans, colors, Weight::Regular, Role::Body, colors.text)
+        }
+        Block::Quote(spans) => inline_job(
+            ui,
+            spans,
+            colors,
+            Weight::Regular,
+            Role::Body,
+            colors.text_muted,
+        ),
+        Block::Code { lang, lines } => {
+            let (font, line_height) = mono_style(ui);
+            fence_job(&lines.join("\n"), lang, colors, &font, line_height)
+        }
+        Block::Pre(lines) => {
+            let (font, line_height) = mono_style(ui);
+            let mut job = LayoutJob::default();
+            job.append(
+                &lines.join("\n"),
+                0.0,
+                plain_format(font, colors.text_muted, line_height),
+            );
+            job
+        }
+    }
+}
+
+/// One job from a block's inline spans.
+///
+/// Adjacent sections with identical formats are merged by `LayoutJob::append`,
+/// so a paragraph does not grow one section per character.
+fn inline_job(
+    ui: &Ui,
+    spans: &[Span<'_>],
+    colors: &Colors,
+    weight: Weight,
+    role: Role,
+    base_color: Color32,
+) -> LayoutJob {
+    let scale = theme::type_scale(ui.ctx());
+    let base = scale.text(weight, role);
+    let mut job = LayoutJob::default();
+    job.wrap.max_width = ui.available_width();
+    append_spans(
+        &mut job,
+        spans,
+        colors,
+        scale,
+        role,
+        SectionStyle {
+            font_id: base.font_id(),
+            color: base_color,
+            background: Color32::TRANSPARENT,
+            underline: Stroke::NONE,
+            line_height: base.line_height(),
+        },
+    );
+    job
+}
+
+/// The run format a span is appended at.
+#[derive(Clone)]
+struct SectionStyle {
+    font_id: FontId,
+    color: Color32,
+    background: Color32,
+    underline: Stroke,
+    line_height: f32,
+}
+
+impl SectionStyle {
+    fn format(&self) -> TextFormat {
+        TextFormat {
+            font_id: self.font_id.clone(),
+            line_height: Some(self.line_height),
+            color: self.color,
+            background: self.background,
+            underline: self.underline,
+            ..TextFormat::default()
+        }
+    }
+}
+
+/// Appends spans, switching the run format for each span kind.
+///
+/// Strong and emphasis resolve their face from the scale (the bundled bold and
+/// italic families), never from `TextFormat::italics`, which is a tessellator
+/// shear (D-09).
+fn append_spans(
+    job: &mut LayoutJob,
+    spans: &[Span<'_>],
+    colors: &Colors,
+    scale: theme::TypeScale,
+    role: Role,
+    style: SectionStyle,
+) {
+    for span in spans {
+        match span {
+            Span::Text(text) => job.append(text, 0.0, style.format()),
+            Span::Code(text) => {
+                let code = scale.text(Weight::Regular, Role::Code);
+                job.append(
+                    text,
+                    0.0,
+                    SectionStyle {
+                        font_id: code.font_id(),
+                        color: colors.text,
+                        background: colors.bg_raised,
+                        underline: Stroke::NONE,
+                        line_height: style.line_height,
+                    }
+                    .format(),
+                );
+            }
+            Span::Strong(inner) => append_spans(
+                job,
+                inner,
+                colors,
+                scale,
+                role,
+                SectionStyle {
+                    font_id: scale.text(Weight::Bold, role).font_id(),
+                    ..style.clone()
+                },
+            ),
+            Span::Emphasis(inner) => append_spans(
+                job,
+                inner,
+                colors,
+                scale,
+                role,
+                SectionStyle {
+                    font_id: scale.italic(role).font_id(),
+                    ..style.clone()
+                },
+            ),
+            Span::Link { text, .. } => append_spans(
+                job,
+                text,
+                colors,
+                scale,
+                role,
+                SectionStyle {
+                    color: colors.info,
+                    underline: Stroke::new(1.0, colors.info),
+                    ..style.clone()
+                },
+            ),
+        }
+    }
+}
+
+/// The monospace face and line height the active scale chose.
+fn mono_style(ui: &Ui) -> (FontId, f32) {
+    let text = theme::type_scale(ui.ctx()).text(Weight::Regular, Role::Code);
+    (text.font_id(), text.line_height())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -797,5 +1290,183 @@ mod tests {
                 );
             }
         }
+    }
+
+    use std::collections::HashSet;
+
+    use egui::vec2;
+    use smutje_protocol::PartId;
+    use uuid::Uuid;
+
+    use crate::theme::ThemeChoice;
+    use crate::ui::test_harness::Harness;
+
+    fn key(n: u128) -> ItemKey {
+        ItemKey::Part(PartId::from_uuid(Uuid::from_u128(n)))
+    }
+
+    /// The automated half of "fenced code with syntax colour": `Capture` sees
+    /// only galley text, so the colours are read from the job's sections.
+    #[test]
+    fn a_fence_paints_at_least_two_colours() {
+        let colors = theme::dark();
+        let font = FontId::monospace(12.0);
+        let job = fence_job("let x = 1; // note", "rust", &colors, &font, 20.0);
+        let colours: HashSet<Color32> = job
+            .sections
+            .iter()
+            .map(|section| section.format.color)
+            .collect();
+        assert!(
+            colours.len() >= 2,
+            "a Rust line with a comment must paint at least two colours, got {colours:?}"
+        );
+    }
+
+    /// `LayoutJob::append` merges adjacent identical formats; this pins the
+    /// key's four parts: text length, width and theme each miss, the same key
+    /// hits.
+    #[test]
+    fn the_cache_misses_after_the_text_grows_the_width_changes_or_the_theme_flips() {
+        let mut cache = Cache::default();
+        let at = |text_len, width, dark| Key {
+            item: key(1),
+            text_len,
+            width,
+            dark,
+        };
+        cache.put(at(10, 900, true), vec![LayoutJob::default()]);
+        assert!(
+            cache.get(&at(11, 900, true)).is_none(),
+            "text length is not in the key"
+        );
+        assert!(
+            cache.get(&at(10, 901, true)).is_none(),
+            "width is not in the key"
+        );
+        assert!(
+            cache.get(&at(10, 900, false)).is_none(),
+            "theme is not in the key"
+        );
+        assert!(
+            cache.get(&at(10, 900, true)).is_some(),
+            "the same key must hit"
+        );
+    }
+
+    #[test]
+    fn the_cache_is_bounded() {
+        let mut cache = Cache::default();
+        for text_len in 0..MAX_CACHE_ENTRIES + 1 {
+            cache.put(
+                Key {
+                    item: key(1),
+                    text_len,
+                    width: 0,
+                    dark: true,
+                },
+                Vec::new(),
+            );
+        }
+        assert!(
+            cache.entries.len() <= MAX_CACHE_ENTRIES,
+            "the cache grew to {} entries",
+            cache.entries.len()
+        );
+    }
+
+    /// The assertion a raw dump would fail (Pitfall 3): the markup must be
+    /// gone, not merely painted.
+    #[test]
+    fn a_rendered_paragraph_drops_its_markup() {
+        let capture = Harness::render_with(vec2(800.0, 600.0), ThemeChoice::Dark, |ui| {
+            let colors = theme::colors(ui.ctx());
+            show_text(ui, key(1), "**bold** and `code`", &colors);
+        });
+        assert!(
+            capture
+                .texts
+                .iter()
+                .any(|text| text.contains("bold and code")),
+            "the rendered text is missing: {:?}",
+            capture.texts
+        );
+        assert!(
+            !capture.texts.iter().any(|text| text.contains("**")),
+            "the markup was dumped instead of rendered: {:?}",
+            capture.texts
+        );
+    }
+
+    /// The fallback half: an unsupported block keeps its source, pipes included.
+    #[test]
+    fn an_unsupported_block_keeps_its_pipes() {
+        let capture = Harness::render_with(vec2(800.0, 600.0), ThemeChoice::Dark, |ui| {
+            let colors = theme::colors(ui.ctx());
+            show_text(ui, key(1), "| a | b |\n", &colors);
+        });
+        assert!(
+            capture.texts.iter().any(|text| text.contains("| a | b |")),
+            "the fallback lost its pipes: {:?}",
+            capture.texts
+        );
+    }
+
+    /// The check that fails if the cache is bypassed: every rendering
+    /// assertion above still passes when `show_text` never consults the cache.
+    #[test]
+    fn show_text_reads_the_cache_on_the_second_call() {
+        let mut stats = None;
+        Harness::render_with(vec2(800.0, 600.0), ThemeChoice::Dark, |ui| {
+            let colors = theme::colors(ui.ctx());
+            show_text(ui, key(1), "same text", &colors);
+            show_text(ui, key(1), "same text", &colors);
+            stats = cache_stats(ui.ctx());
+        });
+        let (hits, misses) = stats.expect("the cache lives in egui memory");
+        assert_eq!(misses, 1, "one miss expected, {misses} seen (hits {hits})");
+        assert!(hits >= 1, "the cache was never read (hits {hits})");
+    }
+
+    /// `render_with` is `settle` — three passes — so a correct cache reports
+    /// hits on passes 2 and 3; the property here is that the longer text
+    /// cannot reuse the shorter job, i.e. two misses.
+    #[test]
+    fn a_grown_text_misses_the_cache() {
+        let mut stats = None;
+        Harness::render_with(vec2(800.0, 600.0), ThemeChoice::Dark, |ui| {
+            let colors = theme::colors(ui.ctx());
+            show_text(ui, key(1), "same", &colors);
+            show_text(ui, key(1), "same!", &colors);
+            stats = cache_stats(ui.ctx());
+        });
+        let (hits, misses) = stats.expect("the cache lives in egui memory");
+        assert_eq!(
+            misses, 2,
+            "a longer text must miss the shorter job, {misses} misses (hits {hits})"
+        );
+    }
+
+    /// Without `dark` in the key this reports one miss, and in the running
+    /// client it would paint dark syntax colours after a switch to light.
+    #[test]
+    fn a_theme_change_misses_the_cache() {
+        let mut stats = None;
+        Harness::render_with(vec2(800.0, 600.0), ThemeChoice::Dark, |ui| {
+            show_text(ui, key(1), "same", &theme::dark());
+            theme::apply(
+                ui.ctx(),
+                ThemeChoice::Light,
+                15.0,
+                theme::AccentSwatch::default(),
+            );
+            show_text(ui, key(1), "same", &theme::light());
+            stats = cache_stats(ui.ctx());
+        });
+        let (hits, misses) = stats.expect("the cache lives in egui memory");
+        assert_eq!(
+            misses, 2,
+            "a theme flip must miss, {misses} misses (hits {hits})"
+        );
     }
 }
