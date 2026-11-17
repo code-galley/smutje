@@ -37,12 +37,6 @@ pub fn install_fonts(ctx: &egui::Context) {
 ///
 /// The list is closed and ascending; the gallery draws every rung at true
 /// width and `the_spacing_scale_is_the_design_table` pins the exact values.
-// Temporary: the seven rungs no call site needs yet are drawn by the gallery
-// spacing row in plan 01-06 Task 2, which removes this attribute.
-#[allow(
-    dead_code,
-    reason = "the gallery spacing row draws every rung next task"
-)]
 pub mod space {
     /// Hairline gap — the smallest separation §2.3 allows.
     pub const P2: f32 = 2.0;
@@ -82,6 +76,10 @@ pub mod radius {
     pub const CARD: u8 = 8;
     /// Dialogs and phone cards.
     pub const DIALOG: u8 = 12;
+    /// Large containers: grouped surfaces and panel-scale cards.
+    pub const LARGE: u8 = 16;
+    /// Bottom sheets.
+    pub const SHEET: u8 = 20;
 }
 
 /// Fixed chrome sizes from `docs/ui-design.md` §2.3.
@@ -96,6 +94,8 @@ pub mod size {
     pub const CONTEXT_PANEL: f32 = 340.0;
     /// Minimum touch target; also the minimum row height on phones.
     pub const TOUCH_TARGET: f32 = 44.0;
+    /// Phone primary-button height (§2.3's 48–52 px range).
+    pub const PHONE_BUTTON: f32 = 48.0;
     /// Emphasis border, e.g. the active tab underline or a selected executor.
     pub const EMPHASIS_STROKE: f32 = 2.0;
 }
@@ -1395,6 +1395,50 @@ mod tests {
              {} rows, expected {SYNTAX_ROW_COUNT}. (token, ground) rows present: {:?}",
             rows.len(),
             rows.iter().map(|(t, g, _, _)| (*t, *g)).collect::<Vec<_>>()
+        );
+    }
+
+    /// FOUND-06 / D-18 / D-20: the §2.3 table is complete, exact and in
+    /// ascending order.
+    ///
+    /// The array is compared whole rather than iterated, so a dropped rung,
+    /// an appended rung and a "close enough" value all fail here: `P8 = 20`
+    /// is the plausible-but-wrong edit this test exists to catch.
+    #[test]
+    fn the_spacing_scale_is_the_design_table() {
+        let rungs = [
+            space::P2,
+            space::P4,
+            space::P6,
+            space::P8,
+            space::P10,
+            space::P12,
+            space::P14,
+            space::P16,
+            space::P20,
+            space::P24,
+            space::P32,
+            space::P40,
+            space::P48,
+        ];
+        assert_eq!(
+            rungs,
+            [
+                2.0, 4.0, 6.0, 8.0, 10.0, 12.0, 14.0, 16.0, 20.0, 24.0, 32.0, 40.0, 48.0
+            ],
+            "the spacing scale drifted from docs/ui-design.md §2.3"
+        );
+        assert!(
+            rungs.windows(2).all(|pair| pair[0] < pair[1]),
+            "the spacing scale must stay in strictly ascending order: {rungs:?}"
+        );
+
+        assert_eq!(radius::LARGE, 16, "§2.3's large-container radius is 16");
+        assert_eq!(radius::SHEET, 20, "§2.3's bottom-sheet radius is 20");
+        assert_eq!(
+            size::PHONE_BUTTON,
+            48.0,
+            "§2.3's phone primary button is 48 px tall"
         );
     }
 

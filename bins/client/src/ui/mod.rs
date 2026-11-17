@@ -68,6 +68,55 @@ mod discipline {
         files
     }
 
+    /// The thirteen §2.3 rung needles, each split so this file carries none
+    /// of them whole.
+    fn rung_needles() -> [(&'static str, &'static str); 13] {
+        [
+            ("P2", concat!("space::", "P2")),
+            ("P4", concat!("space::", "P4")),
+            ("P6", concat!("space::", "P6")),
+            ("P8", concat!("space::", "P8")),
+            ("P10", concat!("space::", "P10")),
+            ("P12", concat!("space::", "P12")),
+            ("P14", concat!("space::", "P14")),
+            ("P16", concat!("space::", "P16")),
+            ("P20", concat!("space::", "P20")),
+            ("P24", concat!("space::", "P24")),
+            ("P32", concat!("space::", "P32")),
+            ("P40", concat!("space::", "P40")),
+            ("P48", concat!("space::", "P48")),
+        ]
+    }
+
+    /// Whether `source` names this rung, requiring a non-digit after the
+    /// number.
+    ///
+    /// `P2` is a prefix of `P20` and `P24`, and
+    /// `P4` of `P40`/`P48`, so a plain substring count
+    /// stays green after the last `P2` or `P4` call site disappears. A `;`,
+    /// `)`, `,`, `.`, whitespace or end of line all satisfy the boundary.
+    fn names_rung(source: &str, needle: &str) -> bool {
+        source.match_indices(needle).any(|(index, _)| {
+            !source[index + needle.len()..]
+                .chars()
+                .next()
+                .is_some_and(|next| next.is_ascii_digit())
+        })
+    }
+
+    /// The six retired semantic spacing names, each split so this file
+    /// carries none of them whole.
+    fn legacy_space_needles() -> [&'static str; 6] {
+        [
+            concat!("space::", "XXS"),
+            concat!("space::", "XS"),
+            concat!("space::", "SM"),
+            concat!("space::", "MD"),
+            concat!("space::", "LG"),
+            concat!("space::", "XL"),
+        ]
+    }
+
     /// The colour-only weight token, written in fragments.
     ///
     /// This module lives inside the directory it walks, so a whole literal
@@ -266,6 +315,91 @@ mod discipline {
             "a forbidden raw-colour constructor (the rgba/alpha/gray family) \
              is present — express the colour as a theme token instead:\n{}",
             rgba_family_hits.join("\n")
+        );
+    }
+
+    /// FOUND-06 / D-18: every §2.3 rung has a call site under `ui/`, matched
+    /// on a digit boundary so a shorter rung cannot hide behind a longer one.
+    ///
+    /// The gallery's spacing row is what makes the wide rungs true; a rung
+    /// with no user is a red test, not a constant waiting for a later phase.
+    #[test]
+    fn every_spacing_rung_is_used() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src").join("ui");
+        let needles = rung_needles();
+
+        // Self-match gate: this module lives inside the tree it walks, so its
+        // own source must carry zero whole needles — every one is assembled
+        // from concat! fragments above.
+        let scan_source = std::fs::read_to_string(dir.join("mod.rs")).expect("read ui/mod.rs");
+        for (name, needle) in needles {
+            assert_eq!(
+                scan_source.matches(needle).count(),
+                0,
+                "ui/mod.rs carries its own {name} needle `{needle}` whole — \
+                 rebuild it with concat!"
+            );
+        }
+
+        let mut sources = Vec::new();
+        for file in rs_files_under(&dir) {
+            sources.push(std::fs::read_to_string(&file).expect("read ui source"));
+        }
+        assert!(
+            !sources.is_empty(),
+            "the ui/ walk visited zero .rs files — the root is wrong"
+        );
+
+        let missing: Vec<&str> = needles
+            .iter()
+            .filter(|(_, needle)| !sources.iter().any(|source| names_rung(source, needle)))
+            .map(|(name, _)| *name)
+            .collect();
+        assert!(
+            missing.is_empty(),
+            "every §2.3 spacing rung must have a call site under src/ui/: \
+             {missing:?} have none. The gallery's spacing row draws each rung, \
+             so add the missing row rather than deleting this assertion."
+        );
+    }
+
+    /// FOUND-06 / D-18: the six retired semantic spacing names appear zero
+    /// times anywhere under `src/`.
+    ///
+    /// The scale is numeric now; a screen that reintroduces `SM` (or
+    /// any sibling) reopens the two-naming-scheme window this phase closed.
+    #[test]
+    fn no_legacy_space_names() {
+        let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let needles = legacy_space_needles();
+
+        // Self-match gate, as above: this scan walks `src/`, so its own
+        // source must not contain any needle whole.
+        let scan_source =
+            std::fs::read_to_string(src.join("ui").join("mod.rs")).expect("read ui/mod.rs");
+        for needle in needles {
+            assert_eq!(
+                scan_source.matches(needle).count(),
+                0,
+                "ui/mod.rs carries its own needle `{needle}` whole — \
+                 rebuild it with concat!"
+            );
+        }
+
+        let mut offenders = Vec::new();
+        for file in rs_files_under(&src) {
+            let source = std::fs::read_to_string(&file).expect("read src source");
+            for (index, line) in source.lines().enumerate() {
+                if needles.iter().any(|needle| line.contains(needle)) {
+                    offenders.push(format!("{}:{}: {}", file.display(), index + 1, line.trim()));
+                }
+            }
+        }
+        assert!(
+            offenders.is_empty(),
+            "the spacing scale is numeric now: name a rung by its point value \
+             (P2 … P48), never a retired semantic name:\n{}",
+            offenders.join("\n")
         );
     }
 }

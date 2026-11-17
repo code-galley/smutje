@@ -62,6 +62,7 @@ impl Gallery {
             ui.add_space(space::P16);
 
             self.palette(ui, colors);
+            self.spacing(ui, colors);
             self.typography(ui, colors);
             self.shell(ui, colors);
             self.chrome(ui, colors);
@@ -115,6 +116,61 @@ impl Gallery {
                     primitives::Avatar::new(&message::initials(name), chip).show(ui, colors);
                 }
                 primitives::Avatar::agent(colors).show(ui, colors);
+            });
+        });
+    }
+
+    /// §2.3's spacing scale drawn at true width, plus the table's three
+    /// remaining entries: the large and sheet radii and the phone button.
+    ///
+    /// The rows are the rungs' call sites until Phase 2's layout classes
+    /// land, so a rung cannot ship declared-but-unused: the widths ascend
+    /// visibly, `P2` sits next to `P4` where a wrong mapping would hide, and
+    /// `every_spacing_rung_is_used` fails if a row is removed.
+    fn spacing(&mut self, ui: &mut Ui, colors: &Colors) {
+        group(ui, "Spacing", colors, |ui| {
+            for (label, rung) in [
+                ("P2", space::P2),
+                ("P4", space::P4),
+                ("P6", space::P6),
+                ("P8", space::P8),
+                ("P10", space::P10),
+                ("P12", space::P12),
+                ("P14", space::P14),
+                ("P16", space::P16),
+                ("P20", space::P20),
+                ("P24", space::P24),
+                ("P32", space::P32),
+                ("P40", space::P40),
+                ("P48", space::P48),
+            ] {
+                ui.horizontal(|ui| {
+                    ui.add_sized(
+                        egui::vec2(84.0, 16.0),
+                        egui::Label::new(
+                            RichText::new(format!("{label} · {rung:.0} pt"))
+                                .small()
+                                .color(colors.text_muted),
+                        ),
+                    );
+                    let (bar, _) =
+                        ui.allocate_exact_size(egui::vec2(rung, 10.0), egui::Sense::hover());
+                    ui.painter()
+                        .rect_filled(bar, theme::radius::CHIP, colors.accent_tint);
+                    ui.painter().rect_stroke(
+                        bar,
+                        theme::radius::CHIP,
+                        egui::Stroke::new(1.0, colors.border),
+                        egui::StrokeKind::Inside,
+                    );
+                });
+            }
+
+            ui.add_space(space::P16);
+            ui.horizontal_wrapped(|ui| {
+                large_radius_sample(ui, colors);
+                sheet_radius_sample(ui, colors);
+                phone_button_sample(ui, colors);
             });
         });
     }
@@ -540,6 +596,101 @@ fn accent_pair(
         } else {
             colors.text_muted
         }));
+    });
+}
+
+/// A card drawn at `radius::LARGE` — §2.3's large-container corner.
+///
+/// The gallery is the only call site D-20 needs: the constant is part of the
+/// closed table, and drawing it once proves the radius rather than leaving an
+/// unused `pub const` behind a `dead_code` allow.
+fn large_radius_sample(ui: &mut Ui, colors: &Colors) {
+    ui.vertical(|ui| {
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(148.0, 56.0), egui::Sense::hover());
+        ui.painter()
+            .rect_filled(rect, theme::radius::LARGE, colors.bg_raised);
+        ui.painter().rect_stroke(
+            rect,
+            theme::radius::LARGE,
+            egui::Stroke::new(1.0, colors.border),
+            egui::StrokeKind::Inside,
+        );
+        ui.painter().text(
+            rect.center(),
+            egui::Align2::CENTER_CENTER,
+            format!("LARGE · {}", theme::radius::LARGE),
+            theme::type_scale(ui.ctx())
+                .text(Weight::Regular, Role::Body)
+                .font_id(),
+            colors.text_muted,
+        );
+        ui.label(
+            RichText::new("large container")
+                .small()
+                .color(colors.text_muted),
+        );
+    });
+}
+
+/// A bottom sheet drawn at `radius::SHEET` — top corners only, as §2.3's
+/// sheet sits on the bottom edge of the window.
+fn sheet_radius_sample(ui: &mut Ui, colors: &Colors) {
+    ui.vertical(|ui| {
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(148.0, 56.0), egui::Sense::hover());
+        let corners = egui::CornerRadius {
+            nw: theme::radius::SHEET,
+            ne: theme::radius::SHEET,
+            sw: 0,
+            se: 0,
+        };
+        ui.painter().rect_filled(rect, corners, colors.bg_raised);
+        ui.painter().rect_stroke(
+            rect,
+            corners,
+            egui::Stroke::new(1.0, colors.border),
+            egui::StrokeKind::Inside,
+        );
+        ui.painter().text(
+            rect.center(),
+            egui::Align2::CENTER_CENTER,
+            format!("SHEET · {}", theme::radius::SHEET),
+            theme::type_scale(ui.ctx())
+                .text(Weight::Regular, Role::Body)
+                .font_id(),
+            colors.text_muted,
+        );
+        ui.label(
+            RichText::new("bottom sheet")
+                .small()
+                .color(colors.text_muted),
+        );
+    });
+}
+
+/// The phone primary button at `size::PHONE_BUTTON`, in the permission
+/// prompt's accent-filled shape (§2.3's 48–52 px range).
+fn phone_button_sample(ui: &mut Ui, colors: &Colors) {
+    ui.vertical(|ui| {
+        let (rect, _) = ui.allocate_exact_size(
+            egui::vec2(148.0, theme::size::PHONE_BUTTON),
+            egui::Sense::hover(),
+        );
+        ui.painter()
+            .rect_filled(rect, theme::radius::CONTROL, colors.accent);
+        ui.painter().text(
+            rect.center(),
+            egui::Align2::CENTER_CENTER,
+            "Allow once",
+            theme::type_scale(ui.ctx())
+                .text(Weight::Medium, Role::Body)
+                .font_id(),
+            colors.accent_on,
+        );
+        ui.label(
+            RichText::new(format!("PHONE_BUTTON · {:.0}", theme::size::PHONE_BUTTON))
+                .small()
+                .color(colors.text_muted),
+        );
     });
 }
 
