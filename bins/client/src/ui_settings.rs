@@ -1,22 +1,32 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Settings dialog: account, providers, appearance, and connection.
 
-use egui::{ComboBox, Frame, Label, RichText, ScrollArea, Slider, TextEdit, TextStyle, Ui, Window};
+use egui::{ComboBox, Frame, Label, RichText, ScrollArea, Slider, TextEdit, TextStyle, Ui};
 use smutje_protocol::{DeviceId, ModelInfo, ProviderSummary, UpdateProviderCredentialRequest};
 
 use crate::{
     app::ClientApp,
     components,
     reducer::short_time,
-    state::{CredentialForm, Dialog, SettingsCategory},
+    router::Screen,
+    state::{CredentialForm, SettingsCategory},
     task, theme,
     theme::{Colors, ThemeChoice, space},
 };
 
+/// Every settings category, in nav order.
+const SETTINGS_CATEGORIES: [SettingsCategory; 5] = [
+    SettingsCategory::Account,
+    SettingsCategory::Providers,
+    SettingsCategory::Executor,
+    SettingsCategory::Appearance,
+    SettingsCategory::Connection,
+];
+
 impl ClientApp {
     /// Opens settings and refreshes its data.
     pub fn open_settings(&mut self) {
-        self.dialog = Dialog::Settings;
+        self.router.go(Screen::Settings);
         self.settings_data.category = SettingsCategory::Account;
         self.login.server_input = self.persisted.server_url.clone();
         self.login.token_input = self.persisted.token.clone();
@@ -161,22 +171,23 @@ impl ClientApp {
         }
     }
 
-    /// Draws the settings window.
-    pub fn settings_ui(&mut self, ctx: &egui::Context) {
-        let colors = theme::colors(ctx);
-        let viewport = ctx.viewport_rect();
-        let width = 800.0_f32.min(viewport.width() - 24.0).max(280.0);
-        let height = 600.0_f32.min(viewport.height() - 60.0).max(320.0);
-        let narrow = viewport.width() < 640.0;
-        let mut close = false;
+    /// Draws the settings route.
+    ///
+    /// A screen body, not a window: D-26 moved this content out of
+    /// `Dialog::Settings`, so the shell's own chrome is the only chrome around
+    /// it. The body keeps today's shape — a combo box below 640 px, otherwise
+    /// the category nav as a panel — and the route scrolls as a screen instead
+    /// of clipping inside a removed window.
+    pub fn settings_route(&mut self, ui: &mut Ui) {
+        let colors = theme::colors(ui.ctx());
+        // Plan 03 folds this threshold into `LayoutClass`; until then the route
+        // keeps the branch and reads the width from its own context.
+        let narrow = ui.ctx().viewport_rect().width() < 640.0;
 
-        Window::new("Settings")
-            .collapsible(false)
-            .resizable(true)
-            .default_size(egui::vec2(width, height))
-            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
-            .show(ctx, |ui| {
-                ui.set_min_width((width - 24.0).max(240.0));
+        ScrollArea::vertical()
+            .id_salt("settings-route")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
                 if narrow {
                     ui.horizontal(|ui| {
                         ComboBox::from_id_salt("settings-category")
@@ -185,13 +196,7 @@ impl ClientApp {
                             )
                             .width((ui.available_width() - 70.0).max(120.0))
                             .show_ui(ui, |ui| {
-                                for category in [
-                                    SettingsCategory::Account,
-                                    SettingsCategory::Providers,
-                                    SettingsCategory::Executor,
-                                    SettingsCategory::Appearance,
-                                    SettingsCategory::Connection,
-                                ] {
+                                for category in SETTINGS_CATEGORIES {
                                     ui.selectable_value(
                                         &mut self.settings_data.category,
                                         category,
@@ -199,9 +204,6 @@ impl ClientApp {
                                     );
                                 }
                             });
-                        if ui.button("Close").clicked() {
-                            close = true;
-                        }
                     });
                     ui.separator();
                 } else {
@@ -217,13 +219,7 @@ impl ClientApp {
                                     .hint_text("filter"),
                             );
                             ui.add_space(space::P8);
-                            for category in [
-                                SettingsCategory::Account,
-                                SettingsCategory::Providers,
-                                SettingsCategory::Executor,
-                                SettingsCategory::Appearance,
-                                SettingsCategory::Connection,
-                            ] {
+                            for category in SETTINGS_CATEGORIES {
                                 if !category_matches(category.label(), &self.settings_data.search) {
                                     continue;
                                 }
@@ -246,42 +242,18 @@ impl ClientApp {
                                     self.settings_data.category = category;
                                 }
                             }
-                            ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
-                                if ui.button("Close").clicked() {
-                                    close = true;
-                                }
-                                components::hint(
-                                    ui,
-                                    "Preferences are stored on this device.",
-                                    &colors,
-                                );
-                            });
+                            components::hint(ui, "Preferences are stored on this device.", &colors);
                         });
                 }
 
-                ScrollArea::vertical()
-                    .id_salt("settings-content")
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| match self.settings_data.category {
-                        SettingsCategory::Account => self.settings_account_ui(ui, &colors),
-                        SettingsCategory::Providers => {
-                            self.settings_providers_ui(ui, &colors);
-                        }
-                        SettingsCategory::Executor => {
-                            self.settings_executor_ui(ui, &colors);
-                        }
-                        SettingsCategory::Appearance => {
-                            self.settings_appearance_ui(ui, &colors);
-                        }
-                        SettingsCategory::Connection => {
-                            self.settings_connection_ui(ui, &colors);
-                        }
-                    });
+                match self.settings_data.category {
+                    SettingsCategory::Account => self.settings_account_ui(ui, &colors),
+                    SettingsCategory::Providers => self.settings_providers_ui(ui, &colors),
+                    SettingsCategory::Executor => self.settings_executor_ui(ui, &colors),
+                    SettingsCategory::Appearance => self.settings_appearance_ui(ui, &colors),
+                    SettingsCategory::Connection => self.settings_connection_ui(ui, &colors),
+                }
             });
-
-        if close {
-            self.dialog = Dialog::None;
-        }
     }
 
     fn settings_account_ui(&mut self, ui: &mut Ui, colors: &Colors) {
@@ -1013,4 +985,65 @@ fn category_matches(label: &str, search: &str) -> bool {
 fn nonempty(value: &str) -> Option<String> {
     let trimmed = value.trim();
     (!trimmed.is_empty()).then(|| trimmed.to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        state::Dialog,
+        ui::{fixtures, test_harness::Harness},
+    };
+
+    /// D-26's gate: the Settings destination draws through the real shell in a
+    /// headless pass, and draws as a route rather than as a floating window.
+    #[test]
+    fn the_settings_screen_draws_inside_the_frame() {
+        let capture = Harness::render(
+            &fixtures::settings(),
+            Screen::Settings,
+            egui::vec2(1440.0, 900.0),
+            ThemeChoice::Dark,
+        );
+
+        // The floor is the measured count for this surface, rounded down: the
+        // route at 1440×900 dark draws 48 distinct texts (shell chrome, the
+        // category nav and the Account form). Re-measure when the route gains
+        // or loses a section.
+        capture.assert_drew(
+            "settings 1440×900 dark",
+            45,
+            &["SETTINGS", "Account & devices"],
+        );
+
+        let tree = capture.tree.as_ref().expect("accesskit tree");
+        let root = egui::accesskit_root_id().accesskit_id();
+        for (id, node) in &tree.nodes {
+            if id == &root {
+                // egui's own root node is built as `Role::Window`; skipping it
+                // is required, not cosmetic.
+                continue;
+            }
+            assert!(
+                !matches!(node.role(), egui::Role::Window | egui::Role::Dialog),
+                "the settings route drew a floating {} node ({id:?})",
+                if node.role() == egui::Role::Window {
+                    "Window"
+                } else {
+                    "Dialog"
+                }
+            );
+        }
+    }
+
+    /// Opening settings is a navigation, not a modal: the destination moves and
+    /// no dialog opens behind it (D-26).
+    #[test]
+    fn the_settings_route_is_reachable_from_the_top_bar() {
+        let mut app = fixtures::settings().app();
+        app.open_settings();
+
+        assert_eq!(app.router.screen(), Screen::Settings);
+        assert_eq!(app.dialog, Dialog::None);
+    }
 }

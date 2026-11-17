@@ -11,6 +11,7 @@ use crate::{
     app::ClientApp,
     components,
     reducer::short_time,
+    router::Screen,
     state::{ConnectionState, ContextTab, Dialog, MobileTab, NewProjectForm, NewSessionForm},
     task, theme,
     theme::{Colors, size, space},
@@ -502,13 +503,24 @@ impl ClientApp {
     }
 
     fn central(&mut self, ui: &mut Ui) {
-        if self.selected_session.is_some() {
-            self.session_view(ui);
-        } else if let Some(project) = self.selected_project_meta().cloned() {
-            self.project_overview(ui, project);
-        } else {
-            self.welcome_ui(ui);
-        }
+        let screen = self.router.screen();
+        // Salt once at the route root: auto ids are position-based, so two
+        // routes drawing the same widget slot would otherwise share scroll,
+        // collapsing-header and text-edit state (D-24).
+        ui.push_id(screen, |ui| match screen {
+            Screen::Settings => self.settings_route(ui),
+            // The remaining four routes land in plan 02; keep today's behaviour
+            // behind them so nothing regresses in between.
+            Screen::Projects | Screen::Session | Screen::AgentChat | Screen::FirstRun => {
+                if self.selected_session.is_some() {
+                    self.session_view(ui);
+                } else if let Some(project) = self.selected_project_meta().cloned() {
+                    self.project_overview(ui, project);
+                } else {
+                    self.welcome_ui(ui);
+                }
+            }
+        });
     }
 
     fn welcome_ui(&mut self, ui: &mut Ui) {
@@ -895,7 +907,6 @@ impl ClientApp {
         match self.dialog {
             Dialog::CreateProject => self.create_project_dialog(ctx),
             Dialog::NewSession => self.new_session_dialog(ctx),
-            Dialog::Settings => self.settings_ui(ctx),
             Dialog::ConfirmUndo => self.undo_dialog(ctx),
             Dialog::Gallery => self.gallery_dialog(ctx),
             Dialog::Executors => self.executor_dialog(ctx),

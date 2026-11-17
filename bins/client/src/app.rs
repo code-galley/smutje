@@ -109,7 +109,6 @@ pub struct ClientApp {
     /// Open dialog.
     pub dialog: Dialog,
     /// The destination currently drawn (D-26).
-    #[allow(dead_code)] // read by the shell dispatch in this wave's next task
     pub router: Router,
     /// Command palette.
     pub palette: PaletteState,
