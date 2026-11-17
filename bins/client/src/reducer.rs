@@ -535,6 +535,202 @@ mod tests {
         assert_eq!(state.messages[0].text(), "hello!");
     }
 
+    fn msg_id(n: u128) -> smutje_protocol::MessageId {
+        smutje_protocol::MessageId::from_uuid(Uuid::from_u128(n))
+    }
+
+    fn part_id(n: u128) -> PartId {
+        PartId::from_uuid(Uuid::from_u128(n))
+    }
+
+    fn compaction() -> EventPayload {
+        EventPayload::SessionCompacted {
+            summary: "Earlier: twelve messages settling the retry design.".into(),
+            removed_messages: 12,
+        }
+    }
+
+    #[test]
+    fn a_compaction_is_anchored_to_the_next_message() {
+        let mut state = state();
+        state.apply(compaction());
+        assert_eq!(state.compacted.len(), 1);
+        assert_eq!(
+            state.compacted[0].before, None,
+            "nothing has followed the marker yet"
+        );
+
+        state.apply(EventPayload::MessageCreated {
+            message: text_message(42, "after the compaction"),
+        });
+        assert_eq!(
+            state.compacted[0].before,
+            Some(msg_id(42)),
+            "the marker must take the id of the first message created after it"
+        );
+    }
+
+    #[test]
+    fn a_compaction_with_nothing_after_it_has_no_anchor() {
+        let mut state = state();
+        state.apply(compaction());
+        assert_eq!(
+            state.compacted[0].before, None,
+            "a marker with no following message has no position to order by"
+        );
+    }
+
+    #[test]
+    fn the_anchor_survives_a_replayed_message_created() {
+        let mut state = state();
+        let replayed = text_message(42, "already loaded from history");
+        state.apply_history(vec![replayed.clone()]);
+        assert_eq!(state.messages.len(), 1);
+
+        state.apply(compaction());
+        state.apply(EventPayload::MessageCreated { message: replayed });
+
+        assert_eq!(
+            state.compacted[0].before,
+            Some(msg_id(42)),
+            "a cold open replays the create after history: the anchor must still be stamped"
+        );
+        assert_eq!(
+            state.messages.len(),
+            1,
+            "the replayed create must merge into the history message, not duplicate it"
+        );
+    }
+
+    #[test]
+    fn a_message_update_does_not_anchor() {
+        let mut state = state();
+        state.apply(compaction());
+        state.apply(EventPayload::MessageUpdated {
+            message: text_message(42, "an update, not a creation"),
+        });
+        assert_eq!(
+            state.compacted[0].before, None,
+            "only the first MessageCreated after the marker may anchor it"
+        );
+    }
+
+    #[test]
+    fn a_commit_preserves_the_client_order_and_keeps_every_id() {
+        let mut state = state();
+        let message_id = msg_id(50);
+        let reasoning = part_id(51);
+        let text = part_id(52);
+        let call = part_id(53);
+
+        // A reasoning delta, which the client can only guess as text, and a
+        // text delta — the order the deltas arrived is the client's order.
+        state.apply(EventPayload::PartDelta {
+            message_id,
+            part_id: reasoning,
+            delta: "The retry needs backoff.".into(),
+        });
+        state.apply(EventPayload::PartDelta {
+            message_id,
+            part_id: text,
+            delta: "I'll wrap push() in a retry.".into(),
+        });
+        assert_eq!(
+            state.messages[0]
+                .parts
+                .iter()
+                .map(Part::id)
+                .collect::<Vec<_>>(),
+            vec![reasoning, text]
+        );
+
+        state.apply(EventPayload::MessageUpdated {
+            message: Message {
+                id: message_id,
+                session_id: SessionId::from_uuid(Uuid::from_u128(1)),
+                role: MessageRole::Assistant,
+                parts: vec![
+                    Part::Reasoning {
+                        id: reasoning,
+                        text: "The retry needs backoff.".into(),
+                    },
+                    Part::Text {
+                        id: text,
+                        text: "I'll wrap push() in a retry.".into(),
+                    },
+                    Part::ToolCall {
+                        id: call,
+                        call_id: "call-1".into(),
+                        tool: "read".into(),
+                        input: json!({ "path": "crates/sync/src/push.rs" }),
+                    },
+                ],
+                author: None,
+                created_at: ts(),
+            },
+        });
+
+        let ids: Vec<PartId> = state.messages[0].parts.iter().map(Part::id).collect();
+        assert_eq!(
+            ids,
+            vec![reasoning, text, call],
+            "the client's order must survive the commit and the new call must append"
+        );
+        assert!(
+            matches!(state.messages[0].parts[0], Part::Reasoning { .. }),
+            "the streamed text part flips to reasoning at the commit — accepted; \
+             its identity and position are what must not move"
+        );
+        assert_eq!(
+            state.messages[0].text(),
+            "I'll wrap push() in a retry.",
+            "the committed text must appear once, not once per merge"
+        );
+    }
+
+    #[test]
+    fn a_commit_drops_a_part_it_no_longer_carries() {
+        let mut state = state();
+        let message_id = msg_id(60);
+        let placeholder = part_id(61);
+        let kept = part_id(62);
+
+        state.apply(EventPayload::PartDelta {
+            message_id,
+            part_id: placeholder,
+            delta: "draft".into(),
+        });
+        state.apply(EventPayload::PartDelta {
+            message_id,
+            part_id: kept,
+            delta: "final".into(),
+        });
+
+        state.apply(EventPayload::MessageUpdated {
+            message: Message {
+                id: message_id,
+                session_id: SessionId::from_uuid(Uuid::from_u128(1)),
+                role: MessageRole::Assistant,
+                parts: vec![Part::Text {
+                    id: kept,
+                    text: "final".into(),
+                }],
+                author: None,
+                created_at: ts(),
+            },
+        });
+
+        assert_eq!(
+            state.messages[0]
+                .parts
+                .iter()
+                .map(Part::id)
+                .collect::<Vec<_>>(),
+            vec![kept],
+            "a part the commit no longer carries must not survive"
+        );
+    }
+
     #[test]
     fn permissions_are_added_and_removed() {
         let mut state = state();
