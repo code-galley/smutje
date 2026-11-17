@@ -11,8 +11,8 @@ use std::collections::BTreeMap;
 use chrono::{DateTime, Utc};
 use serde_json::Value;
 use smutje_protocol::{
-    EventId, EventPayload, ExecutorStatus, Message, MessageRole, Part, PartId, PermissionPrompt,
-    Session, SessionStatus, SyncCheckpointResponse, TokenUsage,
+    EventId, EventPayload, ExecutorStatus, Message, MessageId, MessageRole, Part, PartId,
+    PermissionPrompt, Session, SessionStatus, SyncCheckpointResponse, TokenUsage,
 };
 
 /// One item of the agent's todo list, as rendered in the session sidebar.
@@ -67,6 +67,14 @@ pub struct CompactionMarker {
     pub summary: String,
     /// Number of messages folded into the summary.
     pub removed_messages: u32,
+    /// The first message created after this marker; `None` while nothing followed.
+    ///
+    /// The event carries no position (D-41), so the reducer infers one: the
+    /// agent compacts immediately before creating the step's assistant message
+    /// (`crates/agent/src/run.rs:180-198`, then `append_message` at `:216-223`),
+    /// so the `MessageCreated` that follows a compaction is the position this
+    /// marker is ordered by — live and on a cold open alike.
+    pub before: Option<MessageId>,
 }
 
 /// View state for one open session.
@@ -115,6 +123,17 @@ impl SessionState {
         self.event_count = self.event_count.saturating_add(1);
         match payload {
             EventPayload::MessageCreated { message } => {
+                // D-41: a compaction has no position on the wire, so the first
+                // message created after it supplies one. The `is_none()` guard
+                // is load-bearing — the loop reads like it stamps every marker,
+                // but a marker already anchored by an earlier message must not
+                // be re-anchored by a later one.
+                let created = message.id;
+                for marker in &mut self.compacted {
+                    if marker.before.is_none() {
+                        marker.before = Some(created);
+                    }
+                }
                 self.upsert(message, true);
                 self.rebuild_todos();
             }
@@ -167,6 +186,7 @@ impl SessionState {
                 self.compacted.push(CompactionMarker {
                     summary,
                     removed_messages,
+                    before: None,
                 });
             }
             EventPayload::FileDiff {
@@ -314,7 +334,39 @@ impl SessionState {
                 existing.role = message.role;
                 existing.author = message.author;
             } else {
-                *existing = message;
+                // D-39: the commit rebuilds the parts in the agent's canonical
+                // order (`[Reasoning, Text, ToolCall…]`,
+                // `crates/agent/src/run.rs:262-282`) while the client's parts
+                // are in first-delta order. Replacing the vector wholesale
+                // reorders what the reader is already watching and re-keys the
+                // rows, so merge by id instead: the client's order survives,
+                // the server's content wins for each id, ids the commit no
+                // longer carries are dropped, and the server's new parts
+                // (the tool call, which never streamed) append in server order.
+                //
+                // A part's *kind* may still flip at the commit — a `PartDelta`
+                // carries no kind (`reducer.rs:294-296`) — and that flip is
+                // accepted and tested; identity and position are what must not
+                // move.
+                let mut merged: Vec<Part> = Vec::with_capacity(message.parts.len());
+                for part in &existing.parts {
+                    if let Some(committed) = message
+                        .parts
+                        .iter()
+                        .find(|candidate| candidate.id() == part.id())
+                    {
+                        merged.push(committed.clone());
+                    }
+                }
+                for part in &message.parts {
+                    if !merged.iter().any(|kept| kept.id() == part.id()) {
+                        merged.push(part.clone());
+                    }
+                }
+                existing.parts = merged;
+                existing.role = message.role;
+                existing.author = message.author;
+                existing.created_at = message.created_at;
             }
         } else {
             self.messages.push(message);
