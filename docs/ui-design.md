@@ -55,29 +55,63 @@ Default theme is dark ("Galley Night"). A light theme must exist with the same t
 
 Presence colours (one per participant, assigned in join order): `#3B5BA9`, `#2F7D6B` (cursor `#3FB59A`), then reuse categorical colours. The agent is always `accent`.
 
-Syntax highlighting (dark): keyword `#C792EA`, type `#7AA7FF`, function `#F2D07A`, number `#E9C46A`, string `#74C69D`, comment `#8A93A8`, line numbers `#6F7A93`, current line `#131D33`.
+Syntax highlighting (dark): keyword `#C792EA`, type `#7AA7FF`, function `#F2D07A`, number `#E9C46A`, string `#74C69D`, comment `#8A93A8`, line numbers `#8591AC`, current line `#131D33`.
 
-Accent is user-configurable; offer swatches `#E06A34`, `#F08A4B`, `#C9562A`.
+#### Accent swatches
+
+The accent is user-configurable, with three named swatches — Rust (the default), Ember and Clay. Each carries its own four accent fields per theme. Rust is field-identical to the rows above and to §2.4's light palette, so the default theme is unchanged.
+
+| Swatch | Theme | `accent` | `accent.tint` | `accent.tint.text` | `accent.on` |
+|---|---|---|---|---|---|
+| Rust | dark | `#E06A34` | `#22170F` | `#E3C3B3` | `#0B1222` |
+| Rust | light | `#B7410E` | `#FBEDE4` | `#8A3A17` | `#FFFFFF` |
+| Ember | dark | `#F08A4B` | `#2A1A10` | `#F3C9B0` | `#0B1222` |
+| Ember | light | `#A84418` † | `#FBEEE2` | `#7A3010` | `#FFFFFF` |
+| Clay | dark | `#D96A38` † | `#2A160C` | `#F0C4AD` | `#0B1222` |
+| Clay | light | `#9C4418` † | `#FAEDE0` | `#762F0D` | `#FFFFFF` |
+
+† Corrected from the canvas to clear 4.5:1: Ember's light accent replaces `#F08A4B`, and Clay's replaces `#C9562A` in both columns. Every value in the table was measured against all four text grounds (`bg.app`, `bg.panel`, `bg.raised`, `bg.terminal`) and clears 4.5:1 in its theme; the two failing design hexes are replaced, not shipped. `accent.on` is picked by rule — whichever of the theme's `bg.app` and white clears 4.5:1 on that accent — and then pinned per (swatch, theme), so a wrong constant fails a test instead of being recomputed per frame.
+
+Syntax and presence colours do not follow the accent: syntax keeps its own palette and the agent's presence is always `accent`.
 
 ### 2.2 Typography
 
-- Font: JetBrains Mono (bundle it), weights 400, 500, 700. Fallback: a Nerd Font symbols font, then system emoji and CJK fonts.
-- Sizes (logical px): 11 labels and metadata, 12 secondary and code in cards, 13 body (desktop default), 14 body on phone and headings in bars, 16 logo wordmark, 18 dialog titles, 20 page titles, 24 hero.
-- Line height: 1.6 for prose, 24 px for the editor, 1.7 for terminal and diffs.
-- Section labels: 11 px, uppercase, letter-spacing 1 px, `text.muted` (e.g. "PROJECTS", "CONTEXT").
-- Text rendering must support ligatures and complex shaping (see spec: cosmic-text or parley integrated with egui).
+**Font.** JetBrains Mono, bundled as four static NL faces — Regular (400), Medium (500), Bold (700) and Italic — each compiled in with `include_bytes!`, with `OFL.txt` beside them in `assets/fonts/`. egui 0.37's `FontId` has no weight field, so each weight is its own named family. Regular alone leads `Proportional` and `Monospace`, because all four faces cover the same codepoints and any other order would hide the chain behind the head. Every named family repeats the complete fallback chain behind its own face: egui's own `Hack`, `Ubuntu-Light` and `egui-icons`, then the platform font provider on native or the browser's glyph rasterizer on web. There is **no Nerd Font and no bundled emoji or CJK face**; subsetting the four faces is a recorded later optimisation with its own recipe, not part of this design. The terminal's own font-size preference sizes a character grid and stays outside this ramp.
+
+**Shaping.** Ligatures and complex shaping are met by the framework: epaint 0.37 already shapes with harfrust, so no shaping library is integrated on top of egui and cosmic-text and parley are not needed. (Earlier revisions of this document asked for one of them; that requirement is satisfied by egui itself.)
+
+**Roles.** Call sites name a role from this closed table, never a size. Every figure is a projection of the 13 px default body: one body-size preference in the 11–16 range scales the whole ramp proportionally, and phone adds one point on top of it — phone body is 14 px at the default. Nothing else sizes text.
+
+| Role | Default size (logical px) | Ratio of 13 | Line-height ratio | Letter spacing |
+|---|---|---|---|---|
+| label | 11 | 11/13 | 1.6 | 1 px |
+| meta | 11 | 11/13 | 1.6 | 0 |
+| code | 12 | 12/13 | 1.7 | 0 |
+| body | 13 | 1 | 1.6 | 0 |
+| wordmark | 16 | 16/13 | 1.6 | 0 |
+| dialog title | 18 | 18/13 | 1.6 | 0 |
+| page title | 20 | 20/13 | 1.6 | 0 |
+| hero | 24 | 24/13 | 1.6 | 0 |
+
+Line heights are ratios of each role's own size, so a bold run in a fixed-height row cannot clip. Terminal output and diffs use the `code` role at 1.7. The editor's 24 px line is the one fixed line box: it is 24/13 ≈ 1.85 of the base and applies per call site rather than as a role.
+
+**Section labels** are the `label` role: 11 px, uppercase, 1 px letter-spacing, `text.muted` (e.g. "PROJECTS", "CONTEXT"). Fixed chrome heights (top bar 48, status bar 30) stay fixed and do not scale.
 
 ### 2.3 Spacing, radius, sizes
 
-- Spacing scale: 2, 4, 6, 8, 10, 12, 14, 16, 20, 24, 32, 40, 48.
-- Radius: 4 small chips and inline buttons, 6 buttons and inputs, 8 cards, 12 dialogs and phone cards, 16–20 large containers and bottom sheets, 50% avatars and dots.
+- Spacing scale: 2, 4, 6, 8, 10, 12, 14, 16, 20, 24, 32, 40, 48 — the **closed set**, exposed as `P2`…`P48` named by their point value. The semantic names (`XXS`/`XS`/`SM`/`MD`/`LG`/`XL`) are gone, so a call site reads the same number this table prints. Every rung has a call site or a gallery sample; none ships unused.
+- Radius: 4 small chips and inline buttons (`CHIP`), 6 buttons and inputs (`CONTROL`), 8 cards (`CARD`), 12 dialogs and phone cards (`DIALOG`), 16 large containers (`LARGE`), 20 bottom sheets (`SHEET`), 50% avatars and dots.
 - Desktop: top bar 48 px, status bar 30 px, sidebar 232 px, right context panel 340 px, bottom terminal 168 px (session) / 230 px (editor), all resizable and collapsible.
-- Phone: minimum touch target 44 px; primary buttons 48–52 px tall.
+- Phone: minimum touch target 44 px; primary buttons 48–52 px tall, with the primary button at 48 px (`PHONE_BUTTON`).
 - Borders 1 px; accent emphasis 2 px.
+
+The table is closed: the large radii and the phone-button height exist as constants now, with the gallery as their one call site, so a later phase does not reopen the theme for a number.
 
 ### 2.4 Light theme
 
-Same tokens, inverted grounds: `bg.app #F4F1EA`, `bg.panel #FFFFFF`, `bg.raised #EDE8DD`, `border #D9D2C3`, `text #14213D`, `text.muted #4A5368`, accent `#B7410E`. Diff and status colours use darker variants that pass 4.5:1 on white. Not yet drawn; design it from these tokens.
+Same tokens, inverted grounds: `bg.app #F4F1EA`, `bg.panel #FFFFFF`, `bg.raised #EDE8DD`, `border #D9D2C3`, `text #14213D`, `text.muted #4A5368`, accent `#B7410E`. Diff and status colours use darker variants that pass 4.5:1 on white. The light accent swatches are the light column of §2.1's accent table.
+
+Syntax highlighting (light): keyword `#7B3FA0`, type `#1C5D99`, function `#8A5A00`, number `#8A5A00`, string `#1F6B3A`, comment `#5F6778`, line numbers `#5A6275`, current line `#F2EFE6`. Every text token in both themes is listed on its declared ground in the contrast contract test, so a new token or a new ground fails until it is measured.
 
 ---
 
@@ -88,14 +122,14 @@ Build these once in a `ui` module of `bins/client` and reuse everywhere.
 - **TopBar**: logo (wordmark "smutje" + 8×16 accent block cursor), breadcrumb (`org / project / session`), command palette button ("Search or run a command" + `Ctrl K` key hint), presence stack (28 px avatars overlapping by 6 px, agent last in accent with "S"), Share button.
 - **StatusBar**: left: executor chip (pill, green dot, "desktop · executor", chevron) that opens the switcher; connected count; agent and model. Right: LSP status, tokens and cost today, jj sync status ("jj synced" in `success`). Editor variant adds cursor position, language, vim mode, warnings count, "N editing · CRDT live".
 - **Sidebar**: sections "PROJECTS" and "SESSIONS"; selected item on `bg.raised`; session items show a second line with status ("running on desktop" with green dot, "waiting for you", "done · yesterday"); "+ New session" dashed button pinned to bottom.
-- **ModeToggle**: segmented control with `build` / `plan`; active segment `accent` text on `#2A1C17`.
+- **ModeToggle**: segmented control with `build` / `plan`; active segment `accent.tint` ground, 1 px `accent` border, `accent.tint.text` label — the same selected convention as **ExecutorOption** below. The design's warmed ground is dropped.
 - **Message (user)**: avatar + meta line ("Jonas · from phone · 14:02") + text. In agent chat: `bg.panel` block with 3 px `user.bar` inset on the left.
 - **Message (agent)**: accent "S" avatar or a header line "build · smutje · model · time"; markdown body.
 - **ToolLine** (OpenCode style, compact): `→ Read path`, `→ Glob pattern · no matches`, `→ Grep "x" · 4 matches in 2 files`. Verb in `info` colour, details muted.
 - **ToolCard**: rounded `bg.panel` card. Header: tag chip (`read`, `edit`, `bash · sandbox`), path, `+N` / `−N`, optional action ("Open in editor"). Body for edits: diff lines with line number column (36 px), sign column (16 px), code. Footer may show LSP result ("rust-analyzer: no errors").
 - **ShellBlock**: `bg.terminal` card; `$` in accent, command, muted meta ("sandbox · 4.1s"), output lines with `ok` in `success`.
-- **TaskCard** (subagent): `◆ Task` in `#C792EA`, title, meta "subagent · general · 3 tools", indented summary.
-- **ThinkingBlock**: collapsible, italic, `#9AA4BA`, summary "Thinking · 6s".
+- **TaskCard** (subagent): `◆ Task` in the syntax `keyword` colour (`theme::syntax_for(colors).keyword` — the design's violet in dark, a darker one in light), title, meta "subagent · general · 3 tools", indented summary. The marker is a syntax token, not a colour of its own.
+- **ThinkingBlock**: collapsible, italic, `text.faint`, summary "Thinking · 6s". The reasoning body is the bundled italic face, not a tessellator shear.
 - **TodoList**: `[x]` items struck through in `text.faint`; open item in accent.
 - **PermissionPrompt**: `accent.tint` card, 1 px accent border. Title ("Smutje wants network access"), meta ("waiting · any editor can answer"), reason text, buttons: "Allow once" (accent filled), "For this session", "Always for project", "Deny" (danger text). Phone variant: big Allow / Deny + "More options" link.
 - **Composer**: optional queued-message line ("Queued from Ana: …"), label "Message Smutje", multiline input with placeholder "Ask, or type / for commands and @ for files", model button, Send (accent). Agent-chat variant: `>` prompt in accent, placeholder adds "! for shell", below it agent and model buttons and key hints "tab switch agent · ctrl+p commands · esc interrupt".

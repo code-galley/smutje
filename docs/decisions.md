@@ -883,6 +883,192 @@ The `.planning/` tree is committed (codebase map, research, PROJECT.md,
 REQUIREMENTS.md, ROADMAP.md, STATE.md) because `commit_docs` is on and the
 planning is worth reviewing in history alongside the code.
 
+## 2026-11-16 — §2.2's shaping requirement is met by egui, not by a new library
+
+`docs/ui-design.md` §2.2 asked for "ligatures and complex shaping" to be
+provided by a text-shaping library integrated with egui. That sentence is
+corrected rather than implemented: epaint 0.37 already shapes through
+`harfrust`, so ligatures, kerning and complex-script shaping arrive with the
+framework, and no shaping crate is added. A parallel pipeline would have cost
+more than it bought — `cosmic-text` and `parley` each replace `Galley`, and
+with it AccessKit's text nodes and epaint's `char_index ↔ x` mapping that the
+editor's caret and the frame tests depend on.
+
+The design document now states what the code does. This is a correction of an
+obsolete requirement, not a new decision about how text is rendered.
+
+## 2026-11-16 — No Nerd Font and no CJK face; four NL faces carry every weight
+
+The client bundles exactly four static JetBrains Mono NL faces — Regular (400),
+Medium (500), Bold (700) and Italic — compiled in with `include_bytes!` beside
+their `OFL.txt`. There is **no Nerd Font symbols face and no CJK face**: D-09
+and FOUND-04 forbid both, and the glyph probe (recorded below) is what decides
+whether the browser's own rasterizer leaves a real gap.
+
+egui 0.37's `FontId` has no weight field, so each weight is a named
+`FontFamily::Name` of its own. Only Regular leads `Proportional` and `Monospace`
+— all four faces cover the same 1363 codepoints, so prepending a second one
+would leave the chain stuck on the head — with egui's own `Hack` kept directly
+behind it because `↻` and several box-drawing glyphs live there and in no NL
+face. Every named family then repeats the *complete* proportional tail
+(`Ubuntu-Light`, `egui-icons`, then the platform provider on native or the
+browser's rasterizer on web), because a `FontFamily::Name` chain does not
+inherit from `Proportional`. Italic is its own family with one entry point,
+`TypeScale::italic`, so reasoning text uses a real italic face rather than the
+tessellator shear `RichText::italics()` produces.
+
+Subsetting the four faces stays a recorded optimisation with its own recipe; it
+is not part of this decision. What the four faces cost the wasm build is the
+next entry.
+
+## 2026-11-16 — The accent is user-configurable this milestone
+
+The accent question was deferred to this phase and is settled here: it is
+runtime-configurable, not fixed. `Colors::with_accent(swatch, is_dark)` takes
+one of three named swatches (Rust, Ember, Clay) and returns a whole `Colors`
+with exactly four fields replaced — `accent`, `accent_tint`, `accent_tint_text`
+and `accent_on` — and every other field byte-identical. `Persisted::accent`
+stores the choice, with a lenient deserializer so an unknown or absent value
+degrades to Rust instead of costing the token; the gallery paints a swatch row
+so the API is exercised before Phase 6 builds the settings control, and
+SETTINGS-06 ("theme, accent and body size") therefore stands unamended.
+
+No algorithmic darkening: each swatch carries an explicit hex per theme,
+documented as a table in `docs/ui-design.md` §2.1 and measured by the contrast
+loop across three swatches × two themes × four text grounds. Three design values
+could not clear 4.5:1 and were replaced, not shipped: dark Clay `#D96A38`
+replaces `#C9562A`, light Ember `#A84418` replaces `#F08A4B`, and light Clay
+`#9C4418` replaces `#C9562A`. The tightest measured ratio in the shipped table
+is 4.52 (dark Clay on `bg.raised`), so every value is above the floor rather
+than at it. `accent_on` is derived by rule — whichever of the theme's `bg.app`
+and white clears 4.5:1 on that accent — then pinned per (swatch, theme), so a
+wrong constant fails a test instead of being recomputed per frame.
+
+## 2026-11-16 — The type ramp is a TypeScale read once per screen
+
+FOUND-03 names the API as `theme::text(weight, size)`. What shipped is
+`TypeScale::text(Weight, Role)`, with the scale obtained once per surface from
+`theme::type_scale(ui.ctx())`. "Size" is a token from the closed `Role` list
+rather than a number, and the resolution needs a base that only the current
+frame knows: a role's size is `base × ratio` rounded, and its line height is
+that size × the role's ratio, so a `(weight, size)` signature would either take
+a size computed from nowhere or take the base as a second argument at every call
+site.
+
+A process-global base was rejected for a second reason: tests run in parallel
+and two `egui::Context`s in one test binary would race on it. The scale rides
+the context instead (`Id::unique` — `Id::new` is deprecated in 0.37), which
+costs one lookup per surface and keeps `ui/` free of literals. The deviation is
+wording plus signature; the requirement — three real weights, call sites naming
+tokens — is met.
+
+## 2026-11-16 — The glyph probe reports bundled coverage, and the browser decides
+
+FOUND-12 is proved by a runtime probe, not a wasm test harness: one constant
+(`theme::fonts::GLYPH_CLASSES`, eight code-point classes) drives a first-frame
+line, the browser console, the gallery header and two native tests. The line
+always ends `(bundled faces only; browser rasterises the gaps)`, because
+`Fonts::has_glyphs` asks only the bundled chain — eframe's wasm build installs
+no font provider, so a `—` in the line is *not* evidence of visible tofu.
+
+That is why the visual question is answered by a browser observation at 1440 and
+390 (recorded as phase evidence), not by the line. Native tests probe a bare
+`epaint::text::Fonts` built from `font_definitions()`, which is the same chain
+`has_glyphs` sees on wasm, so the asserts cannot diverge from the runtime line.
+The fixture uses single-scalar code points and no ZWJ sequence, because
+`has_glyphs` iterates `char`s and would check a composed emoji point by point.
+
+## 2026-11-16 — No affordance draws a glyph no bundled face carries
+
+The probe found that `⟳` (U+27F3) is carried by no bundled face and by no
+fallback in the tail, while the neighbouring reload button already drew `↻`
+(U+21BB), which `Hack` covers. The session screen's narrow reconnect button now
+draws the same `↻`, and hover text keeps "Reconnect" distinct from "Reload
+messages" — inventing a second uncovered glyph to keep the two visually
+different would have traded a legible distinction for a tofu box.
+
+The `refresh-alt` class stays in the fixture, so the probe still reports the gap
+it was created to report. This is a one-glyph fix, not a font change: no face
+was added.
+
+## 2026-11-16 — A wasm panic paints its own `<pre>`, not the boot splash
+
+A wasm panic used to write to the console and leave a blank canvas. The hook now
+formats `smutje panicked\n\n{PanicHookInfo}` and paints it into a full-page
+`<pre id="smutje-panic">` at `z-index: 3`, as well as the console.
+
+The boot splash could not host the message: `#boot` carries no `z-index` and
+sits behind the canvas, which is at `z-index: 1`, so text written into it is
+invisible in exactly the case the hook exists for. The hook therefore removes
+`#boot` and appends its own node above the canvas — one explanation rather than
+a splash behind a message. It installs first, before the canvas lookup in the
+wasm `main`, so a failure in the DOM lookups is still visible; the payload is
+`PanicHookInfo` and nothing else (no environment, argv, token or request data),
+and it reaches the page through `set_text_content`, never `innerHTML`.
+
+## 2026-11-16 — The phone step rides the applied-theme key until Phase 2 owns layout
+
+`apply` adds one point to the body-size preference when
+`theme::is_phone_width(ctx)` is true (viewport narrower than 600 px), which is
+where the design's 14 px phone body comes from at the default 13. That is a
+width boolean, not a `LayoutClass`: Phase 2 owns the layout class and the
+frame-test harness, and inventing a second classification now would have to be
+undone there.
+
+The boolean is part of the applied-theme key — `(choice, size × 10, accent,
+is_phone_width)` — because `apply` consumes it: without it a 599 → 601 px
+crossing would keep the phone body size until some other input changed. It is a
+named function rather than an inline viewport read so the key and `apply` cannot
+disagree about the threshold. When Phase 2 introduces `LayoutClass`, the
+predicate moves behind it and the key keeps its shape.
+
+## 2026-11-16 — Spacing is named by value, and the §2.3 table is closed
+
+`theme::space` now carries all thirteen §2.3 rungs as `P2` … `P48`, and the
+semantic names `XXS`/`XS`/`SM`/`MD`/`LG`/`XL` are deleted crate-wide in the same
+change, so the compiler enumerated every call site instead of a tree carrying
+two naming schemes. A call site reads the same number the design table prints,
+which makes a wrong rung visible at review time rather than at render time.
+
+The table is closed in one go: `radius::LARGE` (16), `radius::SHEET` (20) and
+`size::PHONE_BUTTON` (48) land as constants now, drawn once in the gallery, so
+no later phase reopens `theme.rs` for a number. "No rung ships unused" is
+enforced, not asserted: `every_spacing_rung_is_used` walks `ui/` for each rung
+and the gallery draws every new constant, so a constant with no call site is a
+test failure rather than a `dead_code` allow.
+
+## 2026-11-16 — This phase migrated the shapes, not the screens
+
+Scope boundary for anything later phases inherit: only `.strong()` call sites in
+`ui/`, the wordmark's literal size and the tessellator italic were migrated onto
+roles; `.small()`, `.monospace()` and `.heading()` still resolve through egui's
+style map, which `apply` now derives from the scale, so their sizes are already
+the ramp's even though their call sites do not name a role. Only `ui/` and the
+gallery use the numeric spacing rungs; screen files keep their own numbers until
+the phase that rewrites each screen.
+
+The alternative — rewriting all six screen files here — was rejected because
+those files are re-laid-out against §4 in Phases 3–9 and a migration now would be
+thrown away. Nothing here forbids a screen from adopting roles early; nothing
+here pretends it already has.
+
+## 2026-11-16 — Preserved: syntax and presence colours do not follow the accent
+
+Recorded because making the accent user-configurable invites the assumption
+that everything accent-shaped follows it. It does not. The agent is always
+`accent`; syntax highlighting keeps its own palette (`Syntax`), because reusing
+the UI accent for keywords would paint ordinary code in the agent's colour; and
+presence colours are fixed per participant and identical in both themes. The
+2026-11-11 decisions on these stand unamended.
+
+## 2026-11-16 — Preserved: the terminal's font size stays outside the prose ramp
+
+`terminal_font_size` sizes a character grid, has its own 9–20 range and is not a
+product of the body-size preference. It is deliberately not unified with the
+type scale: a terminal that reflowed its columns because someone preferred
+larger prose would be a different feature, not a token. The two controls stay
+separate, and the settings screen says so beside them.
+
 ## 2026-11-16 — JetBrains Mono NL faces: what they cost
 
 The client bundles **four full JetBrains Mono NL faces** — Regular, Medium, Bold
