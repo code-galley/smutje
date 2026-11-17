@@ -19,6 +19,7 @@ pub mod diff;
 pub mod executor_option;
 pub mod gallery;
 pub mod jj_log_item;
+pub mod markdown;
 pub mod message;
 pub mod mode_toggle;
 pub mod permission_prompt;

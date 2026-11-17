@@ -510,6 +510,7 @@ impl ClientApp {
         last_message: &mut Option<MessageId>,
         colors: &Colors,
     ) {
+        let key = item.key();
         let starts_message = match item.message() {
             Some(message) => {
                 let starts = *last_message != Some(message.id);
@@ -530,14 +531,14 @@ impl ClientApp {
                             )
                             .show(ui, colors);
                         }
-                        prose_label(ui, text, colors);
+                        crate::ui::markdown::show_text(ui, key, text, colors);
                     });
                 }
                 MessageRole::Assistant => {
                     if starts_message {
                         self.agent_header(ui, message, colors);
                     }
-                    prose_label(ui, text, colors);
+                    crate::ui::markdown::show_text(ui, key, text, colors);
                 }
                 MessageRole::System => {
                     if starts_message {
@@ -556,6 +557,10 @@ impl ClientApp {
                     if starts_message {
                         self.message_meta(ui, *message, colors);
                     }
+                    // A tool result is data, not prose: markdown would eat the
+                    // globs in a file tree. Prose above is never truncated — a
+                    // truncated answer is a wrong answer — while tool output
+                    // keeps its cap.
                     Frame::new()
                         .fill(colors.bg_panel)
                         .stroke(egui::Stroke::new(1.0, colors.border))
