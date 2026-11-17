@@ -1280,3 +1280,182 @@ live in `ui/text.rs`; no helper has a second copy anywhere.
   above-fold heading. A below-fold signature in the second test would fail on a
   correct tree.
 
+## 2026-11-17 — The transcript is one derived item list
+
+D-38, D-39, D-40 and D-43 make `chat_stream` the phase's real deliverable: one
+pure mapping from `SessionState` to the rows the transcript paints. The screen
+consumes it and never walks `messages` for a tool result of its own.
+
+- **`chat_stream::items` is egui-free and is the only mapping.** The module's
+  imports are `std`, `chrono`, the protocol and `reducer` — no egui, no frame —
+  so it is unit-tested headlessly (`items_follow_the_order_of_the_parts`,
+  `every_part_variant_reaches_an_item`) and Phase 5 must consume it unchanged;
+  a fork is a defect, not a refactor.
+- **The item key is the part id, and a commit merges by id.** The agent rebuilds
+  `[Reasoning, Text, ToolCall…]` at commit (`crates/agent/src/run.rs:262-282`)
+  while the client's parts sit in first-delta order, so `reducer::upsert`'s
+  commit arm merges by id instead of replacing the vector.
+  `a_streamed_part_and_its_commit_share_an_item_key` asserts the key is
+  byte-identical across the commit, and
+  `a_commit_preserves_the_client_order_and_keeps_every_id` asserts nothing
+  reorders.
+- **A streamed part's kind can flip at commit.** `PartDelta` carries no kind, so
+  a reasoning delta is created as `Part::Text`; the commit replaces it with
+  `Part::Reasoning` at the same id and position.
+  `a_streamed_part_and_its_commit_share_an_item_key` asserts the flip from
+  `Prose` to `Thinking`. Fixing it needs a part-kind field on `PartDelta` — a
+  protocol change, which this milestone forbids — so the flip is accepted, not
+  papered over.
+- **An orphan result is an item at its arrival position.**
+  `an_orphan_result_keeps_its_position_between_its_neighbours` asserts the index,
+  not the presence: a result whose call id is absent paints as
+  `StreamItem::OrphanResult` exactly where it arrived, rather than being hidden
+  or attached to a call it does not belong to.
+- **The user's own message is a `Prose` item.** D-43 makes `role` the only
+  difference between a user message and an agent paragraph, so both sides of the
+  conversation are one flat ordered list (`items_follow_the_order_of_the_parts`).
+
+## 2026-11-17 — Markdown by hand, with a deliberate superset
+
+D-42 ships no markdown dependency: `ui/markdown.rs` parses the documented subset
+itself, and everything outside it takes the parser's default arm.
+
+- **No markdown dependency ships.** The subset is line-oriented and "an
+  unsupported block never disappears" is cheapest as our own `Pre` default;
+  `pulldown-cmark` 0.13.6 (MIT, wasm-clean) remains the documented fallback if
+  the parser ever proves too small (`03-RESEARCH.md` Fact 2).
+- **An unsupported block renders as preformatted and never disappears.**
+  Tables, images, HTML blocks, footnotes, horizontal rules and reference-link
+  definitions all become `Block::Pre`, and
+  `a_table_image_html_footnote_rule_and_reference_definition_all_become_pre`
+  plus the `no_input_line_is_lost` property test hold that line.
+- **ATX headings are supported although §4.1 does not list them.** Agent prose
+  uses `###` constantly and painting it literally reads as a bug; the criterion
+  is a floor, not a ceiling
+  (`atx_headings_carry_their_level_and_inline_text`).
+- **Links are painted as styled text with no opener.** `Span::Link` keeps its
+  destination (`ui/markdown.rs:61-66`) and the painter colours and underlines
+  the label (`ui/markdown.rs:997-1008`) without calling `open_url`; a link that
+  cannot open is an absent affordance, not a fake one. The destination is not
+  yet shown on hover — that arrives with the opener, not before it.
+- **One colour table, in `theme`.** `theme::syntax_for` is the only syntax
+  palette (`theme.rs:469`); `ui_editor.rs`'s private copy is deleted and its
+  call site imports the theme's (`ui_editor.rs:1325`), so a fence and the editor
+  cannot disagree about what a keyword looks like
+  (`a_fence_paints_at_least_two_colours`).
+
+## 2026-11-17 — The todo list is a panel; todo calls draw no row
+
+D-41 and research assumption A4 put the todo list in chrome. A checklist is a
+state snapshot, not something that happened at a moment on the timeline.
+
+- **`todowrite`/`todoread` emit no transcript item.** The list is the current
+  state, and a row that resolves into nothing is noise; `chat_stream::items`
+  skips both tools and
+  `todo_tools_emit_no_row_and_their_result_is_not_an_orphan` proves their result
+  is not promoted to an orphan either.
+- **The list lives in a `ContextTab::Todo` panel, not above the transcript.**
+  `ui_context.rs` maps the reducer's status strings through
+  `ui/todo_list::TodoItem::from_status`
+  (`the_todo_tab_is_on_the_strip`, `a_populated_panel_draws_the_list`), so the
+  transcript stays history and the panel stays current.
+- **A cancelled item maps to `Done`.** The component has three states and a
+  cancelled item is closed, so the header cannot say "1 of 3" over two
+  struck-through rows (`a_cancelled_item_counts_as_done`); the four-way status
+  distinction stays in `reducer::TodoItem.status` for a later phase that needs
+  it.
+
+## 2026-11-17 — No ModeToggle in the chat header
+
+Research assumption A7: §4.1 draws a build/plan segmented control in the session
+header, and this phase does not.
+
+- **§4.1 draws one and this phase does not.** `Session.agent` is create-only
+  this milestone (SESSION-11 is deferred), so a segmented control would change
+  nothing; an inert control is exactly the lying control the milestone's
+  Out-of-Scope table rejects.
+- **The agent name stays in the meta line.** `ui_session.rs:168-175` prints
+  `agent · model · N events` — a fact about the session rather than a control
+  that pretends to change it (`the_header_reports_the_last_checkpoint`).
+
+## 2026-11-17 — The header's change id is four characters, with no ellipsis
+
+Research assumption A3, implemented as `ui::text::short_change(id, width)`. This
+is a deliberate deviation from the design's truncation habit.
+
+- **§4.1 prints `kxqz`, so the header passes width 4.** §9.1's shorter form
+  agrees, and `ui_session.rs:149` is the one call carrying the header's width.
+- **The jj log's ten characters lose their trailing ellipsis.** An opaque handle
+  is not a sentence, and two different truncations of one change read as two
+  changes; `short_change` takes the first `width` characters and appends nothing
+  (`a_short_change_counts_characters`).
+- **One helper, so the header and the log cannot disagree.** Both call
+  `ui::text::short_change`, and `the_jj_log_and_the_header_agree_on_the_prefix`
+  asserts the four-character form is a prefix of the ten-character one.
+
+## 2026-11-17 — The transcript's activity signal is the server's status chip
+
+SESSION-06. The phase deletes an inferred suffix and puts the server's own facts
+in the header instead.
+
+- **The inferred `· streaming` suffix is deleted.** The predicate it used was
+  true only before the first token and false while text arrived (it required
+  every part to be empty); `ui_session.rs:165-175` now paints only the
+  server-reported status chip, so an idle finished turn shows no activity text
+  (`an_idle_finished_turn_paints_no_activity`).
+- **`is_streaming()` now means "the server is mid-message".** `reducer.rs:259-261`
+  returns `streaming && status == Active`; `PartDelta` sets it
+  (`a_part_delta_marks_the_session_streaming`), `MessageUpdated` and
+  `SyncCheckpoint` clear it (`a_committed_message_clears_streaming`,
+  `a_checkpoint_ends_the_stream`), and its one consumer is a still-streaming
+  thinking block's default open state
+  (`a_streaming_thinking_block_opens_and_a_finished_one_does_not`). It is not a
+  typing indicator and is not painted as one.
+- **The header prints `turn N · jj <change>` only when a checkpoint exists.** No
+  `turn 0`, no em dash: both the counter and the last checkpoint's change id are
+  required (`the_header_reports_the_last_checkpoint`,
+  `a_session_without_a_checkpoint_paints_no_turn_label`).
+- **`turn N` counts completed turns.** Research assumption A2, recorded because
+  it is a locked reading with an off-by-one risk: `checkpoints` increments on
+  `SyncCheckpoint` (`checkpoints_count_every_checkpoint`), so while a turn
+  streams the header shows the last finished turn rather than counting ahead.
+  The alternative (`checkpoints + 1` while streaming) was rejected because it
+  guesses at a turn that may fail, and SESSION-06 says "from the last
+  checkpoint".
+
+## 2026-11-17 — The composer advertises only what exists
+
+The roadmap's copy fix, and a deliberate deviation from `docs/ui-design.md:135`.
+
+- **`esc interrupt` is gone.** There is no cancel route this milestone
+  (SESSION-10 is deferred), so the keycap promised an action nothing performs;
+  the remaining hints are `tab switch agent` and `ctrl+p commands`.
+- **`! for shell` is gone.** The composer has no shell-escape path, so the
+  agent-chat placeholder now reads `Ask, or type / for commands, @ for files`.
+- **The design line stays as history and this entry is the record of the
+  deviation.** `docs/ui-design.md:135` still documents both hints; the roadmap
+  note overrides the design here, and `AGENTS.md` requires the deviation be
+  written down rather than silently applied.
+- **The unit test now asserts absence plus one surviving hint.**
+  `the_agent_chat_prompt_advertises_no_shell_escape_or_interrupt` asserts three
+  absences and that `@ for files` survives, so a deletion alone cannot satisfy
+  it; `git grep` finds neither removed string under `bins/client/src`.
+
+## 2026-11-17 — A subagent call is a ToolCard, not a TaskCard
+
+Research Pattern 1. The `task` tool's row resolves to the generic tool card, and
+`TaskCard` stays in the gallery.
+
+- **`TaskCard` needs a tool count the protocol does not carry.** Its meta line
+  reads "subagent · general · 3 tools"; the protocol's `ToolCall` and
+  `ToolResult` have no such count, and printing "0 tools" would be a fabricated
+  fact.
+- **The `task` tool renders as a `ToolCard` with the result text.**
+  `chat_stream::presentation` maps `task` to `Presentation::Card` alongside the
+  edit family (`presentation_resolves_by_tool_and_result`), which is what the
+  client can actually show.
+- **`TaskCard` stays in the gallery and comes back when the protocol reports the
+  count** (`ui/gallery.rs`), so the component is not deleted and no second copy
+  of it is written here.
+
+

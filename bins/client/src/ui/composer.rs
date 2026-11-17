@@ -128,7 +128,10 @@ impl<'a> Composer<'a> {
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if self.prompt_style {
-                    for hint in ["tab switch agent", "ctrl+p commands", "esc interrupt"] {
+                    // No interrupt key hint: there is no cancel route this
+                    // milestone (SESSION-10 is deferred), and a key hint that
+                    // does nothing is a lying control.
+                    for hint in ["tab switch agent", "ctrl+p commands"] {
                         primitives::keycap(ui, hint, colors);
                     }
                 } else {
@@ -163,7 +166,8 @@ fn flat_button(ui: &mut Ui, label: &str, colors: &Colors) -> Response {
 #[must_use]
 pub const fn placeholder(prompt_style: bool) -> &'static str {
     if prompt_style {
-        "Ask, or type / for commands, @ for files, ! for shell"
+        // No `!` advertisement: the composer has no shell-escape path.
+        "Ask, or type / for commands, @ for files"
     } else {
         "Ask, or type / for commands and @ for files"
     }
@@ -174,8 +178,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_agent_chat_prompt_mentions_the_shell_escape() {
-        assert!(placeholder(true).contains("! for shell"));
-        assert!(!placeholder(false).contains("! for shell"));
+    fn the_agent_chat_prompt_advertises_no_shell_escape_or_interrupt() {
+        // Assemble the needles so this file does not itself contain the copy
+        // the source scan forbids.
+        assert!(!placeholder(true).contains(concat!("!", " for shell")));
+        assert!(!placeholder(true).contains('!'));
+        assert!(!placeholder(true).contains("esc"));
+        assert!(
+            placeholder(true).contains("@ for files"),
+            "the surviving hints must still be advertised"
+        );
     }
 }
