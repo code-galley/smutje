@@ -1202,4 +1202,63 @@ mod tests {
             capture.texts
         );
     }
+
+    /// A thinking block the model is still writing opens; a finished one starts
+    /// collapsed.
+    ///
+    /// What this catches: the old constant `.default_open(false)`, which hid a
+    /// block the model was actively writing, and a rule that ignored
+    /// `is_streaming()` so a finished answer sprang open. The body string is
+    /// unique to this test's single reasoning part, so it can only be painted
+    /// by the expanded body.
+    #[test]
+    fn a_streaming_thinking_block_opens_and_a_finished_one_does_not() {
+        let size = vec2(1440.0, 900.0);
+        let theme = ThemeChoice::Dark;
+        let reasoning = "The retry needs backoff, so wrap send() rather than the caller.";
+        let part = PartId::from_uuid(Uuid::from_u128(81));
+
+        let render = |streaming: bool| {
+            let mut app = fixtures::mid_stream().app();
+            let session_id = app
+                .selected_session
+                .expect("mid_stream selects its session");
+            if let Some(session) = app.session.session.as_mut() {
+                session.status = SessionStatus::Active;
+            }
+            app.session.messages = vec![Message {
+                id: MessageId::from_uuid(Uuid::from_u128(80)),
+                session_id,
+                role: MessageRole::Assistant,
+                parts: vec![Part::Reasoning {
+                    id: part,
+                    text: reasoning.to_owned(),
+                }],
+                author: None,
+                created_at: chrono::Utc::now(),
+            }];
+            app.session.streaming = streaming;
+            app.router.go(Screen::Session);
+            Harness::new(size, theme).settle(|ui| app.frame_ui(ui))
+        };
+
+        let open = render(true);
+        assert!(
+            open.texts
+                .iter()
+                .any(|text| text.contains("retry needs backoff")),
+            "a block the model is still writing must start open: {:?}",
+            open.texts
+        );
+
+        let collapsed = render(false);
+        assert!(
+            !collapsed
+                .texts
+                .iter()
+                .any(|text| text.contains("retry needs backoff")),
+            "a finished block must start collapsed: {:?}",
+            collapsed.texts
+        );
+    }
 }
