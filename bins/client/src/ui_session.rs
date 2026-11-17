@@ -8,6 +8,7 @@ use smutje_protocol::{Message, MessageRole, Part, PermissionDecision, SessionSta
 
 use crate::{
     app::ClientApp, components, reducer::short_time, task, theme, theme::Colors, theme::space,
+    ui::text,
 };
 
 impl ClientApp {
@@ -362,7 +363,7 @@ impl ClientApp {
         let narrow = ui.available_width() < 520.0;
         ui.horizontal(|ui| {
             components::section(ui, "Message", colors);
-            let (label, color) = components::session_status_style(status, colors);
+            let (label, color) = text::session_status_style(status, colors);
             ui.label(RichText::new(label).small().color(color));
             if !self.session.permissions.is_empty() && !narrow {
                 ui.label(
@@ -536,7 +537,7 @@ impl ClientApp {
         results: &HashMap<String, ToolResultView<'_>>,
         colors: &Colors,
     ) {
-        let role = components::role_label(message.role);
+        let role = text::role_label(message.role);
         let role_color = match message.role {
             MessageRole::User => colors.info,
             MessageRole::Assistant => colors.accent,

@@ -17,7 +17,7 @@ use crate::{
     theme::{Colors, size, space},
     ui::{
         primitives::{self, StatusTone},
-        sidebar, status_bar, top_bar,
+        sidebar, status_bar, text, top_bar,
     },
 };
 
@@ -405,15 +405,15 @@ impl ClientApp {
         }];
         if !narrow {
             left.push(StatusText {
-                text: status_bar::agent_and_model("build", &components::shorten(&model, 28)),
+                text: status_bar::agent_and_model("build", &text::shorten(&model, 28)),
                 tone: None,
             });
         }
 
         let mut right = vec![StatusText {
             text: status_bar::usage_label(
-                &components::format_tokens(self.session.total_tokens()),
-                &components::format_cost(self.session.usage.cost_usd),
+                &text::format_tokens(self.session.total_tokens()),
+                &text::format_cost(self.session.usage.cost_usd),
             ),
             tone: None,
         }];
@@ -444,7 +444,7 @@ impl ClientApp {
                 error.replace(&self.api.token, "<redacted>")
             };
             right.push(StatusText {
-                text: components::shorten(&error, 70),
+                text: text::shorten(&error, 70),
                 tone: Some(StatusTone::Bad),
             });
         }
@@ -1365,7 +1365,7 @@ impl ClientApp {
                 label: format!("Open session · {}", session.title),
                 hint: format!(
                     "{} · {}",
-                    components::session_status_style(session.status, &theme::dark()).0,
+                    text::session_status_style(session.status, &theme::dark()).0,
                     session
                         .model
                         .clone()

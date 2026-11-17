@@ -11,6 +11,7 @@ use crate::{
     state::{ContextTab, Dialog, SyncActionKind},
     task, theme,
     theme::{Colors, space},
+    ui::text,
 };
 
 impl ClientApp {
@@ -823,7 +824,7 @@ impl ClientApp {
                         RichText::new(format!(
                             "{} · {}",
                             file.path,
-                            components::format_bytes(file.bytes)
+                            text::format_bytes(file.bytes)
                         ))
                         .small()
                         .color(colors.warning),
@@ -899,7 +900,7 @@ impl ClientApp {
                     );
                 });
                 ui.add_space(space::P2);
-                let description = components::first_line(&change.description);
+                let description = text::first_line(&change.description);
                 ui.add(
                     Label::new(
                         RichText::new(if description.is_empty() {

@@ -12,6 +12,7 @@ use crate::{
     state::{CredentialForm, SettingsCategory},
     task, theme,
     theme::{Colors, ThemeChoice, space},
+    ui::text,
 };
 
 /// Every settings category, in nav order.
@@ -335,7 +336,7 @@ impl ClientApp {
                             ui.label(
                                 RichText::new(format!(
                                     "{} · {} · last seen {}",
-                                    components::platform_name(device.platform),
+                                    text::platform_name(device.platform),
                                     if device.capabilities.can_execute {
                                         "can execute"
                                     } else {
@@ -448,8 +449,8 @@ impl ClientApp {
                         ui.label(
                             RichText::new(format!(
                                 "{} ctx · {} out",
-                                components::format_tokens(model.context_window),
-                                components::format_tokens(model.max_output_tokens)
+                                text::format_tokens(model.context_window),
+                                text::format_tokens(model.max_output_tokens)
                             ))
                             .small()
                             .color(colors.text_muted),
@@ -553,7 +554,7 @@ impl ClientApp {
                     components::error_banner(
                         ui,
                         colors,
-                        &format!("Could not list models: {}", components::shorten(error, 160)),
+                        &format!("Could not list models: {}", text::shorten(error, 160)),
                     );
                     if provider.id == "ollama" && error.contains("404") {
                         components::hint(

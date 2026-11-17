@@ -8,15 +8,7 @@ use egui::{Color32, RichText, Stroke, Ui, vec2};
 use smutje_protocol::SessionStatus;
 
 use crate::theme::{self, Colors, space};
-
-// Temporary bridge for one commit: the pure formatters moved to `ui::text`
-// (D-34) and the 14 call sites are repointed in the next commit. Until that
-// lands, re-export the moved names so the crate keeps compiling; the re-export
-// is deleted with the repoint, leaving no second vocabulary behind.
-pub use crate::ui::text::{
-    first_line, format_bytes, format_cost, format_tokens, platform_name, role_label,
-    session_status_style, shorten,
-};
+use crate::ui::text::session_status_style;
 
 /// Uppercase section label.
 pub fn section(ui: &mut Ui, text: &str, colors: &Colors) {
