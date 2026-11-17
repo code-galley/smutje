@@ -758,4 +758,54 @@ mod tests {
     fn the_gallery_lays_out_at_phone_width() {
         lay_out(390.0, 844.0, &theme::dark());
     }
+
+    /// The phase's actual gate: the design's two reference widths in both
+    /// themes.
+    ///
+    /// §4 names 1440×900 for desktop and 390×844 for phone, and success
+    /// criterion 5 is a both-themes, two-width gallery pass. The two cases
+    /// above predate that criterion and cover 1280 desktop plus dark phone
+    /// only, so a light-theme regression at phone width would pass them. This
+    /// test is additive: the old coverage is kept, not traded for the new.
+    #[test]
+    fn the_gallery_lays_out_at_every_target_width() {
+        for (width, height, theme_name, palette) in [
+            (1440.0, 900.0, "dark", theme::dark()),
+            (1440.0, 900.0, "light", theme::light()),
+            (390.0, 844.0, "dark", theme::dark()),
+            (390.0, 844.0, "light", theme::light()),
+        ] {
+            lay_out_named(width, height, theme_name, palette);
+        }
+    }
+
+    /// Lays one case out and names the width and theme if it panics.
+    ///
+    /// The gallery draws every component in one pass, so an overflow surfaces
+    /// as whichever component panicked, without saying which of the four cases
+    /// hit it. Catching the panic here turns "index out of bounds" into
+    /// "gallery did not lay out at light 390×844: index out of bounds".
+    fn lay_out_named(width: f32, height: f32, theme_name: &str, palette: Colors) {
+        let case = format!("{theme_name} {width:.0}×{height:.0}");
+        let laid_out = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            lay_out(width, height, &palette);
+        }));
+        if let Err(payload) = laid_out {
+            panic!(
+                "gallery did not lay out at {case}: {}",
+                panic_message(payload.as_ref())
+            );
+        }
+    }
+
+    /// The message a caught panic carried.
+    fn panic_message(payload: &(dyn std::any::Any + Send)) -> &str {
+        if let Some(message) = payload.downcast_ref::<&str>() {
+            message
+        } else if let Some(message) = payload.downcast_ref::<String>() {
+            message
+        } else {
+            "non-string panic payload"
+        }
+    }
 }
