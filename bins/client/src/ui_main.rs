@@ -1857,4 +1857,136 @@ mod tests {
             "clicking the project crumb at 800 px must return to Projects"
         );
     }
+
+    /// D-29/D-30: the class — not a width literal, and not the shared chrome —
+    /// is what decides which panels a frame mounts.
+    ///
+    /// Each case names a string **only its class can paint**: the sidebar's
+    /// `PROJECTS` section and the context tab strip's `FILES` exist at Desktop
+    /// and Compact, while the mobile tab bar's first label `Sessions` exists
+    /// only at Phone. Asserting on `capture.texts` directly is deliberate —
+    /// `assert_drew`'s count floor is plan 07's business and it refuses an
+    /// empty signature list. The absence half is what catches research trap 12:
+    /// a signature that lives in a panel the class hides.
+    #[test]
+    fn layout_class_drives_the_shell_at_each_breakpoint() {
+        type Case = (
+            egui::Vec2,
+            &'static str,
+            &'static str,
+            &'static [&'static str],
+            &'static [&'static str],
+        );
+        let cases: &[Case] = &[
+            (
+                egui::vec2(1440.0, 900.0),
+                "1440×900",
+                "Desktop",
+                &["PROJECTS", "FILES"],
+                &["Sessions"],
+            ),
+            (
+                egui::vec2(899.0, 900.0),
+                "899×900",
+                "Compact",
+                &["PROJECTS", "FILES"],
+                &["Sessions"],
+            ),
+            (
+                egui::vec2(390.0, 844.0),
+                "390×844",
+                "Phone",
+                &["Sessions"],
+                &["PROJECTS", "FILES"],
+            ),
+        ];
+
+        for (size, label, class, present, absent) in cases {
+            let capture = Harness::render(
+                &fixtures::empty(),
+                Screen::Projects,
+                *size,
+                theme::ThemeChoice::Dark,
+            );
+            for signature in *present {
+                assert!(
+                    capture.texts.iter().any(|text| text.contains(signature)),
+                    "{label} ({class}): {signature:?} is absent, so this frame did not \
+                     draw the shell {class} mounts: {:?}",
+                    capture.texts
+                );
+            }
+            for signature in *absent {
+                assert!(
+                    !capture.texts.iter().any(|text| text.contains(signature)),
+                    "{label} ({class}): {signature:?} is present, so a panel {class} must \
+                     not mount was drawn: {:?}",
+                    capture.texts
+                );
+            }
+        }
+    }
+
+    /// D-29/D-31: the compact strip mounts with the panel closed, and opening
+    /// the overlay paints the panel body.
+    ///
+    /// The Nyquist closer for the two decisions: a strip that mounts but opens
+    /// nothing fails the second assertion, and a first compact frame that
+    /// floats the panel fails the first. `diff_panel` paints `Working-copy
+    /// diff` through `components::section`, which uppercases.
+    #[test]
+    fn the_compact_strip_opens_the_panel_as_an_overlay() {
+        let mut app = fixtures::empty().app();
+        app.context_overlay_open = false;
+        app.right_tab = ContextTab::Diff;
+
+        let mut harness = Harness::new(egui::vec2(899.0, 900.0), theme::ThemeChoice::Dark);
+
+        let closed = harness.settle(|ui| app.frame_ui(ui));
+        assert!(
+            !closed
+                .texts
+                .iter()
+                .any(|text| text.contains("WORKING-COPY DIFF")),
+            "899×900 (Compact) with context_overlay_open = false must not float the \
+             panel body; the first compact frame starts collapsed: {:?}",
+            closed.texts
+        );
+
+        app.context_overlay_open = true;
+        let opened = harness.settle(|ui| app.frame_ui(ui));
+        assert!(
+            opened
+                .texts
+                .iter()
+                .any(|text| text.contains("WORKING-COPY DIFF")),
+            "899×900 (Compact) with context_overlay_open = true must paint the context \
+             panel as an overlay, so nothing between 720 and 900 px is unreachable: {:?}",
+            opened.texts
+        );
+    }
+
+    /// FOUND-02's boundary proved on a rendered frame, not only on the pure
+    /// function: the two sides of 600 mount different shells.
+    #[test]
+    fn a_phone_frame_is_not_a_desktop_frame() {
+        for (width, phone) in [(599.0, true), (600.0, false)] {
+            let class = if phone { "Phone" } else { "Compact" };
+            let capture = Harness::render(
+                &fixtures::empty(),
+                Screen::Projects,
+                egui::vec2(width, 844.0),
+                theme::ThemeChoice::Dark,
+            );
+            let drew_mobile_bar = capture.texts.iter().any(|text| text.contains("Sessions"));
+            assert_eq!(
+                drew_mobile_bar,
+                phone,
+                "{width} px must resolve to {class}, so the mobile tab bar must be \
+                 {} at this width: {:?}",
+                if phone { "mounted" } else { "absent" },
+                capture.texts
+            );
+        }
+    }
 }
