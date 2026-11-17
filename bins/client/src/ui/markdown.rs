@@ -662,12 +662,38 @@ fn truncate_chars(line: &str, max: usize) -> std::borrow::Cow<'_, str> {
 /// in egui memory; only the shaped result can. Every block in the painter ends
 /// in exactly one `Label` with one `LayoutJob`, so the cache stores one job per
 /// block index and the vector is valid only for the text its key names.
+///
+/// Four fields beyond the item are load-bearing, and each was a real stale-render
+/// bug before it was added:
+///
+/// - `text_len` **and `text_hash`** — a message can be *replaced* at equal byte
+///   length (`MessageUpdated`, and `apply_history` on refresh), so length alone
+///   served the previous job forever. The hash makes a same-length replacement a
+///   miss.
+/// - `width` — the available width drives every wrap.
+/// - `scale` — the body-size preference rebuilds every `FontId` in the job
+///   without changing the text, the width or the theme, so a cache keyed on
+///   those three would keep painting at the old size after the slider moves.
+/// - `dark` — the palette decides the syntax colours and the body ink.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Key {
     item: ItemKey,
     text_len: usize,
+    text_hash: u64,
     width: u32,
+    scale: u32,
     dark: bool,
+}
+
+/// FNV-1a over the text's bytes: cheap, allocation-free, and enough to tell two
+/// same-length strings apart in a cache key.
+fn text_hash(text: &str) -> u64 {
+    let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+    for byte in text.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    hash
 }
 
 /// The jobs of every block of one (item, text, width, theme) combination.
@@ -731,7 +757,9 @@ pub fn show_text(ui: &mut Ui, key: ItemKey, text: &str, colors: &Colors) {
     let lookup = Key {
         item: key,
         text_len: text.len(),
+        text_hash: text_hash(text),
         width,
+        scale: (theme::type_scale(ui.ctx()).base() * 10.0).round() as u32,
         dark: theme::is_dark(colors),
     };
 
@@ -873,10 +901,20 @@ fn build_job(ui: &Ui, block: &Block<'_>, colors: &Colors) -> LayoutJob {
             fence_job(&lines.join("\n"), lang, colors, &font, line_height)
         }
         Block::Pre(lines) => {
+            // The same caps the fence path applies: every table row lands here,
+            // so an unbounded join would let one hostile message lay out
+            // thousands of lines in a single job (T-03-06).
             let (font, line_height) = mono_style(ui);
+            let mut shown = String::new();
+            for line in lines.iter().take(MAX_FENCE_LINES) {
+                if !shown.is_empty() {
+                    shown.push('\n');
+                }
+                shown.push_str(&truncate_chars(line, MAX_FENCE_CHARS));
+            }
             let mut job = LayoutJob::default();
             job.append(
-                &lines.join("\n"),
+                &shown,
                 0.0,
                 plain_format(font, colors.text_muted, line_height),
             );
@@ -1332,7 +1370,9 @@ mod tests {
         let at = |text_len, width, dark| Key {
             item: key(1),
             text_len,
+            text_hash: 0,
             width,
+            scale: 130,
             dark,
         };
         cache.put(at(10, 900, true), vec![LayoutJob::default()]);
@@ -1354,6 +1394,43 @@ mod tests {
         );
     }
 
+    /// The two key dimensions the code review found missing: a message
+    /// *replaced* at equal byte length, and the body-size preference changing
+    /// every embedded `FontId` without touching text, width or theme. Both
+    /// served a stale job before `text_hash` and `scale` joined the key.
+    #[test]
+    fn a_same_length_replacement_or_a_scale_change_misses_the_cache() {
+        let mut cache = Cache::default();
+        let at = |text_hash: u64, scale: u32| Key {
+            item: key(1),
+            text_len: 10,
+            text_hash,
+            width: 900,
+            scale,
+            dark: true,
+        };
+        cache.put(at(0xaaaa, 130), vec![LayoutJob::default()]);
+
+        assert!(
+            cache.get(&at(0xbbbb, 130)).is_none(),
+            "a same-length replacement served the old job"
+        );
+        assert!(
+            cache.get(&at(0xaaaa, 150)).is_none(),
+            "a body-size change served the old job"
+        );
+        assert!(
+            cache.get(&at(0xaaaa, 130)).is_some(),
+            "the same key must still hit"
+        );
+
+        assert_ne!(
+            text_hash("abcdefghij"),
+            text_hash("abcdefghik"),
+            "the hash must distinguish equal-length strings that differ by one byte"
+        );
+    }
+
     #[test]
     fn the_cache_is_bounded() {
         let mut cache = Cache::default();
@@ -1362,7 +1439,9 @@ mod tests {
                 Key {
                     item: key(1),
                     text_len,
+                    text_hash: 0,
                     width: 0,
+                    scale: 130,
                     dark: true,
                 },
                 Vec::new(),
