@@ -79,7 +79,35 @@ Plans:
   3. A frame test that renders an empty screen fails, so no screen can pass acceptance by drawing nothing.
   4. Every interactive component in the gallery exposes a role and a label, and its accessibility check stays on: an icon-only button and a selected tab are both discoverable and operable by keyboard.
   5. The tool card, the session diff tab, the editor hunk view and the gallery paint diffs from the same module, and a rebuilt screen imports only `ui::` — no second component vocabulary survives.
-**Plans**: TBD
+**Plans**: 10 plans
+Plans:
+**Wave 1**
+- [ ] 02-01-PLAN.md — The router, the harness and one routed Settings screen, proven by a frame test that can fail a blank frame
+
+**Wave 2** *(blocked on Wave 1 completion)*
+- [ ] 02-02-PLAN.md — All five routes, the breadcrumb as the only back path, and Esc that dismisses without navigating
+
+**Wave 3** *(blocked on Wave 2 completion)*
+- [ ] 02-03-PLAN.md — The layout class drives panel mounting at 900/600, with the Compact strip and its overlay
+
+**Wave 4** *(blocked on Wave 3 completion)*
+- [ ] 02-04-PLAN.md — `ui/diff.rs` as the one parser and painter, five call sites repointed, the gallery drawing from it
+
+**Wave 5** *(blocked on Wave 4 completion)*
+- [ ] 02-05-PLAN.md — The editor's hunk view reads the same rows, with the hunk-count equality pinned
+- [ ] 02-06-PLAN.md — AccessKit roles and labels in the constructors, with the icon button and selected tab keyboard-proven
+
+**Wave 6** *(blocked on Wave 5 completion)*
+- [ ] 02-07-PLAN.md — The 40-case matrix: five screens × four sizes × two themes, with a floor the shell cannot satisfy
+
+**Wave 7** *(blocked on Wave 6 completion)*
+- [ ] 02-08-PLAN.md — `ui/text.rs` and the three duplicate helpers retired
+
+**Wave 8** *(blocked on Wave 7 completion)*
+- [ ] 02-09-PLAN.md — `hint`, the button constructors and the banners move to `ui/primitives`
+
+**Wave 9** *(blocked on Wave 8 completion)*
+- [ ] 02-10-PLAN.md — The last helpers move, `components.rs` is deleted, and the source scan makes it permanent
 **UI hint**: yes
 **Notes**: `ui/test_harness.rs` must be a `#[cfg(test)] pub(crate) mod` inside the bin crate (`bins/client` declares only `[[bin]]`). The `Screen` enum lands here with all five routes; `Dialog::Settings` is deleted in Phase 6 when the screen it duplicates exists. Record in `docs/decisions.md`: §7 `Panel`/`show_collapsible`/`corner_radius`/`egui::Modal`, and that collapsing six thresholds to 900/600 moves today's 720 boundary (user-visible; manual pass at 700–900 px).
 
@@ -196,7 +224,7 @@ Phases execute in numeric order: 1 → 2 → 3 → 4 → 5 → 6 → 7 → 8 →
 | Phase | Plans Complete | Status | Completed |
 |-------|----------------|--------|-----------|
 | 1. Typography and design tokens | 8/8 | Complete    | 2026-11-17 |
-| 2. Routing, layout class and frame-test harness | 0/TBD | Not started | - |
+| 2. Routing, layout class and frame-test harness | 0/10 | Not started | - |
 | 3. Session transcript | 0/TBD | Not started | - |
 | 4. Session interaction and shell | 0/TBD | Not started | - |
 | 5. Agent chat focus mode | 0/TBD | Not started | - |
