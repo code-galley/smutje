@@ -11,6 +11,8 @@
 //! compact placeholder are unnumbered [`DiffKind::Context`] rows, not a sixth
 //! kind, because neither is a diff line: the text itself says what they are.
 
+use std::ops::Range;
+
 use egui::{Color32, FontId, Label, Stroke, TextFormat, TextStyle, Ui, text::LayoutJob};
 
 use crate::theme::{self, Colors, space};
@@ -249,6 +251,30 @@ pub fn counts(rows: &[DiffRow]) -> (u32, u32) {
         }
     }
     (added, removed)
+}
+
+/// Row index ranges, one per hunk, each starting at its `Hunk` row.
+///
+/// Each range runs from a `Hunk` row (inclusive) to the next `Hunk` row or the
+/// end of `rows`. Rows before the first `Hunk` (file headers) belong to no
+/// range, so the ranges plus those leading rows account for every row exactly
+/// once. The editor's hunk view (D-33) slices `rows` by these ranges, so its
+/// per-hunk body and counts come from the same parse as the unified painter.
+#[must_use]
+pub fn hunk_ranges(rows: &[DiffRow]) -> Vec<Range<usize>> {
+    let mut ranges = Vec::new();
+    let mut start: Option<usize> = None;
+    for (index, row) in rows.iter().enumerate() {
+        if row.kind == DiffKind::Hunk
+            && let Some(previous) = start.replace(index)
+        {
+            ranges.push(previous..index);
+        }
+    }
+    if let Some(start) = start {
+        ranges.push(start..rows.len());
+    }
+    ranges
 }
 
 /// Paints pre-parsed rows.
@@ -569,6 +595,49 @@ mod tests {
             "diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1,2 +1,3 @@\n keep\n-gone\n+new\n+also\n",
         );
         assert_eq!(counts(&rows), (2, 1));
+    }
+
+    /// The per-hunk ranges are a partition of the rows after the file headers.
+    #[test]
+    fn hunk_ranges_cover_every_row_once() {
+        let rows = parse(
+            "diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1,3 +1,3 @@\n a\n-b\n+B\n c\n@@ -10,3 +10,3 @@\n j\n-k\n+K\n l\n",
+        );
+        let ranges = hunk_ranges(&rows);
+        assert_eq!(ranges.len(), 2, "one range per Hunk row: {rows:?}");
+        for (index, range) in ranges.iter().enumerate() {
+            assert_eq!(
+                rows[range.start].kind,
+                DiffKind::Hunk,
+                "range {index} must start on a Hunk row: {rows:?}"
+            );
+            assert!(range.start < range.end, "range {index} must not be empty");
+            if let Some(next) = ranges.get(index + 1) {
+                assert!(
+                    range.end <= next.start,
+                    "ranges must not overlap: {ranges:?}"
+                );
+            }
+        }
+        let leading = ranges.first().map_or(0, |range| range.start);
+        assert_eq!(
+            rows[..leading]
+                .iter()
+                .filter(|row| row.kind == DiffKind::Hunk)
+                .count(),
+            0,
+            "rows before the first range are file headers, not hunks: {rows:?}"
+        );
+        let covered: usize = leading
+            + ranges
+                .iter()
+                .map(|range| range.end - range.start)
+                .sum::<usize>();
+        assert_eq!(
+            covered,
+            rows.len(),
+            "the leading header rows plus the ranges must account for every row: {rows:?}"
+        );
     }
 
     /// Compaction collapses long context runs but never eats a marker row.

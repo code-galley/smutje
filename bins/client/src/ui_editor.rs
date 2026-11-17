@@ -20,6 +20,7 @@ use crate::{
     state::{CompletionPopup, ContextTab, HoverPopup, LocationKind, LocationsPopup, MobileTab},
     task, theme,
     theme::{Colors, Syntax, space},
+    ui::diff::{DiffKind, DiffRow},
 };
 
 /// Stable id of the editor text field for a path.
@@ -2004,12 +2005,24 @@ pub fn live_diff_hunks_ui(
     colors: &Colors,
 ) -> Vec<(usize, bool)> {
     let hunks = editor_util::hunks_for(current, disk);
+    // One parse, two presentations (D-33): the same `diffy` patch that yields
+    // the applier's character ranges also yields the rows this card paints.
+    let rows = crate::ui::diff::parse(&editor_util::patch_for(current, disk));
+    let ranges = crate::ui::diff::hunk_ranges(&rows);
     let mut actions = Vec::new();
     if hunks.is_empty() {
         components::hint(ui, "Buffer matches disk.", colors);
         return actions;
     }
     for (index, hunk) in hunks.iter().enumerate() {
+        // A missing range degrades to a header-only card rather than a panic.
+        // `hunk_rows_match_the_editor_hunks` in this module's tests is where a
+        // mismatch between the applier and the painter must fail.
+        let hunk_rows: &[DiffRow] = match ranges.get(index) {
+            Some(range) => &rows[range.clone()],
+            None => &[],
+        };
+        let counts = crate::ui::diff::counts(hunk_rows);
         Frame::new()
             .fill(colors.bg_raised)
             .stroke(egui::Stroke::new(1.0, colors.border))
@@ -2023,6 +2036,8 @@ pub fn live_diff_hunks_ui(
                             .monospace()
                             .color(colors.info),
                     );
+                    // D-33: the counts come from the same rows the body paints.
+                    crate::ui::primitives::diff_counts(ui, counts.0, counts.1, colors);
                     let accept = egui::Button::new(
                         RichText::new("Accept")
                             .small()
@@ -2046,7 +2061,7 @@ pub fn live_diff_hunks_ui(
                 });
                 ui.add(
                     egui::Label::new(
-                        RichText::new(hunk.new.lines().take(6).collect::<Vec<_>>().join("\n"))
+                        RichText::new(hunk_preview(hunk_rows))
                             .small()
                             .monospace()
                             .color(colors.text_muted),
@@ -2058,6 +2073,42 @@ pub fn live_diff_hunks_ui(
     }
     let _ = path;
     actions
+}
+
+/// The two-gutter preview of one hunk's parsed rows.
+///
+/// The card's header label already shows the hunk header, so the leading
+/// `Hunk` row and any `File` row contribute no preview line — printing them
+/// again would duplicate it.
+///
+/// Each remaining `Add` / `Del` / `Context` row becomes one line whose two
+/// gutters and sign match `ui::diff::show`'s prefix character for character
+/// (`{old:>4} {new:>4} {sign} `, then the text), so the preview and the unified
+/// painter cannot disagree: a `Del` row carries its old number on the left and
+/// a blank right gutter, an `Add` row the reverse, a `Context` row both. The
+/// six-row window is the card's unchanged height.
+fn hunk_preview(rows: &[DiffRow]) -> String {
+    rows.iter()
+        .filter(|row| !matches!(row.kind, DiffKind::Hunk | DiffKind::File))
+        .take(6)
+        .map(|row| {
+            let old = row.old_no.map(|n| n.to_string()).unwrap_or_default();
+            let new = row.new_no.map(|n| n.to_string()).unwrap_or_default();
+            let sign = match row.kind {
+                DiffKind::Add => "+",
+                DiffKind::Del => "-",
+                _ => " ",
+            };
+            format!(
+                "{old:>4} {new:>4} {sign} {text}",
+                old = old,
+                new = new,
+                sign = sign,
+                text = row.text
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// Applies hunk actions to the buffer for `path`.
@@ -2083,5 +2134,76 @@ pub fn apply_hunk_actions(app: &mut ClientApp, path: &str, actions: &[(usize, bo
         tab.diagnostics_due = true;
         tab.last_edit_at = app.now;
         tab.highlights_version = u64::MAX;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The toolbar can accept exactly as many hunks as the painter draws,
+    /// because both come from one `diffy` patch (D-33, T-02-09).
+    #[test]
+    fn hunk_rows_match_the_editor_hunks() {
+        for (old, new) in [
+            ("a\nb\nc\nd\ne\nf\ng\nh\n", "a\nB\nc\nd\ne\nf\ng\nh\n"),
+            (
+                "a\nb\nc\nd\ne\nf\ng\nh\ni\nj\nk\n",
+                "a\nB\nc\nd\ne\nf\ng\nh\ni\nJ\nk\n",
+            ),
+        ] {
+            let hunks = editor_util::hunks_for(old, new);
+            let rows = crate::ui::diff::parse(&editor_util::patch_for(old, new));
+            let ranges = crate::ui::diff::hunk_ranges(&rows);
+            assert!(!hunks.is_empty(), "the pair must produce at least one hunk");
+            assert_eq!(
+                hunks.len(),
+                ranges.len(),
+                "the editor's hunk count must equal the parsed Hunk rows: {rows:?}"
+            );
+        }
+    }
+
+    /// The preview paints two gutters: `old_no` left, `new_no` right, and the
+    /// kind's sign before the text, matching `ui::diff::show` character for
+    /// character.
+    #[test]
+    fn the_hunk_card_prints_both_gutters() {
+        let old = "a\nb\nc\n";
+        let new = "a\nB\nc\nd\n";
+        let capture = crate::ui::test_harness::Harness::render_with(
+            egui::vec2(1440.0, 900.0),
+            theme::ThemeChoice::Dark,
+            |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    live_diff_hunks_ui(ui, "src/x.rs", old, new, &theme::colors(ui.ctx()));
+                });
+            },
+        );
+
+        // The same format strings the painter uses, built here so a spacing
+        // change cannot silently turn the assertions into sign-only checks.
+        let deletion = format!("{:>4} {:>4} - b", 2, "");
+        let addition = format!("{:>4} {:>4} + d", "", 4);
+        assert!(
+            capture.texts.iter().any(|text| text.contains(&deletion)),
+            "a Del row must paint its old number on the left and blank the right: \
+             {deletion:?} absent from {:?}",
+            capture.texts
+        );
+        assert!(
+            capture.texts.iter().any(|text| text.contains(&addition)),
+            "an Add row must paint its new number on the right and blank the left: \
+             {addition:?} absent from {:?}",
+            capture.texts
+        );
+        assert!(
+            capture
+                .texts
+                .iter()
+                .any(|text| text.contains("@@ -1,3 +1,4 @@")),
+            "the hunk header must still paint: {:?}",
+            capture.texts
+        );
     }
 }

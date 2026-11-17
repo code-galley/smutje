@@ -64,6 +64,15 @@ pub fn diff_hunks(old: &str, new: &str) -> Vec<Hunk> {
         .collect()
 }
 
+/// The unified patch text between `old` and `new`, for painting.
+///
+/// The same patch that [`diff_hunks`] walks for its character ranges, so a
+/// painter and an applier can never disagree about how many hunks exist.
+#[must_use]
+pub fn unified_patch(old: &str, new: &str) -> String {
+    create_patch(old, new).to_string()
+}
+
 /// Applies one hunk to `buffer`.
 pub fn apply_hunk(buffer: &mut Buffer, hunk: &Hunk) -> EditResult {
     buffer.replace(hunk.old.clone(), &hunk.new)
@@ -169,5 +178,34 @@ mod tests {
             apply_hunk(&mut buffer, hunk);
         }
         assert_eq!(buffer.text(), new);
+    }
+
+    /// The painted patch and the applied hunks come from one `diffy` patch, so
+    /// their hunk counts cannot drift apart.
+    #[test]
+    fn unified_patch_matches_diffy_hunks() {
+        let old = "one\ntwo\nthree\n";
+        let new = "one\nTWO\nthree\nfour\n";
+        let hunks = diff_hunks(old, new);
+        assert!(!hunks.is_empty(), "the edit must produce at least one hunk");
+        let patch = unified_patch(old, new);
+        let headers = patch.lines().filter(|line| line.starts_with("@@")).count();
+        assert_eq!(
+            headers,
+            hunks.len(),
+            "the patch text carries one `@@` header per hunk: {patch:?}"
+        );
+
+        // Identical inputs mean zero hunks and no `@@` header in the text.
+        // The patch is not empty: `diffy::create_patch` defaults its filenames
+        // to `original`/`modified`, so `Display` still emits the two file
+        // headers. The hunk count is the invariant that must hold, not the
+        // byte length.
+        let same = unified_patch("same\n", "same\n");
+        assert!(
+            !same.lines().any(|line| line.starts_with("@@")),
+            "identical inputs must carry no hunk: {same:?}"
+        );
+        assert!(diff_hunks("same\n", "same\n").is_empty());
     }
 }

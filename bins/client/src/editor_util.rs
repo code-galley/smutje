@@ -3,7 +3,7 @@
 
 use std::ops::Range;
 
-use smutje_editor::{Buffer, Hunk, apply_hunk, diff_hunks, fuzzy_match};
+use smutje_editor::{Buffer, Hunk, apply_hunk, diff_hunks, fuzzy_match, unified_patch};
 use smutje_protocol::{EditorSeverity, TextPosition};
 
 /// A minimal replacement derived from two mirror strings.
@@ -116,6 +116,16 @@ pub fn apply_accepted_hunks(buffer: &mut Buffer, disk: &str, accepted: &[usize])
 #[must_use]
 pub fn hunks_for(current: &str, disk: &str) -> Vec<Hunk> {
     diff_hunks(current, disk)
+}
+
+/// The unified patch text between `current` and `disk`, for painting.
+///
+/// The same `diffy` patch [`hunks_for`] walks for its character ranges, so the
+/// editor's hunk view parses one patch rather than owning a second parse of
+/// its own buffer (D-33).
+#[must_use]
+pub fn patch_for(current: &str, disk: &str) -> String {
+    unified_patch(current, disk)
 }
 
 /// Returns selected text, or the caret's full line when the selection is empty.
