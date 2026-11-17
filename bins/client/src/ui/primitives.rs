@@ -83,6 +83,8 @@ impl<'a> StatusDot<'a> {
 #[derive(Debug, Clone)]
 pub struct Avatar<'a> {
     initials: &'a str,
+    /// The accessible name; the initials are only a fallback.
+    label: &'a str,
     fill: Color32,
     ink: Color32,
     diameter: f32,
@@ -94,6 +96,7 @@ impl<'a> Avatar<'a> {
     pub fn new(initials: &'a str, fill: Color32) -> Self {
         Self {
             initials,
+            label: initials,
             fill,
             ink: on_fill(fill),
             diameter: 28.0,
@@ -108,10 +111,18 @@ impl<'a> Avatar<'a> {
     pub const fn agent(colors: &Colors) -> Self {
         Self {
             initials: "S",
+            label: "Smutje",
             fill: colors.accent,
             ink: colors.accent_on,
             diameter: 28.0,
         }
+    }
+
+    /// The accessible name a screen reader announces, e.g. the person's name.
+    #[must_use]
+    pub const fn label(mut self, label: &'a str) -> Self {
+        self.label = label;
+        self
     }
 
     /// Override the badge size; the design uses 28 px in presence stacks.
@@ -125,6 +136,7 @@ impl<'a> Avatar<'a> {
     pub fn show(self, ui: &mut Ui, colors: &Colors) -> Response {
         let (rect, response) =
             ui.allocate_exact_size(vec2(self.diameter, self.diameter), egui::Sense::click());
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, self.label));
         let painter = ui.painter();
         painter.circle_filled(rect.center(), self.diameter / 2.0, self.fill);
         painter.circle_stroke(
@@ -196,7 +208,7 @@ pub fn chip(ui: &mut Ui, text: &str, fg: Color32, bg: Color32) {
 
 /// A pill with a leading status dot, e.g. the executor chip in the status bar.
 pub fn pill(ui: &mut Ui, tone: StatusTone, text: &str, colors: &Colors) -> Response {
-    egui::Frame::new()
+    let response = egui::Frame::new()
         .fill(colors.bg_raised)
         .stroke(Stroke::new(1.0, colors.border_strong))
         // A pill is fully rounded; egui clamps the radius to half the height.
@@ -209,7 +221,9 @@ pub fn pill(ui: &mut Ui, tone: StatusTone, text: &str, colors: &Colors) -> Respo
             });
         })
         .response
-        .interact(egui::Sense::click())
+        .interact(egui::Sense::click());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, text));
+    response
 }
 
 /// A keyboard hint such as `Ctrl K`.

@@ -71,6 +71,9 @@ impl<'a> Composer<'a> {
     pub fn show(self, ui: &mut Ui, colors: &Colors) -> ComposerAction {
         let mut action = ComposerAction::default();
         let scale = theme::type_scale(ui.ctx());
+        // Taken before the frame closure so the label capture does not borrow
+        // `self`.
+        let enabled = self.enabled;
 
         if let Some(queued) = self.queued {
             ui.label(
@@ -100,8 +103,8 @@ impl<'a> Composer<'a> {
                                 .color(colors.accent),
                         );
                     }
-                    ui.add_enabled(
-                        self.enabled,
+                    let response = ui.add_enabled(
+                        enabled,
                         egui::TextEdit::multiline(self.text)
                             .desired_rows(2)
                             // The surrounding frame is the box.
@@ -109,6 +112,9 @@ impl<'a> Composer<'a> {
                             .hint_text(placeholder(self.prompt_style))
                             .desired_width(ui.available_width()),
                     );
+                    response.widget_info(|| {
+                        egui::WidgetInfo::labeled(egui::Role::TextInput, enabled, "Message")
+                    });
                 });
             });
 

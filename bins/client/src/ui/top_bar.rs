@@ -119,6 +119,9 @@ impl<'a> TopBar<'a> {
                     let response = ui
                         .add(view_button(button, colors))
                         .on_hover_text(button.hint);
+                    response.widget_info(|| {
+                        egui::WidgetInfo::labeled(egui::Role::Button, true, button.hint)
+                    });
                     if response.clicked() {
                         action = Some(TopBarAction::Button(index));
                     }
@@ -198,7 +201,10 @@ fn presence_stack(ui: &mut Ui, participants: &[Participant<'_>], colors: &Colors
                 let (chip, _) = theme::presence(participant.slot);
                 Avatar::new(participant.initials, chip)
             };
-            avatar.show(ui, colors).on_hover_text(participant.label);
+            avatar
+                .label(participant.label)
+                .show(ui, colors)
+                .on_hover_text(participant.label);
             if index > 0 {
                 // The badges overlap by 6 px (§3).
                 ui.add_space(-6.0);
@@ -209,7 +215,7 @@ fn presence_stack(ui: &mut Ui, participants: &[Participant<'_>], colors: &Colors
 
 /// "Search or run a command" with its `Ctrl K` hint.
 fn palette_button(ui: &mut Ui, compact: bool, colors: &Colors) -> Response {
-    egui::Frame::new()
+    let response = egui::Frame::new()
         .fill(colors.bg_raised)
         .stroke(Stroke::new(1.0, colors.border))
         .corner_radius(radius::CONTROL)
@@ -225,7 +231,9 @@ fn palette_button(ui: &mut Ui, compact: bool, colors: &Colors) -> Response {
         })
         .response
         .interact(egui::Sense::click())
-        .on_hover_text("Command palette")
+        .on_hover_text("Command palette");
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Command palette"));
+    response
 }
 
 fn outline_button(label: &str, colors: &Colors) -> egui::Button<'static> {

@@ -128,11 +128,15 @@ impl<'a> ExecutorOption<'a> {
             })
             .response;
 
-        if selectable {
+        let response = if selectable {
             response.interact(egui::Sense::click())
         } else {
             response
-        }
+        };
+        response.widget_info(|| {
+            egui::WidgetInfo::selected(egui::Role::Button, selectable, self.selected, self.name)
+        });
+        response
     }
 }
 

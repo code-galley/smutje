@@ -93,7 +93,11 @@ impl<'a> Sidebar<'a> {
         ui.horizontal(|ui| {
             primitives::section_label(ui, "Projects", colors);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.small_button("+").on_hover_text("New project").clicked() {
+                let add = ui.small_button("+").on_hover_text("New project");
+                add.widget_info(|| {
+                    egui::WidgetInfo::labeled(egui::Role::Button, true, "New project")
+                });
+                if add.clicked() {
                     action = Some(SidebarAction::NewProject);
                 }
             });
@@ -111,7 +115,7 @@ impl<'a> Sidebar<'a> {
                     hint(ui, self.projects_hint, colors);
                 }
                 for (index, project) in self.projects.iter().enumerate() {
-                    if row(ui, project.selected, colors, |ui| {
+                    if row(ui, project.selected, colors, project.name, |ui| {
                         ui.add(
                             egui::Label::new(RichText::new(project.name).color(colors.text))
                                 .truncate(),
@@ -136,7 +140,7 @@ impl<'a> Sidebar<'a> {
                     hint(ui, self.sessions_hint, colors);
                 }
                 for (index, session) in self.sessions.iter().enumerate() {
-                    if row(ui, session.selected, colors, |ui| {
+                    if row(ui, session.selected, colors, session.title, |ui| {
                         ui.add(
                             egui::Label::new(RichText::new(session.title).color(colors.text))
                                 .truncate(),
@@ -171,10 +175,17 @@ impl<'a> Sidebar<'a> {
 }
 
 /// A full-width row that highlights on hover and sits raised when selected.
-fn row(ui: &mut Ui, selected: bool, colors: &Colors, add_contents: impl FnOnce(&mut Ui)) -> bool {
+fn row(
+    ui: &mut Ui,
+    selected: bool,
+    colors: &Colors,
+    label: &str,
+    add_contents: impl FnOnce(&mut Ui),
+) -> bool {
     let width = ui.available_width().max(1.0);
     let height = if selected { 46.0 } else { 44.0 };
     let (rect, response) = ui.allocate_exact_size(vec2(width, height), egui::Sense::click());
+    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, label));
     let fill = if selected {
         colors.bg_raised
     } else if response.hovered() {
@@ -217,6 +228,7 @@ fn dashed_button(ui: &mut Ui, label: &str, enabled: bool, colors: &Colors) -> bo
     } else {
         colors.text
     };
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
     let stroke = Stroke::new(
         1.0,
         if enabled {

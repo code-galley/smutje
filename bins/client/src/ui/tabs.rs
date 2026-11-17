@@ -38,6 +38,9 @@ impl<'a> Tabs<'a> {
                         .fill(egui::Color32::TRANSPARENT)
                         .stroke(Stroke::NONE),
                 );
+                response.widget_info(|| {
+                    egui::WidgetInfo::selected(egui::Role::Tab, true, active, *label)
+                });
                 let underline = egui::Rect::from_min_size(
                     response.rect.left_bottom(),
                     vec2(response.rect.width(), size::EMPHASIS_STROKE),

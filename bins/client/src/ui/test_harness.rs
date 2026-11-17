@@ -181,6 +181,25 @@ impl Harness {
         Harness::new(size, theme_choice).settle(draw)
     }
 
+    /// Renders the component gallery whole at `size` in `theme`.
+    ///
+    /// `Gallery::show` draws every `docs/ui-design.md` §3 component from
+    /// fixtures, so this one capture is FOUND-09's surface.
+    ///
+    /// One limit: the gallery wraps its groups in a `ScrollArea`, and a
+    /// clipped `Label` does not paint, so a 900 px capture contains only the
+    /// nodes of the first viewport. This helper covers the components that fit
+    /// at that size; plan 10's tall-capture gate sweeps the whole tree before
+    /// the phase closes.
+    pub fn render_gallery(size: Vec2, theme_choice: ThemeChoice) -> Capture {
+        Harness::new(size, theme_choice).settle(|ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                let colors = crate::theme::colors(ui.ctx());
+                crate::ui::Gallery::default().show(ui, &colors);
+            });
+        })
+    }
+
     /// The four FOUND-10 sizes, each with the layout class D-28 gives it.
     ///
     /// 1280×720 and 900×900 are both Desktop (`< 900` is Compact): two of
@@ -260,6 +279,70 @@ impl Capture {
             );
         }
     }
+
+    /// Every interactive node has a role it is not ashamed of and a label a
+    /// screen reader can announce. Panics with the offending ids.
+    ///
+    /// # Why the predicate is `is_input(role) || role == Role::Unknown`
+    ///
+    /// [`egui::accessibility::is_input`] is egui's own exhaustive list of the
+    /// roles a user reaches by name (`Button`, `Tab`, `TextInput`, …). It
+    /// covers the widgets the library builds and deliberately excludes
+    /// `Role::ScrollBar`: egui's own scroll bar carries no label and never
+    /// should, so it stays out of the gate.
+    ///
+    /// `Role::Unknown` is what a focusable widget has when nothing declared
+    /// anything — egui gives every focusable widget a default node. That is
+    /// the half that catches a custom-painted rect: `is_input` puts `Unknown`
+    /// in its `=> false` arm, so an assertion built only on it would skip
+    /// exactly the defect this phase fixes.
+    ///
+    /// # Coverage limit
+    ///
+    /// Only widgets visible this pass appear in the tree, so a control culled
+    /// by a `ScrollArea` is not checked. That is why the gallery is rendered
+    /// whole (unscrolled) rather than scrolled, and why plan 10's tall capture
+    /// is the full sweep.
+    pub fn assert_controls_are_labelled(&self, case: &str) {
+        let tree = self.tree.as_ref().unwrap_or_else(|| {
+            panic!(
+                "{case}: no accesskit tree — Context::enable_accesskit() must run before the asserted passes"
+            )
+        });
+        assert!(
+            !tree.nodes.is_empty(),
+            "{case}: the accesskit tree has no nodes"
+        );
+
+        let mut unlabelled = Vec::new();
+        for (id, node) in &tree.nodes {
+            let role = node.role();
+            if !(egui::accessibility::is_input(role) || role == egui::Role::Unknown) {
+                continue;
+            }
+            if role == egui::Role::Unknown {
+                unlabelled.push(format!("{id:?} — role Unknown"));
+            } else if !has_accessible_name(node) {
+                unlabelled.push(format!("{id:?} — role {role:?}"));
+            }
+        }
+
+        assert!(
+            unlabelled.is_empty(),
+            "{case}: {} interactive nodes have no accessible label or role:\n{}",
+            unlabelled.len(),
+            unlabelled.join("\n")
+        );
+    }
+}
+
+/// Whether `node` carries a non-empty accessible name.
+///
+/// A `Role::Label`'s text lands in `value()`, not `label()`, so both are
+/// consulted rather than assuming the role.
+fn has_accessible_name(node: &egui::accesskit::Node) -> bool {
+    node.label().is_some_and(|label| !label.trim().is_empty())
+        || node.value().is_some_and(|value| !value.trim().is_empty())
 }
 
 /// Builds a [`Capture`] from one pass's output.
@@ -302,8 +385,26 @@ fn walk(shape: &egui::Shape, text_shapes: &mut usize, texts: &mut BTreeSet<Strin
 
 #[cfg(test)]
 mod tests {
-    use super::Harness;
+    use super::{Capture, Harness};
     use crate::theme::ThemeChoice;
+    use crate::ui::{
+        primitives::StatusTone,
+        sidebar::{Sidebar, SidebarAction, SidebarProject, SidebarSession},
+        tabs::Tabs,
+    };
+
+    /// The nodes the label gate inspects: egui's input roles plus the
+    /// anonymous `Role::Unknown` a custom-painted control leaves behind.
+    fn interactive_node_count(capture: &super::Capture) -> usize {
+        capture.tree.as_ref().map_or(0, |tree| {
+            tree.nodes
+                .iter()
+                .filter(|(_, node)| {
+                    egui::accessibility::is_input(node.role()) || node.role() == egui::Role::Unknown
+                })
+                .count()
+        })
+    }
 
     /// The harness's reason to exist: a screen that draws nothing must fail.
     #[test]
@@ -370,6 +471,156 @@ mod tests {
         assert!(
             capture.tree.is_some(),
             "enable_accesskit() must have run before the asserted passes"
+        );
+    }
+
+    /// Every interactive node the gallery paints announces a role and a name.
+    ///
+    /// Both themes: a palette swap must not change the metadata.
+    #[test]
+    fn every_gallery_control_is_labelled() {
+        for (theme_choice, case) in [
+            (ThemeChoice::Dark, "gallery 1440×900 dark"),
+            (ThemeChoice::Light, "gallery 1440×900 light"),
+        ] {
+            let capture = Harness::render_gallery(egui::vec2(1440.0, 900.0), theme_choice);
+            // The label gate runs first so a dropped `enable_accesskit` panics
+            // with the message that names it, not with the vacuity guard below.
+            capture.assert_controls_are_labelled(case);
+            let checked = interactive_node_count(&capture);
+            assert!(
+                checked > 0,
+                "{case}: no interactive nodes were visible, so the label assertion would check nothing"
+            );
+        }
+    }
+
+    /// A focusable rect nothing declared anything for has `Role::Unknown` and
+    /// no label — exactly the defect the gallery used to have. Without the
+    /// `Role::Unknown` half of the predicate this would pass, so would a
+    /// harness that forgot `enable_accesskit`.
+    #[test]
+    #[should_panic(expected = "no accessible label or role")]
+    fn an_anonymous_control_fails_the_label_assertion() {
+        Harness::render_with(egui::vec2(1440.0, 900.0), ThemeChoice::Dark, |ui| {
+            let (_, response) =
+                ui.allocate_exact_size(egui::vec2(40.0, 20.0), egui::Sense::click());
+            let _ = response;
+        })
+        .assert_controls_are_labelled("anonymous");
+    }
+
+    /// Presses Tab until the focused node's accessible name is `label`,
+    /// returning the capture that showed it.
+    ///
+    /// One settling pass first gives focus a known starting place. `None`
+    /// after `max_presses` presses: a widget that cannot be reached is the
+    /// defect, so the caller states it rather than the helper looping.
+    fn tab_until_focused(
+        harness: &mut Harness,
+        label: &str,
+        max_presses: usize,
+        draw: &mut impl FnMut(&mut egui::Ui),
+    ) -> Option<Capture> {
+        let mut capture = harness.settle(&mut *draw);
+        if harness.focus_label(&capture).as_deref() == Some(label) {
+            return Some(capture);
+        }
+        for _ in 0..max_presses {
+            capture = harness.press(egui::Key::Tab, &mut *draw);
+            if harness.focus_label(&capture).as_deref() == Some(label) {
+                return Some(capture);
+            }
+        }
+        None
+    }
+
+    /// FOUND-09's first roadmap-named case: the icon-only `+` in the sidebar
+    /// is Tab-reachable under its accessible name and Enter activates it.
+    ///
+    /// Before task 1 the control announced `"+"`; the name is `"New project"`
+    /// now, which is what the focus search looks for.
+    #[test]
+    fn the_icon_only_button_activates_from_the_keyboard() {
+        let projects = [
+            SidebarProject {
+                name: "smutje",
+                selected: true,
+            },
+            SidebarProject {
+                name: "website",
+                selected: false,
+            },
+        ];
+        let sessions = [
+            SidebarSession {
+                title: "Fix sync push retries",
+                state: "running on desktop",
+                tone: Some(StatusTone::Good),
+                selected: true,
+            },
+            SidebarSession {
+                title: "Add LSP rename tool",
+                state: "waiting for you",
+                tone: Some(StatusTone::Waiting),
+                selected: false,
+            },
+        ];
+        let mut harness = Harness::new(egui::vec2(1280.0, 720.0), ThemeChoice::Dark);
+        let mut action = None;
+        let mut draw = |ui: &mut egui::Ui| {
+            let colors = crate::theme::colors(ui.ctx());
+            // Only assign on a report: `press` draws three passes and only the
+            // first sees the synthetic click, so a later `None` must not erase
+            // the action the first pass reported.
+            if let Some(picked) = Sidebar::new(&projects, &sessions).show(ui, &colors) {
+                action = Some(picked);
+            }
+        };
+
+        assert!(
+            tab_until_focused(&mut harness, "New project", 12, &mut draw).is_some(),
+            "the '+' control is not reachable by Tab"
+        );
+        harness.press(egui::Key::Enter, &mut draw);
+        assert_eq!(action, Some(SidebarAction::NewProject));
+    }
+
+    /// FOUND-09's second roadmap-named case: the tab strip's *other* tab is
+    /// reachable by Tab and Enter reports it, while the selected tab already
+    /// carries its selection state.
+    #[test]
+    fn the_selected_tab_activates_from_the_keyboard() {
+        let mut harness = Harness::new(egui::vec2(1280.0, 720.0), ThemeChoice::Dark);
+        let mut picked = None;
+        let mut draw = |ui: &mut egui::Ui| {
+            let colors = crate::theme::colors(ui.ctx());
+            if let Some(index) = Tabs::new(&["Chat", "Diff"], 0).show(ui, &colors) {
+                picked = Some(index);
+            }
+        };
+
+        assert!(
+            tab_until_focused(&mut harness, "Diff", 8, &mut draw).is_some(),
+            "the 'Diff' tab is not reachable by Tab"
+        );
+        harness.press(egui::Key::Enter, &mut draw);
+        assert_eq!(picked, Some(1));
+    }
+
+    /// The traversal helper's loop can fail, so the two positive assertions
+    /// above are not tautologies.
+    #[test]
+    fn an_unreachable_control_never_gains_focus() {
+        let mut harness = Harness::new(egui::vec2(1280.0, 720.0), ThemeChoice::Dark);
+        let mut draw = |ui: &mut egui::Ui| {
+            let colors = crate::theme::colors(ui.ctx());
+            let _ = Tabs::new(&["Chat", "Diff"], 0).show(ui, &colors);
+        };
+
+        assert!(
+            tab_until_focused(&mut harness, "no such label", 4, &mut draw).is_none(),
+            "Tab landed on a label that is not on the surface"
         );
     }
 }
