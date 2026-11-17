@@ -42,7 +42,7 @@ Nine phases that finish `docs/ui-design.md` §8 steps 2, 3, 4 and 7 by composing
   3. The contrast matrix passes for every text token against every ground it is drawn on, in both themes, including the tokens added this phase.
   4. The bundled faces cover the fixture strings (letters, arrows, ticks, CJK, emoji) on both native and wasm, and a wasm panic leaves a diagnosable canvas instead of a blank one.
   5. The gallery still renders correctly in both themes at 1440 and 390 with the new metrics — no regression from the type and spacing change.
-**Plans:** 2/8 plans executed
+**Plans:** 4/8 plans executed
 Plans:
 **Wave 1**
 - [x] 01-01-PLAN.md — Bundle the four JetBrains Mono NL faces, the weight families and the role ramp, proven end to end in the gallery
@@ -51,8 +51,8 @@ Plans:
 - [x] 01-02-PLAN.md — Migrate every `ui/` weight call site onto roles and forbid `strong()` with a source scan
 
 **Wave 3** *(blocked on Wave 2 completion)*
-- [ ] 01-03-PLAN.md — Three measured accent swatches, the corrected palette, the phone step and the applied-theme key
-- [ ] 01-05-PLAN.md — Remove the two orphan colours and enforce FOUND-05 with a source scan
+- [x] 01-03-PLAN.md — Three measured accent swatches, the corrected palette, the phone step and the applied-theme key
+- [x] 01-05-PLAN.md — Remove the two orphan colours and enforce FOUND-05 with a source scan
 
 **Wave 4** *(blocked on Wave 3 completion)*
 - [ ] 01-04-PLAN.md — The contrast matrix as a declared-grounds table with a completeness assertion
@@ -195,7 +195,7 @@ Phases execute in numeric order: 1 → 2 → 3 → 4 → 5 → 6 → 7 → 8 →
 
 | Phase | Plans Complete | Status | Completed |
 |-------|----------------|--------|-----------|
-| 1. Typography and design tokens | 2/8 | In Progress | - |
+| 1. Typography and design tokens | 4/8 | In Progress | - |
 | 2. Routing, layout class and frame-test harness | 0/TBD | Not started | - |
 | 3. Session transcript | 0/TBD | Not started | - |
 | 4. Session interaction and shell | 0/TBD | Not started | - |
