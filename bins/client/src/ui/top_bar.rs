@@ -103,7 +103,7 @@ impl<'a> TopBar<'a> {
     pub fn show(self, ui: &mut Ui, colors: &Colors) -> Option<TopBarAction> {
         let mut action = None;
         ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = space::MD;
+            ui.spacing_mut().item_spacing.x = space::P12;
             wordmark(ui, self.compact, colors);
 
             if let Some(clicked) = breadcrumb(ui, self.crumbs, self.compact, colors) {
@@ -136,7 +136,7 @@ impl<'a> TopBar<'a> {
 fn wordmark(ui: &mut Ui, compact: bool, colors: &Colors) {
     let scale = theme::type_scale(ui.ctx());
     ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = space::XS;
+        ui.spacing_mut().item_spacing.x = space::P4;
         if !compact {
             ui.label(
                 scale
@@ -156,7 +156,7 @@ fn breadcrumb(ui: &mut Ui, crumbs: &[&str], compact: bool, colors: &Colors) -> O
     let last = crumbs.len().saturating_sub(1);
     let start = if compact { last } else { 0 };
     ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = space::SM;
+        ui.spacing_mut().item_spacing.x = space::P8;
         for (index, crumb) in crumbs.iter().enumerate().skip(start) {
             if index > start {
                 ui.label(RichText::new("/").small().color(colors.text_faint));
@@ -208,10 +208,10 @@ fn palette_button(ui: &mut Ui, compact: bool, colors: &Colors) -> Response {
         .fill(colors.bg_raised)
         .stroke(Stroke::new(1.0, colors.border))
         .corner_radius(radius::CONTROL)
-        .inner_margin(theme::margin_xy(space::MD, space::XS))
+        .inner_margin(theme::margin_xy(space::P12, space::P4))
         .show(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = space::XL;
+                ui.spacing_mut().item_spacing.x = space::P24;
                 if !compact {
                     ui.label(RichText::new("Search or run a command").color(colors.text_muted));
                 }

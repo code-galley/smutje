@@ -56,7 +56,7 @@ impl<'a> TodoList<'a> {
     pub fn show(self, ui: &mut Ui, colors: &Colors) {
         for item in self.items {
             ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing.x = space::XS;
+                ui.spacing_mut().item_spacing.x = space::P4;
                 let (marker, color) = match item.state {
                     TodoState::Done => ("[x]", colors.text_faint),
                     TodoState::InProgress => ("[~]", colors.accent),

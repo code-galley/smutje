@@ -315,7 +315,7 @@ impl ClientApp {
         }
         if self.terminal.terminals.is_empty() && self.terminal.list_pending.is_none() {
             ui.vertical_centered(|ui| {
-                ui.add_space(space::MD);
+                ui.add_space(space::P12);
                 components::hint(ui, "No terminals yet.", &colors);
                 if ui
                     .add(components::primary_button("New terminal", &colors))
@@ -404,7 +404,7 @@ impl ClientApp {
         };
         if let Some(error) = &tab.error {
             components::hint(ui, error, &colors);
-            ui.add_space(space::XS);
+            ui.add_space(space::P4);
         }
         let font_size = self.persisted.terminal_font_size.clamp(9.0, 20.0);
         self.terminal.last_size = terminal_grid_size(ui, font_size);

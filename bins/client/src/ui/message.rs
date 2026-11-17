@@ -81,7 +81,7 @@ impl<'a> AgentMessageHeader<'a> {
     pub fn show(self, ui: &mut Ui, colors: &Colors) {
         let scale = theme::type_scale(ui.ctx());
         ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing.x = space::XS;
+            ui.spacing_mut().item_spacing.x = space::P4;
             ui.label(
                 scale
                     .text(Weight::Medium, Role::Meta)
@@ -102,13 +102,13 @@ pub fn user_block<R>(ui: &mut Ui, colors: &Colors, add_contents: impl FnOnce(&mu
         .fill(colors.bg_panel)
         .corner_radius(radius::CARD)
         .inner_margin(theme::margin_ltrb(
-            space::MD,
-            space::SM,
-            space::MD,
-            space::SM,
+            space::P12,
+            space::P8,
+            space::P12,
+            space::P8,
         ))
         .show(ui, |ui| {
-            ui.set_width(ui.available_width() - space::MD);
+            ui.set_width(ui.available_width() - space::P12);
             add_contents(ui)
         });
     primitives::inset_bar(ui, response.response.rect, colors.user_bar, 3.0);

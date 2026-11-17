@@ -122,7 +122,7 @@ impl<'a> Sidebar<'a> {
                 }
             });
 
-        ui.add_space(space::XL);
+        ui.add_space(space::P24);
         primitives::section_label(ui, "Sessions", colors);
 
         // Leave room for the pinned button below.
@@ -142,7 +142,7 @@ impl<'a> Sidebar<'a> {
                                 .truncate(),
                         );
                         ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = space::XS;
+                            ui.spacing_mut().item_spacing.x = space::P4;
                             if let Some(tone) = session.tone {
                                 primitives::StatusDot::bare(tone).show(ui, colors);
                             }
@@ -161,7 +161,7 @@ impl<'a> Sidebar<'a> {
                 }
             });
 
-        ui.add_space(space::SM);
+        ui.add_space(space::P8);
         if dashed_button(ui, "+ New session", self.can_create_session, colors) {
             action = Some(SidebarAction::NewSession);
         }
@@ -185,10 +185,10 @@ fn row(ui: &mut Ui, selected: bool, colors: &Colors, add_contents: impl FnOnce(&
     ui.painter().rect_filled(rect, radius::CONTROL, fill);
     let mut child = ui.new_child(
         egui::UiBuilder::new()
-            .max_rect(rect.shrink2(vec2(space::SM, space::XS)))
+            .max_rect(rect.shrink2(vec2(space::P8, space::P4)))
             .layout(egui::Layout::top_down(egui::Align::LEFT)),
     );
-    child.spacing_mut().item_spacing.y = space::XS;
+    child.spacing_mut().item_spacing.y = space::P4;
     add_contents(&mut child);
     if response.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -288,7 +288,7 @@ pub fn session_state_line(
 pub fn frame(colors: &Colors) -> egui::Frame {
     egui::Frame::new()
         .fill(colors.bg_panel)
-        .inner_margin(theme::margin_xy(space::MD, space::LG))
+        .inner_margin(theme::margin_xy(space::P12, space::P16))
 }
 
 #[cfg(test)]

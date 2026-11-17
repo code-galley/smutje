@@ -51,10 +51,10 @@ impl<'a> ShellBlock<'a> {
             .fill(colors.bg_terminal)
             .stroke(Stroke::new(1.0, colors.border))
             .corner_radius(radius::CARD)
-            .inner_margin(theme::margin(space::MD))
+            .inner_margin(theme::margin(space::P12))
             .show(ui, |ui| {
                 ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing.x = space::XS;
+                    ui.spacing_mut().item_spacing.x = space::P4;
                     ui.label(
                         scale
                             .text(Weight::Bold, Role::Code)
@@ -73,7 +73,7 @@ impl<'a> ShellBlock<'a> {
                     }
                 });
                 if !self.output.is_empty() {
-                    ui.add_space(space::XS);
+                    ui.add_space(space::P4);
                     ui.label(
                         RichText::new(self.output)
                             .monospace()
@@ -82,7 +82,7 @@ impl<'a> ShellBlock<'a> {
                     );
                 }
                 if let Some(ok) = self.ok {
-                    ui.add_space(space::XS);
+                    ui.add_space(space::P4);
                     let (word, color) = if ok {
                         ("ok", colors.success)
                     } else {

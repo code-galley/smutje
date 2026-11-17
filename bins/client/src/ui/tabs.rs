@@ -25,7 +25,7 @@ impl<'a> Tabs<'a> {
     pub fn show(self, ui: &mut Ui, colors: &Colors) -> Option<usize> {
         let mut clicked = None;
         ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = space::MD;
+            ui.spacing_mut().item_spacing.x = space::P12;
             for (index, label) in self.labels.iter().enumerate() {
                 let active = index == self.selected;
                 let color = if active {

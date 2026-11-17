@@ -45,7 +45,7 @@ impl<'a> TaskCard<'a> {
         let scale = theme::type_scale(ui.ctx());
         primitives::card(colors).show(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing.x = space::XS;
+                ui.spacing_mut().item_spacing.x = space::P4;
                 ui.label(RichText::new("◆").small().color(marker));
                 ui.label(
                     scale
@@ -61,7 +61,7 @@ impl<'a> TaskCard<'a> {
                     .color(colors.text_muted),
             );
             if !self.summary.is_empty() {
-                ui.add_space(space::XS);
+                ui.add_space(space::P4);
                 ui.indent("task-summary", |ui| {
                     ui.label(RichText::new(self.summary).small().color(colors.text_muted));
                 });

@@ -92,9 +92,9 @@ impl<'a> PermissionPrompt<'a> {
                     .rich(status_line(self.answered_by, self.answer))
                     .color(colors.accent_tint_text),
             );
-            ui.add_space(space::XS);
+            ui.add_space(space::P4);
             ui.label(RichText::new(self.reason).small().color(colors.text));
-            ui.add_space(space::SM);
+            ui.add_space(space::P8);
 
             if self.answer.is_some() {
                 return;
@@ -140,7 +140,7 @@ impl<'a> PermissionPrompt<'a> {
                 }
             });
             if self.compact {
-                ui.add_space(space::XS);
+                ui.add_space(space::P4);
                 ui.label(RichText::new("More options").small().color(colors.accent));
             }
         });

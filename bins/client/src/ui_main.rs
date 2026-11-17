@@ -33,7 +33,7 @@ impl ClientApp {
             Panel::bottom("smutje-mobile-tabs")
                 // One touch target plus the inset that clears the home
                 // indicator.
-                .exact_size(size::TOUCH_TARGET + space::XL)
+                .exact_size(size::TOUCH_TARGET + space::P24)
                 .frame(mobile_tab_frame(&colors))
                 .show(ui, |ui| self.mobile_tabs(ui));
             Panel::bottom("smutje-status")
@@ -52,7 +52,7 @@ impl ClientApp {
                 .frame(
                     Frame::new()
                         .fill(colors.bg_app)
-                        .inner_margin(theme::margin(space::SM)),
+                        .inner_margin(theme::margin(space::P8)),
                 )
                 .show(ui, |ui| match self.mobile_tab {
                     MobileTab::Sessions => self.sidebar(ui),
@@ -89,7 +89,7 @@ impl ClientApp {
                         Frame::new()
                             .fill(colors.bg_panel)
                             .stroke(egui::Stroke::new(1.0, colors.border))
-                            .inner_margin(theme::margin(space::SM)),
+                            .inner_margin(theme::margin(space::P8)),
                     )
                     .show(ui, |ui| self.terminal_panel(ui));
             }
@@ -97,7 +97,7 @@ impl ClientApp {
                 .frame(
                     Frame::new()
                         .fill(colors.bg_app)
-                        .inner_margin(theme::margin(space::MD)),
+                        .inner_margin(theme::margin(space::P12)),
                 )
                 .show(ui, |ui| self.central(ui));
         }
@@ -365,7 +365,7 @@ impl ClientApp {
                     .color(colors.text),
             );
         });
-        ui.add_space(space::MD);
+        ui.add_space(space::P12);
 
         let projects: Vec<sidebar::SidebarProject<'_>> = self
             .projects
@@ -515,10 +515,10 @@ impl ClientApp {
         let colors = theme::colors(ui.ctx());
         ui.vertical_centered(|ui| {
             ui.add_space((ui.available_height() * 0.18).max(20.0));
-            components::emblem(ui, space::XL * 2.0 + space::SM);
-            ui.add_space(space::MD);
+            components::emblem(ui, space::P24 * 2.0 + space::P8);
+            ui.add_space(space::P12);
             ui.label(RichText::new("NO PROJECT SELECTED").small().color(colors.text_muted));
-            ui.add_space(space::XS);
+            ui.add_space(space::P4);
             ui.label(
                 RichText::new("Start with a repository")
                     .size(22.0)
@@ -526,13 +526,13 @@ impl ClientApp {
                     .strong()
                     .color(colors.text),
             );
-            ui.add_space(space::XS);
+            ui.add_space(space::P4);
             components::hint(
                 ui,
                 "Create a project, or pick one in the left panel. Projects live on the server; this client only steers them.",
                 &colors,
             );
-            ui.add_space(space::MD);
+            ui.add_space(space::P12);
             let mut create = false;
             ui.horizontal(|ui| {
                 let width = (ui.available_width() * 0.5 - 4.0).clamp(110.0, 160.0);
@@ -553,7 +553,7 @@ impl ClientApp {
                 self.open_new_project();
             }
             if let Some(error) = &self.login.error {
-                ui.add_space(space::SM);
+                ui.add_space(space::P8);
                 components::error_banner(ui, &colors, error);
             }
         });
@@ -603,9 +603,9 @@ impl ClientApp {
             self.load_sessions(project.id);
         }
 
-        ui.add_space(space::MD);
+        ui.add_space(space::P12);
         ui.separator();
-        ui.add_space(space::XS);
+        ui.add_space(space::P4);
         components::section(ui, "Conversations", &colors);
 
         if self.sessions_pending.is_some() && sessions.is_empty() {
@@ -616,10 +616,10 @@ impl ClientApp {
             return;
         }
         if sessions.is_empty() {
-            ui.add_space(space::LG);
+            ui.add_space(space::P16);
             ui.vertical_centered(|ui| {
-                components::emblem(ui, space::XL * 2.0);
-                ui.add_space(space::SM);
+                components::emblem(ui, space::P24 * 2.0);
+                ui.add_space(space::P8);
                 components::hint(
                     ui,
                     "No sessions yet. Create one to start a conversation with the agent.",
@@ -638,7 +638,7 @@ impl ClientApp {
                         .fill(colors.bg_panel)
                         .stroke(egui::Stroke::new(1.0, colors.border))
                         .corner_radius(4)
-                        .inner_margin(theme::margin(space::MD))
+                        .inner_margin(theme::margin(space::P12))
                         .show(ui, |ui| {
                             ui.horizontal(|ui| {
                                 ui.vertical(|ui| {
@@ -677,7 +677,7 @@ impl ClientApp {
                     if open {
                         self.select_session(&ctx, session.id);
                     }
-                    ui.add_space(space::SM);
+                    ui.add_space(space::P8);
                 }
             });
     }
@@ -942,14 +942,14 @@ impl ClientApp {
                         .font(TextStyle::Monospace)
                         .hint_text("my-project"),
                 );
-                ui.add_space(space::SM);
+                ui.add_space(space::P8);
                 components::section(ui, "Description (optional)", &colors);
                 ui.add(
                     TextEdit::multiline(&mut self.new_project.description)
                         .desired_width(f32::INFINITY)
                         .desired_rows(2),
                 );
-                ui.add_space(space::SM);
+                ui.add_space(space::P8);
                 components::section(ui, "Git URL (optional)", &colors);
                 ui.add(
                     TextEdit::singleline(&mut self.new_project.git_url)
@@ -962,7 +962,7 @@ impl ClientApp {
                     "Importing a Git repository requires project sync on the server.",
                     &colors,
                 );
-                ui.add_space(space::MD);
+                ui.add_space(space::P12);
                 ui.horizontal(|ui| {
                     if ui.button("Cancel").clicked() {
                         close = true;
@@ -1027,7 +1027,7 @@ impl ClientApp {
                         .font(TextStyle::Monospace)
                         .hint_text("the server picks a title when empty"),
                 );
-                ui.add_space(space::SM);
+                ui.add_space(space::P8);
                 components::section(ui, "Model", &colors);
                 let selected_label = self
                     .new_session
@@ -1055,7 +1055,7 @@ impl ClientApp {
                         &colors,
                     );
                 }
-                ui.add_space(space::MD);
+                ui.add_space(space::P12);
                 ui.horizontal(|ui| {
                     if ui.button("Cancel").clicked() {
                         close = true;
@@ -1140,7 +1140,7 @@ impl ClientApp {
                     .fill(colors.bg_panel)
                     .stroke(egui::Stroke::new(1.0, colors.border))
                     .corner_radius(5)
-                    .inner_margin(theme::margin(space::MD))
+                    .inner_margin(theme::margin(space::P12))
                     .show(ui, |ui| {
                         ui.set_width(568.0_f32.min(ui.ctx().viewport_rect().width() - 24.0));
                         let response = ui.add(
@@ -1153,7 +1153,7 @@ impl ClientApp {
                             response.request_focus();
                             self.palette.focus = false;
                         }
-                        ui.add_space(space::SM);
+                        ui.add_space(space::P8);
                         egui::ScrollArea::vertical()
                             .max_height(340.0)
                             .show(ui, |ui| {
@@ -1177,7 +1177,7 @@ impl ClientApp {
                                             .small()
                                             .color(colors.text_muted),
                                     );
-                                    ui.add_space(space::XS);
+                                    ui.add_space(space::P4);
                                     if response.clicked() {
                                         run = Some(action.kind.clone());
                                     }
@@ -1379,20 +1379,20 @@ enum PaletteActionKind {
 fn chrome_frame(colors: &Colors) -> Frame {
     Frame::new()
         .fill(colors.bg_panel)
-        .inner_margin(theme::margin_xy(space::MD, space::XS))
+        .inner_margin(theme::margin_xy(space::P12, space::P4))
 }
 
 fn status_frame(colors: &Colors) -> Frame {
     // The status strip is intentionally dense: horizontal padding only.
     Frame::new()
         .fill(colors.bg_panel)
-        .inner_margin(theme::margin_xy(space::MD, space::XXS))
+        .inner_margin(theme::margin_xy(space::P12, space::P2))
 }
 
 fn side_panel_frame(colors: &Colors) -> Frame {
     Frame::new()
         .fill(colors.bg_panel)
-        .inner_margin(theme::margin(space::MD))
+        .inner_margin(theme::margin(space::P12))
 }
 
 fn mobile_tab_frame(colors: &Colors) -> Frame {
@@ -1400,10 +1400,10 @@ fn mobile_tab_frame(colors: &Colors) -> Frame {
     Frame::new()
         .fill(colors.bg_panel)
         .inner_margin(theme::margin_ltrb(
-            space::MD,
-            space::SM,
-            space::MD,
-            space::MD,
+            space::P12,
+            space::P8,
+            space::P12,
+            space::P12,
         ))
 }
 

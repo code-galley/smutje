@@ -178,7 +178,7 @@ impl ClientApp {
             });
         });
 
-        ui.add_space(space::XS);
+        ui.add_space(space::P4);
         if let Some(error) = &self.live.error {
             components::error_banner(ui, &colors, error);
         }
@@ -190,7 +190,7 @@ impl ClientApp {
             );
         }
 
-        ui.add_space(space::SM);
+        ui.add_space(space::P8);
         self.compaction_ui(ui, &colors);
         self.permissions_ui(ui, &colors);
         self.todos_ui(ui, &colors);
@@ -201,7 +201,7 @@ impl ClientApp {
                 Frame::new()
                     .fill(colors.bg_panel)
                     .stroke(egui::Stroke::new(1.0, colors.border))
-                    .inner_margin(theme::margin(space::MD)),
+                    .inner_margin(theme::margin(space::P12)),
             )
             .show(ui, |ui| self.composer_ui(ui, &colors));
 
@@ -212,7 +212,7 @@ impl ClientApp {
             .show(ui, |ui| {
                 self.chat_ui(ui, &colors);
                 // Keep the last message clear of the composer edge.
-                ui.add_space(space::MD);
+                ui.add_space(space::P12);
             });
     }
 
@@ -252,7 +252,7 @@ impl ClientApp {
                 );
             }
         });
-        ui.add_space(space::XS);
+        ui.add_space(space::P4);
     }
 
     fn permissions_ui(&mut self, ui: &mut Ui, colors: &Colors) {
@@ -270,7 +270,7 @@ impl ClientApp {
                 .fill(colors.bg_raised)
                 .stroke(egui::Stroke::new(1.5, colors.warning))
                 .corner_radius(4)
-                .inner_margin(theme::margin(space::MD))
+                .inner_margin(theme::margin(space::P12))
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
                         components::chip(
@@ -285,7 +285,7 @@ impl ClientApp {
                             components::hint(ui, "sending answer", colors);
                         }
                     });
-                    ui.add_space(space::XS);
+                    ui.add_space(space::P4);
                     ui.add(
                         Label::new(
                             RichText::new(&prompt.description)
@@ -294,7 +294,7 @@ impl ClientApp {
                         )
                         .wrap(),
                     );
-                    ui.add_space(space::SM);
+                    ui.add_space(space::P8);
                     ui.horizontal_wrapped(|ui| {
                         for decision in &prompt.choices {
                             let label = permission_label(*decision);
@@ -309,7 +309,7 @@ impl ClientApp {
                         }
                     });
                 });
-            ui.add_space(space::SM);
+            ui.add_space(space::P8);
         }
     }
 
@@ -351,10 +351,10 @@ impl ClientApp {
                     ui.label(text);
                     components::chip(ui, &todo.priority, colors.text_muted, colors.bg_panel);
                 });
-                ui.add_space(space::XXS);
+                ui.add_space(space::P2);
             }
         });
-        ui.add_space(space::XS);
+        ui.add_space(space::P4);
     }
 
     fn composer_ui(&mut self, ui: &mut Ui, colors: &Colors) {
@@ -375,7 +375,7 @@ impl ClientApp {
                 );
             }
         });
-        ui.add_space(space::XS);
+        ui.add_space(space::P4);
 
         let ime_active = ui.input(|input| {
             input.events.iter().any(|event| match event {
@@ -413,7 +413,7 @@ impl ClientApp {
             self.focus_composer = false;
         }
 
-        ui.add_space(space::XXS);
+        ui.add_space(space::P2);
         if narrow {
             components::hint(ui, "Enter sends · Shift+Enter newline", colors);
         } else {
@@ -427,7 +427,7 @@ impl ClientApp {
             self.send_current_message();
         }
 
-        ui.add_space(space::XS);
+        ui.add_space(space::P4);
         ui.horizontal(|ui| {
             let sending = self.send_pending.is_some();
             let can_send = !self.composer.trim().is_empty() && !sending;
@@ -459,16 +459,16 @@ impl ClientApp {
         });
         if narrow {
             // Extra bottom inset for phones with a home indicator.
-            ui.add_space(space::XS);
+            ui.add_space(space::P4);
         }
     }
 
     fn chat_ui(&self, ui: &mut Ui, colors: &Colors) {
         if self.session.messages.is_empty() {
-            ui.add_space(space::XL);
+            ui.add_space(space::P24);
             ui.vertical_centered(|ui| {
-                components::emblem(ui, space::XL * 2.0);
-                ui.add_space(space::SM);
+                components::emblem(ui, space::P24 * 2.0);
+                ui.add_space(space::P8);
                 components::hint(
                     ui,
                     "No messages yet. Send the first message to start the agent turn.",
@@ -548,7 +548,7 @@ impl ClientApp {
             .as_ref()
             .and_then(|author| author.display_name.clone());
 
-        ui.add_space(space::SM);
+        ui.add_space(space::P8);
         ui.horizontal(|ui| {
             ui.label(RichText::new(role).small().strong().color(role_color));
             ui.label(
@@ -560,7 +560,7 @@ impl ClientApp {
                 ui.label(RichText::new(author).small().color(colors.text_muted));
             }
         });
-        ui.add_space(space::XS);
+        ui.add_space(space::P4);
 
         let body = |ui: &mut Ui| {
             for part in parts {
@@ -574,7 +574,7 @@ impl ClientApp {
                     .fill(colors.user_bubble)
                     .stroke(egui::Stroke::new(1.0, colors.border))
                     .corner_radius(4)
-                    .inner_margin(theme::margin(space::MD))
+                    .inner_margin(theme::margin(space::P12))
                     .show(ui, body);
             }
             MessageRole::System => {
@@ -592,7 +592,7 @@ impl ClientApp {
                     .fill(colors.bg_panel)
                     .stroke(egui::Stroke::new(1.0, colors.border))
                     .corner_radius(4)
-                    .inner_margin(theme::margin(space::SM))
+                    .inner_margin(theme::margin(space::P8))
                     .show(ui, body);
             }
             MessageRole::Assistant => body(ui),
@@ -720,7 +720,7 @@ impl ClientApp {
                 },
             ))
             .corner_radius(4)
-            .inner_margin(theme::margin(space::SM))
+            .inner_margin(theme::margin(space::P8))
             .show(ui, |ui| {
                 let header = format!("{tool} · {} · {status}", short_id(call_id));
                 CollapsingHeader::new(
@@ -732,7 +732,7 @@ impl ClientApp {
                 .id_salt(("tool-call", call_id))
                 .default_open(false)
                 .show(ui, |ui| {
-                    ui.add_space(space::XS);
+                    ui.add_space(space::P4);
                     components::section(ui, "Input", colors);
                     let pretty =
                         serde_json::to_string_pretty(input).unwrap_or_else(|_| input.to_string());
@@ -747,7 +747,7 @@ impl ClientApp {
                         .wrap(),
                     );
                     if let Some(result) = result {
-                        ui.add_space(space::XS);
+                        ui.add_space(space::P4);
                         components::section(
                             ui,
                             if result.is_error { "Error" } else { "Result" },
@@ -763,7 +763,7 @@ impl ClientApp {
                     }
                 });
             });
-        ui.add_space(space::XXS);
+        ui.add_space(space::P2);
     }
 
     fn tool_result_ui(
@@ -786,7 +786,7 @@ impl ClientApp {
                 },
             ))
             .corner_radius(4)
-            .inner_margin(theme::margin(space::SM))
+            .inner_margin(theme::margin(space::P8))
             .show(ui, |ui| {
                 CollapsingHeader::new(
                     RichText::new(format!(
@@ -804,11 +804,11 @@ impl ClientApp {
                 .id_salt(("tool-result", call_id))
                 .default_open(false)
                 .show(ui, |ui| {
-                    ui.add_space(space::XS);
+                    ui.add_space(space::P4);
                     self.tool_result_body(ui, tool, output, is_error, colors)
                 });
             });
-        ui.add_space(space::XXS);
+        ui.add_space(space::P2);
     }
 
     fn tool_result_body(

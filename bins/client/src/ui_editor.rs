@@ -1041,16 +1041,16 @@ impl ClientApp {
         self.editor_shortcuts(&ctx);
 
         if self.editor.store.is_empty() {
-            ui.add_space(space::LG);
+            ui.add_space(space::P16);
             ui.vertical_centered(|ui| {
                 components::emblem(ui, 48.0);
-                ui.add_space(space::SM);
+                ui.add_space(space::P8);
                 components::hint(
                     ui,
                     "Pick a file in the Files tab. Tabs, save, and language tools live here.",
                     &colors,
                 );
-                ui.add_space(space::SM);
+                ui.add_space(space::P8);
                 if ui
                     .add(components::secondary_button("Find file (Ctrl/Cmd+P)"))
                     .clicked()
@@ -1193,7 +1193,7 @@ impl ClientApp {
                 .fill(colors.bg_raised)
                 .stroke(egui::Stroke::new(1.0, colors.warning))
                 .corner_radius(3)
-                .inner_margin(theme::margin(space::SM))
+                .inner_margin(theme::margin(space::P8))
                 .show(ui, |ui| {
                     components::hint(
                         ui,
@@ -1222,11 +1222,11 @@ impl ClientApp {
             if keep && let Some(tab) = self.editor.tabs.get_mut(&path) {
                 tab.stale = false;
             }
-            ui.add_space(space::XS);
+            ui.add_space(space::P4);
         }
         if let Some(message) = &self.editor.message {
             components::hint(ui, message, colors);
-            ui.add_space(space::XS);
+            ui.add_space(space::P4);
         }
     }
 
@@ -1475,7 +1475,7 @@ impl ClientApp {
         if diagnostics.is_empty() {
             return;
         }
-        ui.add_space(space::XS);
+        ui.add_space(space::P4);
         ui.separator();
         components::section(ui, "Problems", colors);
         ScrollArea::vertical()
@@ -1532,7 +1532,7 @@ impl ClientApp {
             .fill(colors.bg_panel)
             .stroke(egui::Stroke::new(1.0, colors.accent))
             .corner_radius(4)
-            .inner_margin(theme::margin(space::SM))
+            .inner_margin(theme::margin(space::P8))
             .show(ui, |ui| {
                 components::section(ui, "Find file", colors);
                 let response = ui.add(
@@ -1586,7 +1586,7 @@ impl ClientApp {
             self.editor.finder_open = false;
             self.open_editor_path(path);
         }
-        ui.add_space(space::XS);
+        ui.add_space(space::P4);
     }
 
     fn editor_popups(&mut self, ctx: &Context, colors: &Colors) {
@@ -1602,7 +1602,7 @@ impl ClientApp {
                         .fill(colors.bg_panel)
                         .stroke(egui::Stroke::new(1.0, colors.border))
                         .corner_radius(4)
-                        .inner_margin(theme::margin(space::SM))
+                        .inner_margin(theme::margin(space::P8))
                         .show(ui, |ui| {
                             ui.set_max_width(340.0);
                             ScrollArea::vertical().max_height(180.0).show(ui, |ui| {
@@ -1619,7 +1619,7 @@ impl ClientApp {
                                 }
                             });
                             if let Some(item) = popup.items.get(selected) {
-                                ui.add_space(space::XS);
+                                ui.add_space(space::P4);
                                 if let Some(detail) = &item.detail {
                                     ui.label(RichText::new(detail).small().color(colors.accent));
                                 }
@@ -1703,7 +1703,7 @@ impl ClientApp {
                             .fill(colors.bg_raised)
                             .stroke(egui::Stroke::new(1.0, colors.border))
                             .corner_radius(4)
-                            .inner_margin(theme::margin(space::SM))
+                            .inner_margin(theme::margin(space::P8))
                             .show(ui, |ui| {
                                 ui.set_max_width(360.0);
                                 ui.add(
@@ -1742,7 +1742,7 @@ impl ClientApp {
                         .small()
                         .color(colors.text),
                 );
-                ui.add_space(space::MD);
+                ui.add_space(space::P12);
                 ui.horizontal(|ui| {
                     if ui.button("Cancel").clicked() {
                         close = true;
@@ -1777,7 +1777,7 @@ impl ClientApp {
             .show(ctx, |ui| {
                 ui.set_width(320.0);
                 ui.label(RichText::new(&path).small().color(colors.text_muted));
-                ui.add_space(space::XS);
+                ui.add_space(space::P4);
                 let response = ui.add(
                     TextEdit::singleline(&mut self.editor.rename_value)
                         .desired_width(f32::INFINITY)
@@ -1785,7 +1785,7 @@ impl ClientApp {
                         .hint_text("new name"),
                 );
                 response.request_focus();
-                ui.add_space(space::MD);
+                ui.add_space(space::P12);
                 ui.horizontal(|ui| {
                     if ui.button("Cancel").clicked() {
                         close = true;
@@ -2014,7 +2014,7 @@ pub fn live_diff_hunks_ui(
             .fill(colors.bg_raised)
             .stroke(egui::Stroke::new(1.0, colors.border))
             .corner_radius(3)
-            .inner_margin(theme::margin(space::XS))
+            .inner_margin(theme::margin(space::P4))
             .show(ui, |ui| {
                 ui.horizontal_wrapped(|ui| {
                     ui.label(
@@ -2054,7 +2054,7 @@ pub fn live_diff_hunks_ui(
                     .wrap(),
                 );
             });
-        ui.add_space(space::XXS);
+        ui.add_space(space::P2);
     }
     let _ = path;
     actions

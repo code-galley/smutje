@@ -24,7 +24,7 @@ pub fn section(ui: &mut Ui, text: &str, colors: &Colors) {
             .color(colors.text_muted),
     );
     // Small breathing room between a section header and the field beneath it.
-    ui.add_space(space::XXS);
+    ui.add_space(space::P2);
 }
 
 /// Muted explanatory text.
@@ -71,7 +71,7 @@ pub fn chip(ui: &mut Ui, text: &str, fg: Color32, bg: Color32) {
     egui::Frame::new()
         .fill(bg)
         .corner_radius(3)
-        .inner_margin(theme::margin_xy(space::XS, space::XXS))
+        .inner_margin(theme::margin_xy(space::P4, space::P2))
         .show(ui, |ui| {
             ui.label(RichText::new(text).small().strong().color(fg));
         });
@@ -170,7 +170,7 @@ pub fn clickable_row<R>(
     ui.painter().rect_filled(rect, 3.0, fill);
     let mut child = ui.new_child(
         egui::UiBuilder::new()
-            .max_rect(rect.shrink2(vec2(space::SM, space::XXS)))
+            .max_rect(rect.shrink2(vec2(space::P8, space::P2)))
             .layout(egui::Layout::top_down(egui::Align::LEFT)),
     );
     let inner = add_contents(&mut child);
@@ -186,7 +186,7 @@ pub fn error_banner(ui: &mut Ui, colors: &Colors, text: &str) {
         .fill(colors.bg_raised)
         .stroke(Stroke::new(1.0, colors.danger))
         .corner_radius(3)
-        .inner_margin(theme::margin(space::SM))
+        .inner_margin(theme::margin(space::P8))
         .show(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.label(RichText::new("!").strong().color(colors.danger));
@@ -201,7 +201,7 @@ pub fn notice_banner(ui: &mut Ui, colors: &Colors, text: &str) {
         .fill(colors.bg_raised)
         .stroke(Stroke::new(1.0, colors.info))
         .corner_radius(3)
-        .inner_margin(theme::margin(space::SM))
+        .inner_margin(theme::margin(space::P8))
         .show(ui, |ui| {
             ui.label(RichText::new(text).small().color(colors.text));
         });
@@ -213,7 +213,7 @@ pub fn keycap(ui: &mut Ui, text: &str, colors: &Colors) {
         .fill(colors.bg_raised)
         .stroke(Stroke::new(1.0, colors.border))
         .corner_radius(3)
-        .inner_margin(theme::margin_xy(space::XS, space::XXS))
+        .inner_margin(theme::margin_xy(space::P4, space::P2))
         .show(ui, |ui| {
             ui.label(RichText::new(text).small().color(colors.text_muted));
         });
@@ -448,7 +448,7 @@ pub fn render_diff(ui: &mut Ui, patch: &str, compact: bool, colors: &Colors) {
     };
     let font = mono_font(ui);
     let mut job = LayoutJob::default();
-    job.wrap.max_width = (ui.available_width() - space::SM * 2.0).max(120.0);
+    job.wrap.max_width = (ui.available_width() - space::P8 * 2.0).max(120.0);
 
     for line in lines.iter().take(MAX_DIFF_LINES) {
         let (color, background) = match line.kind {
@@ -489,7 +489,7 @@ pub fn render_diff(ui: &mut Ui, patch: &str, compact: bool, colors: &Colors) {
         .fill(colors.bg_raised)
         .stroke(Stroke::new(1.0, colors.border))
         .corner_radius(3)
-        .inner_margin(theme::margin(space::SM))
+        .inner_margin(theme::margin(space::P8))
         .show(ui, |ui| {
             ui.add(Label::new(job).selectable(true));
         });
