@@ -32,7 +32,7 @@ created: "2026-11-18"
 | Threat ID | Category | Component | Severity | Disposition | Mitigation | Status |
 |-----------|----------|-----------|----------|-------------|------------|--------|
 | T-03-01 | Tampering | `chat_stream::items` / `paint_item` | medium | mitigate | One pure mapping; the painter matches `StreamItem` exhaustively with no wildcard, so a new kind cannot be silently dropped | closed |
-| T-03-02 | Spoofing | tool-call/result correlation | high | mitigate | Pairing is by `call_id` in a single index pass; a repeated id attaches once and is surfaced, never duplicated | closed |
+| T-03-02 | Spoofing | tool-call/result correlation | high | mitigate | Pairing is by `call_id` in a single index pass. A **reused** id is the residual: the first result attaches and the second is dropped (WR-07, carried and visible in `03-REVIEW-DISPOSITION.md`); the ids the agent emits are unique per call | closed |
 | T-03-03 | Tampering | egui id state per item | medium | mitigate | `ui.push_id(item.key())` per item and `("transcript", session_id)` for the area | closed |
 | T-03-04 | Repudiation | frame test vacuity | high | mitigate | The harness's must-fail cases plus mutation-checked geometry assertions (reversed item order fails) | closed |
 | T-03-05 | Tampering | `parse` / `parse_inline` | medium | mitigate | `parse` is total, slices only at `char_indices`, allocates no span strings, and never recurses past one inline level | closed |
