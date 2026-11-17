@@ -11,6 +11,7 @@ use crate::{
     state::{ContextTab, Dialog, SyncActionKind},
     task, theme,
     theme::{Colors, space},
+    ui::{primitives, text},
 };
 
 impl ClientApp {
@@ -340,7 +341,7 @@ impl ClientApp {
         let mut refresh = false;
 
         ui.horizontal(|ui| {
-            components::section(ui, "Files", &colors);
+            primitives::section_label(ui, "Files", &colors);
             if let Some(project) = self.selected_project_meta() {
                 ui.label(
                     RichText::new(&project.name)
@@ -489,7 +490,7 @@ impl ClientApp {
         let mut refresh = false;
 
         ui.horizontal(|ui| {
-            components::section(ui, "Working-copy diff", &colors);
+            primitives::section_label(ui, "Working-copy diff", &colors);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.small_button("↻").on_hover_text("Reload diff").clicked() {
                     refresh = true;
@@ -537,7 +538,7 @@ impl ClientApp {
                 }
 
                 ui.add_space(space::P8);
-                components::section(ui, "Live agent diffs", &colors);
+                primitives::section_label(ui, "Live agent diffs", &colors);
                 if self.session.live_diffs.is_empty() {
                     components::hint(
                         ui,
@@ -553,7 +554,7 @@ impl ClientApp {
                         .inner_margin(theme::margin(space::P8))
                         .show(ui, |ui| {
                             ui.horizontal(|ui| {
-                                components::chip(ui, "LIVE", colors.info, colors.bg_raised);
+                                primitives::chip(ui, "LIVE", colors.info, colors.bg_raised);
                                 ui.add(
                                     Label::new(
                                         RichText::new(&live.path).monospace().color(colors.text),
@@ -594,7 +595,7 @@ impl ClientApp {
                                 .get(&live.path)
                                 .and_then(|tab| tab.disk_text.clone());
                             ui.add_space(space::P4);
-                            components::section(ui, "Hunks", &colors);
+                            primitives::section_label(ui, "Hunks", &colors);
                             match (current, disk) {
                                 (Some(current), Some(disk)) => {
                                     let actions = crate::ui_editor::live_diff_hunks_ui(
@@ -633,7 +634,7 @@ impl ClientApp {
             .inner_margin(theme::margin(space::P8))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    components::chip(
+                    primitives::chip(
                         ui,
                         change_status_label(file.status),
                         sync_status_color(file.status, colors),
@@ -649,7 +650,7 @@ impl ClientApp {
                             .color(colors.text_muted),
                     );
                     if file.binary {
-                        components::chip(ui, "BINARY", colors.warning, colors.bg_raised);
+                        primitives::chip(ui, "BINARY", colors.warning, colors.bg_raised);
                     }
                 });
                 ui.add_space(space::P2);
@@ -684,7 +685,7 @@ impl ClientApp {
         let busy = self.sync.action.is_some();
 
         ui.horizontal(|ui| {
-            components::section(ui, "Jujutsu", &colors);
+            primitives::section_label(ui, "Jujutsu", &colors);
             if let Some(status) = &status {
                 ui.label(
                     RichText::new(format!(
@@ -762,7 +763,7 @@ impl ClientApp {
                 .inner_margin(theme::margin(space::P8))
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
-                        components::chip(ui, "LAST CHECKPOINT", colors.accent, colors.bg_panel);
+                        primitives::chip(ui, "LAST CHECKPOINT", colors.accent, colors.bg_panel);
                         ui.label(
                             RichText::new(short_change(&checkpoint.change.change_id))
                                 .small()
@@ -795,7 +796,7 @@ impl ClientApp {
                     .corner_radius(4)
                     .inner_margin(theme::margin(space::P12))
                     .show(ui, |ui| {
-                        components::section(ui, "Conflicts", &colors);
+                        primitives::section_label(ui, "Conflicts", &colors);
                         for conflict in &status.conflicts {
                             ui.add(
                                 Label::new(
@@ -817,13 +818,13 @@ impl ClientApp {
                     });
             }
             if !status.large_files.is_empty() {
-                components::section(ui, "Large files", &colors);
+                primitives::section_label(ui, "Large files", &colors);
                 for file in &status.large_files {
                     ui.label(
                         RichText::new(format!(
                             "{} · {}",
                             file.path,
-                            components::format_bytes(file.bytes)
+                            text::format_bytes(file.bytes)
                         ))
                         .small()
                         .color(colors.warning),
@@ -833,7 +834,7 @@ impl ClientApp {
         }
 
         ui.add_space(space::P8);
-        components::section(ui, "Change log", &colors);
+        primitives::section_label(ui, "Change log", &colors);
         ScrollArea::vertical()
             .id_salt("jj-log")
             .auto_shrink([false, false])
@@ -884,13 +885,13 @@ impl ClientApp {
                             .color(colors.accent),
                     );
                     if is_head {
-                        components::chip(ui, "HEAD", colors.accent, colors.bg_panel);
+                        primitives::chip(ui, "HEAD", colors.accent, colors.bg_panel);
                     }
                     if change.conflicted {
-                        components::chip(ui, "CONFLICT", colors.danger, colors.bg_panel);
+                        primitives::chip(ui, "CONFLICT", colors.danger, colors.bg_panel);
                     }
                     for bookmark in &change.bookmarks {
-                        components::chip(ui, bookmark, colors.info, colors.bg_panel);
+                        primitives::chip(ui, bookmark, colors.info, colors.bg_panel);
                     }
                     ui.label(
                         RichText::new(short_time(change.timestamp))
@@ -899,7 +900,7 @@ impl ClientApp {
                     );
                 });
                 ui.add_space(space::P2);
-                let description = components::first_line(&change.description);
+                let description = text::first_line(&change.description);
                 ui.add(
                     Label::new(
                         RichText::new(if description.is_empty() {

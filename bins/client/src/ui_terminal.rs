@@ -15,6 +15,7 @@ use crate::{
     state::{MobileTab, TerminalLinkState, TerminalTabState},
     task, theme,
     theme::{Colors, space},
+    ui::primitives,
 };
 
 impl ClientApp {
@@ -332,7 +333,7 @@ impl ClientApp {
         let mut create = false;
         let mut send = false;
         ui.horizontal_wrapped(|ui| {
-            components::section(ui, "Terminal", &colors);
+            primitives::section_label(ui, "Terminal", &colors);
             for info in &self.terminal.terminals {
                 let active = self.terminal.active == Some(info.id);
                 if ui

@@ -280,3 +280,36 @@ fn the_running_session_states_all_draw() {
         );
     }
 }
+
+/// The four helpers plans 08 and 09 touch are pinned through the routes that
+/// paint them, not through a private unit test (D-34).
+///
+/// `SETTINGS` comes from `primitives::section_label`; `PERMISSION` from the
+/// legacy `status_chip` → `session_status_style` → `primitives::chip`; `bash`
+/// from the prompt's `chip(ui, &prompt.tool, …)`; `Enter to send` from
+/// `primitives::keycap`. A `ui/` move that changed a weight, a radius or a
+/// string would survive a signature-free unit test and fail here.
+#[test]
+fn the_text_helpers_paint_before_and_after_their_move() {
+    let size = egui::vec2(1440.0, 900.0);
+    let theme = ThemeChoice::Dark;
+
+    let settings = Harness::render(&fixtures::settings(), Screen::Settings, size, theme);
+    settings.assert_drew(
+        "settings: section label",
+        1,
+        &["SETTINGS", "Account & devices"],
+    );
+
+    let session = Harness::render(
+        &fixtures::permission_pending(),
+        Screen::Session,
+        size,
+        theme,
+    );
+    session.assert_drew(
+        "session: status chip, prompt chip and keycap",
+        1,
+        &["PERMISSION", "bash", "Enter to send"],
+    );
+}

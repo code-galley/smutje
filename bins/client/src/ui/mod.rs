@@ -29,6 +29,7 @@ pub mod sidebar;
 pub mod status_bar;
 pub mod tabs;
 pub mod task_card;
+pub mod text;
 pub mod thinking_block;
 pub mod todo_list;
 pub mod tool_card;
