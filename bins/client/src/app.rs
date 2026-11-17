@@ -74,6 +74,11 @@ pub struct ClientApp {
 
     /// State of the open session.
     pub session: crate::reducer::SessionState,
+    /// Transcript scroll view state for the open session.
+    ///
+    /// Not persisted: a scroll position belongs to the mounted view, and
+    /// `Persisted` is the device's preferences (D-34's precedent).
+    pub transcript: crate::ui_session::TranscriptView,
     /// Live event socket.
     pub live: Live,
     /// Message history request in flight.
@@ -214,6 +219,7 @@ impl ClientApp {
             pending_restore_session: None,
             new_session: NewSessionForm::default(),
             session: crate::reducer::SessionState::default(),
+            transcript: crate::ui_session::TranscriptView::default(),
             live: Live::default(),
             messages_pending: None,
             send_pending: None,

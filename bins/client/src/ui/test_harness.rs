@@ -148,6 +148,49 @@ impl Harness {
         capture.expect("four passes ran")
     }
 
+    /// Sends a wheel gesture at `pos`, then settles.
+    ///
+    /// Two properties are load-bearing. The pointer move is what makes the
+    /// scroll area under `pos` the one that scrolls — the area only consumes
+    /// the delta when `ui.rect_contains_pointer(outer_rect)` (`scroll_area.rs`).
+    /// The `TouchPhase::Start` event puts egui's wheel state in `InTouch`, so
+    /// the delta is applied in one frame instead of being exponentially
+    /// smoothed over many (`input_state/wheel_state.rs`). A test that skipped
+    /// the `Start` event would pass on a slow machine and fail on a fast one.
+    pub fn wheel(
+        &mut self,
+        pos: Pos2,
+        delta: Vec2,
+        mut draw: impl FnMut(&mut egui::Ui),
+    ) -> Capture {
+        let wheel = |phase, delta| egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta,
+            phase,
+            source: egui::MouseWheelSource::Wheel,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let batches = [
+            vec![
+                egui::Event::PointerMoved(pos),
+                wheel(egui::TouchPhase::Start, Vec2::ZERO),
+                wheel(egui::TouchPhase::Move, delta),
+            ],
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+        ];
+        let mut capture = None;
+        for events in batches {
+            let mut input = Self::input(self.size);
+            input.events.extend(events);
+            let mut output = self.ctx.run_ui(input, |ui| draw(ui));
+            output.textures_delta.clear();
+            capture = Some(capture_frame(&output));
+        }
+        capture.expect("four passes ran")
+    }
+
     /// The label (or value) of the node the capture's tree reports as focused.
     ///
     /// egui stores a `Role::Label`'s text in `value`, so both are consulted.

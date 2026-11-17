@@ -17,6 +17,27 @@ use crate::{
     },
 };
 
+/// What the transcript's scroll area reported last frame, plus the pending jump.
+///
+/// The scroll position itself lives in egui's memory, keyed by the area's
+/// salted id. `ScrollArea`'s `State` keeps `offset` and `max_offset` private and
+/// there is no `is_at_bottom()`, so the screen records what the last
+/// [`egui::containers::scroll_area::ScrollAreaOutput`] saw and reads it back
+/// here — on the next frame for the layout, in the tests for the behaviour.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct TranscriptView {
+    /// True when the view was at the end of its content, within half a point.
+    ///
+    /// Defaults to `false`: the first frame has not measured anything yet.
+    pub at_bottom: bool,
+    /// Set by the jump control, consumed by the next frame's scroll closure.
+    pub jump_to_latest: bool,
+    /// The clamped vertical offset last frame, kept so a test can prove the
+    /// view did not move. It is not used for layout; egui owns the position.
+    #[cfg_attr(not(test), allow(dead_code, reason = "read by the scroll tests"))]
+    pub offset: f32,
+}
+
 impl ClientApp {
     /// Fetches message history for a session.
     pub fn load_messages(&mut self, session_id: smutje_protocol::SessionId) {
@@ -232,15 +253,78 @@ impl ClientApp {
             )
             .show(ui, |ui| self.composer_ui(ui, &colors));
 
-        ScrollArea::vertical()
-            .id_salt("chat-scroll")
+        // SESSION-07: the transcript sticks to the bottom only while the user is
+        // already there. `stick_to_bottom(true)` *is* the un-stick/re-stick
+        // behaviour — any consumed scroll clears the stuck flag, and the area
+        // recomputes it when the offset reaches the end — so nothing here
+        // re-implements the physics.
+        //
+        // The salt names the session: the route root already salts by screen
+        // (`ui_main.rs`), but two mounted transcripts (Phase 5's focus mode, a
+        // phone sheet) would otherwise share this area's offset, and the frame
+        // harness disables egui's id-clash warning, so the collision would be
+        // silent.
+        let session_id = self.selected_session;
+        let mut jump = self.transcript.jump_to_latest;
+        let mut last_rect = None;
+        let out = ScrollArea::vertical()
+            .id_salt(("transcript", session_id))
             .stick_to_bottom(true)
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                self.chat_ui(ui, &colors);
-                // Keep the last message clear of the composer edge.
+                let items = crate::chat_stream::items(&self.session);
+                self.chat_items_ui(ui, &items, &colors, &mut last_rect);
+                // Keep the last row clear of the composer edge. The gap is part
+                // of the jump target below: a rect that stopped at the last row
+                // would land the view 12 pt short of the end, where the offset
+                // never equals the maximum — the area would stay un-stuck and
+                // the jump control would never disappear.
                 ui.add_space(space::P12);
+                if last_rect.is_some() {
+                    last_rect = Some(ui.min_rect());
+                }
+                if jump && let Some(rect) = last_rect {
+                    // Never assign an infinite offset directly: that writes
+                    // into the scroll state and lays the frame out at an
+                    // unbounded offset before the clamp. `scroll_to_rect` sets
+                    // a target, lets the scroll area animate it, and re-arms
+                    // sticking when it arrives.
+                    ui.scroll_to_rect(rect, Some(egui::Align::BOTTOM));
+                    jump = false;
+                }
             });
+        // `State::offset`/`max_offset` are private and there is no
+        // `is_at_bottom()`, so the verdict is measured from what the area
+        // reported. The epsilon: clamped offsets are floats and a scrollbar's
+        // rounding puts the last row within a fraction of a point; half a point
+        // is smaller than any row.
+        let at_bottom =
+            out.content_size.y - out.inner_rect.height() - out.state.clamped_offset().y <= 0.5;
+        self.transcript.at_bottom = at_bottom;
+        self.transcript.offset = out.state.clamped_offset().y;
+        self.transcript.jump_to_latest = jump;
+        if !at_bottom {
+            // An overlay, not a row: it must not scroll away with the content
+            // it offers to leave. A real `Button`, so AccessKit carries a role
+            // and a label.
+            let rect = egui::Rect::from_min_size(
+                egui::pos2(
+                    out.inner_rect.right() - 132.0,
+                    out.inner_rect.bottom() - 40.0,
+                ),
+                egui::vec2(120.0, 28.0),
+            );
+            if ui
+                .put(
+                    rect,
+                    egui::Button::new(RichText::new("↓ latest").small().color(colors.text)),
+                )
+                .on_hover_text("Jump to the newest message")
+                .clicked()
+            {
+                self.transcript.jump_to_latest = true;
+            }
+        }
     }
 
     fn permissions_ui(&mut self, ui: &mut Ui, colors: &Colors) {
@@ -411,8 +495,15 @@ impl ClientApp {
     ///
     /// `chat_stream::items` is the only place a protocol part becomes a row;
     /// this painter walks its result once and never scans `messages` itself.
-    fn chat_ui(&self, ui: &mut Ui, colors: &Colors) {
-        let items = crate::chat_stream::items(&self.session);
+    /// `last_rect` is set after the final row so the caller's jump target is
+    /// the bottom of what was painted — an empty transcript leaves it `None`.
+    fn chat_items_ui(
+        &self,
+        ui: &mut Ui,
+        items: &[StreamItem<'_>],
+        colors: &Colors,
+        last_rect: &mut Option<egui::Rect>,
+    ) {
         if items.is_empty() {
             ui.add_space(space::P24);
             ui.vertical_centered(|ui| {
@@ -439,6 +530,7 @@ impl ClientApp {
             });
             ui.add_space(space::P8);
         }
+        *last_rect = Some(ui.min_rect());
     }
 
     /// Paints one item, drawing its message header once per message.
@@ -798,15 +890,91 @@ fn truncate_text(text: &str, max_chars: usize) -> String {
 mod tests {
     use egui::vec2;
     use serde_json::json;
-    use smutje_protocol::{Message, Part, PartId};
+    use smutje_protocol::{Message, Part, PartId, Session, SessionId};
     use uuid::Uuid;
 
     use super::*;
     use crate::{
         router::Screen,
         theme::ThemeChoice,
-        ui::{fixtures, test_harness::Harness},
+        ui::{
+            fixtures,
+            test_harness::{Capture, Harness},
+        },
     };
+
+    /// A transcript taller than the viewport, or `stick_to_bottom` has nothing
+    /// to do.
+    ///
+    /// `mid_stream`'s three messages, then forty four-paragraph notes: roughly
+    /// 3 000 pt of content against the ~600 pt a 1440×900 frame leaves the
+    /// transcript. Blank lines are what make four paragraphs rather than one
+    /// wrapped paragraph, so the height is not a font-metric accident.
+    fn long_session() -> crate::app::ClientApp {
+        let mut app = fixtures::mid_stream().app();
+        let session_id = app
+            .selected_session
+            .expect("mid_stream selects its session");
+        let mut at = app
+            .session
+            .messages
+            .last()
+            .expect("mid_stream carries messages")
+            .created_at;
+        for index in 0..40u128 {
+            at += chrono::Duration::seconds(1);
+            app.session.messages.push(Message {
+                id: MessageId::from_uuid(Uuid::from_u128(1_000 + index)),
+                session_id,
+                role: MessageRole::Assistant,
+                parts: vec![Part::Text {
+                    id: PartId::from_uuid(Uuid::from_u128(2_000 + index)),
+                    text: format!(
+                        "Note {index} first line.\n\nNote {index} second line.\n\n\
+                         Note {index} third line.\n\nNote {index} fourth line."
+                    ),
+                }],
+                author: None,
+                created_at: at,
+            });
+        }
+        app.router.go(Screen::Session);
+        app
+    }
+
+    /// One settle, for the tests that only need a frame.
+    fn settle(harness: &mut Harness, app: &mut crate::app::ClientApp) -> Capture {
+        harness.settle(|ui| app.frame_ui(ui))
+    }
+
+    /// Settles until the transcript reports it is at the bottom, returning the
+    /// number of passes that took.
+    ///
+    /// It exists because the jump animates: `scroll_to_rect` sets an offset
+    /// target and egui's default scroll animation (~1000 pt/s, clamped
+    /// 0.1–0.3 s) needs roughly 0.24 s for a 240 pt scroll while each harness
+    /// pass advances 1/60 s — about 15 passes, against the ~10 a fixed
+    /// "settle twice" would give, so a fixed count would fail on a *correct*
+    /// implementation. The bound is two simulated seconds, so a broken or
+    /// endless animation fails clearly instead of hanging.
+    fn settle_until_at_bottom(
+        harness: &mut Harness,
+        app: &mut crate::app::ClientApp,
+        max_passes: usize,
+    ) -> usize {
+        for passes in 1..=max_passes {
+            harness.settle(|ui| app.frame_ui(ui));
+            if app.transcript.at_bottom {
+                return passes;
+            }
+        }
+        let offset = app.transcript.offset;
+        let at_bottom = app.transcript.at_bottom;
+        panic!(
+            "the view never reached the bottom within {max_passes} passes \
+             (last offset {offset}, at_bottom {at_bottom})"
+        );
+    }
 
     /// `tool_target` prefers the keys a tool actually uses, in one stable order,
     /// and never returns an empty label.
@@ -905,7 +1073,7 @@ mod tests {
 
     /// A session whose messages hold nothing paintable draws the empty hint.
     ///
-    /// What this catches: `chat_ui` guarding on `messages.is_empty()` instead
+    /// What this catches: `chat_items_ui` guarding on `messages.is_empty()` instead
     /// of `items.is_empty()`. With one message whose only part is empty text,
     /// the old guard would paint its (empty) body and neither assertion below
     /// holds: the hint must be present, and the fixture's prose must be gone
@@ -1259,6 +1427,213 @@ mod tests {
                 .any(|text| text.contains("retry needs backoff")),
             "a finished block must start collapsed: {:?}",
             collapsed.texts
+        );
+    }
+
+    /// The first frame of a long transcript lands at the newest message.
+    ///
+    /// What this catches: an area that opens at the top (the pre-plan state for
+    /// any explicit offset), or a verdict that is never measured so every frame
+    /// reads `at_bottom == false`. A view at the top reports a zero offset and
+    /// `at_bottom == false`.
+    #[test]
+    fn a_long_transcript_opens_at_the_bottom() {
+        let mut app = long_session();
+        let mut harness = Harness::new(vec2(1440.0, 900.0), ThemeChoice::Dark);
+
+        settle(&mut harness, &mut app);
+
+        assert!(
+            app.transcript.at_bottom,
+            "a long transcript must open at the newest message: offset {}",
+            app.transcript.offset
+        );
+        assert!(
+            app.transcript.offset > 0.0,
+            "the frame reported at-bottom with a zero offset, so nothing scrolled"
+        );
+    }
+
+    /// A wheel up un-sticks the transcript, and the next appended messages do
+    /// not move it.
+    ///
+    /// The automated half of "does not yank": `stick_to_bottom` must stop
+    /// following once the user leaves the bottom. What this catches: a stored
+    /// `at_bottom` flag that keeps forcing the end, and a jump control that
+    /// steals the scroll on its own. The tolerance is one point because clamped
+    /// offsets are floats; `03-VALIDATION.md` covers the feel by hand.
+    #[test]
+    fn scrolling_up_stops_the_follow_and_new_output_does_not_move_the_view() {
+        let mut app = long_session();
+        let mut harness = Harness::new(vec2(1440.0, 900.0), ThemeChoice::Dark);
+        settle(&mut harness, &mut app);
+        assert!(
+            app.transcript.at_bottom,
+            "the test needs the view at the bottom before it scrolls up"
+        );
+
+        harness.wheel(egui::pos2(720.0, 420.0), egui::vec2(0.0, 240.0), |ui| {
+            app.frame_ui(ui)
+        });
+        settle(&mut harness, &mut app);
+        assert!(
+            !app.transcript.at_bottom,
+            "a wheel up must un-stick the transcript: offset {}",
+            app.transcript.offset
+        );
+
+        let before = app.transcript.offset;
+        let session_id = app
+            .selected_session
+            .expect("long_session selects its session");
+        let mut at = app
+            .session
+            .messages
+            .last()
+            .expect("long_session carries messages")
+            .created_at;
+        for index in 0..5u128 {
+            at += chrono::Duration::seconds(1);
+            app.session.messages.push(Message {
+                id: MessageId::from_uuid(Uuid::from_u128(3_000 + index)),
+                session_id,
+                role: MessageRole::Assistant,
+                parts: vec![Part::Text {
+                    id: PartId::from_uuid(Uuid::from_u128(4_000 + index)),
+                    text: format!("Live note {index} arrived while the view was up."),
+                }],
+                author: None,
+                created_at: at,
+            });
+        }
+
+        settle(&mut harness, &mut app);
+        assert!(
+            (app.transcript.offset - before).abs() < 1.0,
+            "appended content moved a scrolled-up view: before {before}, after {}",
+            app.transcript.offset
+        );
+    }
+
+    /// The jump control exists because the view is up, and using it lands at
+    /// the bottom — where it then disappears.
+    ///
+    /// What this catches: a control painted unconditionally (or not at all), a
+    /// flag that is set but never consumed, and a jump implemented by assigning
+    /// an infinite offset (which would not animate or re-arm sticking). The
+    /// wait is bounded by the helper, so a correct animation cannot fail it and
+    /// a broken one cannot hang it.
+    #[test]
+    fn the_jump_control_returns_to_the_bottom() {
+        let mut app = long_session();
+        let mut harness = Harness::new(vec2(1440.0, 900.0), ThemeChoice::Dark);
+        settle(&mut harness, &mut app);
+        harness.wheel(egui::pos2(720.0, 420.0), egui::vec2(0.0, 240.0), |ui| {
+            app.frame_ui(ui)
+        });
+        let capture = settle(&mut harness, &mut app);
+        assert!(
+            !app.transcript.at_bottom,
+            "the control only exists while the view is up"
+        );
+
+        let centre = capture.label_center("↓ latest").unwrap_or_else(|| {
+            panic!(
+                "the jump control must exist while the view is up: {:?}",
+                capture.texts
+            )
+        });
+        harness.click(centre, |ui| app.frame_ui(ui));
+
+        let passes = settle_until_at_bottom(&mut harness, &mut app, 120);
+        let capture = settle(&mut harness, &mut app);
+        assert!(
+            capture.label_center("↓ latest").is_none(),
+            "the control must disappear once the view is back at the bottom \
+             (reached it in {passes} passes): {:?}",
+            capture.texts
+        );
+    }
+
+    /// Two transcripts with different session ids keep different offsets.
+    ///
+    /// What this catches: the constant `"chat-scroll"` salt — the second
+    /// session would inherit the first one's offset and report itself
+    /// scrolled-up, or the first would lose its position on the way back. The
+    /// harness disables egui's id-clash warning, so nothing else would say so
+    /// (T-03-22).
+    #[test]
+    fn two_sessions_keep_different_offsets() {
+        let mut app = long_session();
+        let session_a = app
+            .selected_session
+            .expect("long_session selects its session");
+        let mut harness = Harness::new(vec2(1440.0, 900.0), ThemeChoice::Dark);
+        settle(&mut harness, &mut app);
+        harness.wheel(egui::pos2(720.0, 420.0), egui::vec2(0.0, 240.0), |ui| {
+            app.frame_ui(ui)
+        });
+        settle(&mut harness, &mut app);
+        assert!(
+            !app.transcript.at_bottom,
+            "session A must be scrolled up before the switch"
+        );
+
+        let session_a_state = app.session.clone();
+        let project_id = session_a_state
+            .session
+            .as_ref()
+            .expect("session A has metadata")
+            .project_id;
+        let session_b = SessionId::from_uuid(Uuid::from_u128(99));
+        let mut state_b = crate::reducer::SessionState::new(Session {
+            id: session_b,
+            project_id,
+            title: "Second session".to_owned(),
+            status: SessionStatus::Active,
+            executor_device_id: None,
+            agent: None,
+            model: None,
+            created_at: chrono::Utc::now(),
+            updated_at: chrono::Utc::now(),
+        });
+        state_b.messages = vec![Message {
+            id: MessageId::from_uuid(Uuid::from_u128(9_001)),
+            session_id: session_b,
+            role: MessageRole::Assistant,
+            parts: vec![Part::Text {
+                id: PartId::from_uuid(Uuid::from_u128(9_002)),
+                text: "Second session has one short message.".to_owned(),
+            }],
+            author: None,
+            created_at: chrono::Utc::now(),
+        }];
+        app.selected_session = Some(session_b);
+        app.session = state_b;
+
+        let capture = settle(&mut harness, &mut app);
+        assert!(
+            app.transcript.at_bottom,
+            "a short second transcript must open at its own bottom: offset {}",
+            app.transcript.offset
+        );
+        assert!(
+            capture
+                .texts
+                .iter()
+                .any(|text| text.contains("Second session has one short message.")),
+            "the frame must paint session B's message: {:?}",
+            capture.texts
+        );
+
+        app.selected_session = Some(session_a);
+        app.session = session_a_state;
+        settle(&mut harness, &mut app);
+        assert!(
+            !app.transcript.at_bottom,
+            "session A's offset must survive the round trip, or both transcripts \
+             share one id: offset {}",
+            app.transcript.offset
         );
     }
 }
