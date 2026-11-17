@@ -634,12 +634,14 @@ for message in &state.messages {
 
 **If this table is non-empty, the planner must route A1, A2 and A5 through a `checkpoint:human-verify` task before the plans lock them.**
 
-## Open Questions
+## Open Questions (RESOLVED)
 
-1. **Hand-rolled markdown vs `pulldown-cmark`** — What we know: the subset is line-oriented, the fallback is a default arm, the crate is MIT/wasm-clean/0.13.6. What is unclear: how much the user values CommonMark correctness for edge cases (nested emphasis, links with parens) over zero new dependencies. Recommendation: hand-roll `ui/markdown.rs`; keep the crate pin in this document so flipping is one line.
-2. **Does `turn N` mean "completed turns" or "the running turn"?** Recommendation: completed (checkpoint-derived), because SESSION-06 says "from the last checkpoint"; render the same N while streaming so the header never counts ahead.
-3. **Does the transcript row for a `Part::FileDiff` ever ship visible in this milestone?** Recommendation: keep the arm, document that live diffs live in the Diff tab, and let the fixture be the only source until the protocol grows a part-emitting diff.
-4. **`Todo` tab vs a section inside the existing jj/Diff panel.** `ContextTab` has Files/Editor/Diff/Sync and no Todo (`state.rs:164-187`); §4.1 lists a Todo tab. Recommendation: add `ContextTab::Todo` rendering `ui::todo_list::TodoList` mapped from `reducer::TodoItem` (two different `TodoItem` types — name the mapping explicitly), because D-41 says "in the context panel" and a hidden section is not a panel.
+All four were settled at plan time; each line now names the decision or plan that settles it, so nothing here is still open.
+
+1. **Hand-rolled markdown vs `pulldown-cmark`** — What we know: the subset is line-oriented, the fallback is a default arm, the crate is MIT/wasm-clean/0.13.6. What is unclear: how much the user values CommonMark correctness for edge cases (nested emphasis, links with parens) over zero new dependencies. **Resolved:** D-42 (hand-rolled `ui/markdown.rs`, no new dependency), implemented by plan `03-02`. The `pulldown-cmark` pin below stays as the documented fallback, so flipping remains one `Cargo.toml` line.
+2. **Does `turn N` mean "completed turns" or "the running turn"?** **Resolved:** completed turns, counted as folded `SyncCheckpoint` events (assumption A2), implemented by plan `03-05` and recorded in `docs/decisions.md` by plan `03-08`; the off-by-one is covered by plan `03-08`'s manual pass.
+3. **Does the transcript row for a `Part::FileDiff` ever ship visible in this milestone?** **Resolved:** the arm ships for totality only, implemented by plan `03-01`; live diffs stay in the context panel's Diff tab, and the fixture is the only source until the protocol emits the part. No plan promises a live transcript diff.
+4. **`Todo` tab vs a section inside the existing jj/Diff panel.** `ContextTab` has Files/Editor/Diff/Sync and no Todo (`state.rs:164-187`); §4.1 lists a Todo tab. **Resolved:** add `ContextTab::Todo` rendering `ui::todo_list::TodoList` mapped from `reducer::TodoItem` (two different `TodoItem` types — the mapping is `TodoItem::from_status`, tested), implemented by plan `03-06`; the strip array that a compile error cannot protect is named there.
 
 ## Environment Availability
 
