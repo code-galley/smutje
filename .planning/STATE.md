@@ -2,8 +2,8 @@
 gsd_state_version: "1.0"
 current_phase: 02
 current_phase_name: Routing, layout class and frame-test harness
-status: executing
-stopped_at: Phase 2 planned — 10 plans, verification passed
+status: awaiting-human-verification
+stopped_at: Phase 2 executed (10/10) and verified human_needed — 3 manual checks owed in 02-UAT.md
 last_updated: "2026-11-17T15:30:13.457Z"
 last_activity: 2026-11-17
 last_activity_desc: Phase 02 execution started
@@ -110,6 +110,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-11-17T14:20:35.780Z
-Stopped at: Phase 2 planned — 10 plans, verification passed
-Resume file: .planning/phases/02-routing-layout-class-and-frame-test-harness/02-01-PLAN.md
+Last session: 2026-11-17T17:30:00Z
+Stopped at: Phase 2 executed (10/10), verified human_needed; 3 manual checks owed
+Resume file: .planning/phases/02-routing-layout-class-and-frame-test-harness/02-UAT.md
