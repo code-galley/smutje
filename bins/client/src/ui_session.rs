@@ -7,8 +7,13 @@ use egui::{CollapsingHeader, Frame, Label, Panel, RichText, ScrollArea, TextEdit
 use smutje_protocol::{Message, MessageRole, Part, PermissionDecision, SessionStatus};
 
 use crate::{
-    app::ClientApp, components, reducer::short_time, task, theme, theme::Colors, theme::space,
-    ui::text,
+    app::ClientApp,
+    components,
+    reducer::short_time,
+    task, theme,
+    theme::Colors,
+    theme::space,
+    ui::{primitives, text},
 };
 
 impl ClientApp {
@@ -274,13 +279,13 @@ impl ClientApp {
                 .inner_margin(theme::margin(space::P12))
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
-                        components::chip(
+                        primitives::chip(
                             ui,
                             "PERMISSION REQUIRED",
                             colors.warning,
                             colors.bg_panel,
                         );
-                        components::chip(ui, &prompt.tool, colors.text, colors.bg_panel);
+                        primitives::chip(ui, &prompt.tool, colors.text, colors.bg_panel);
                         if pending {
                             ui.spinner();
                             components::hint(ui, "sending answer", colors);
@@ -350,7 +355,7 @@ impl ClientApp {
                         text = text.strikethrough();
                     }
                     ui.label(text);
-                    components::chip(ui, &todo.priority, colors.text_muted, colors.bg_panel);
+                    primitives::chip(ui, &todo.priority, colors.text_muted, colors.bg_panel);
                 });
                 ui.add_space(space::P2);
             }
@@ -362,7 +367,7 @@ impl ClientApp {
         let status = self.session.status();
         let narrow = ui.available_width() < 520.0;
         ui.horizontal(|ui| {
-            components::section(ui, "Message", colors);
+            primitives::section_label(ui, "Message", colors);
             let (label, color) = text::session_status_style(status, colors);
             ui.label(RichText::new(label).small().color(color));
             if !self.session.permissions.is_empty() && !narrow {
@@ -419,7 +424,7 @@ impl ClientApp {
             components::hint(ui, "Enter sends · Shift+Enter newline", colors);
         } else {
             ui.horizontal(|ui| {
-                components::keycap(ui, "Enter to send · Shift+Enter for newline", colors);
+                primitives::keycap(ui, "Enter to send · Shift+Enter for newline", colors);
             });
         }
 
@@ -734,7 +739,7 @@ impl ClientApp {
                 .default_open(false)
                 .show(ui, |ui| {
                     ui.add_space(space::P4);
-                    components::section(ui, "Input", colors);
+                    primitives::section_label(ui, "Input", colors);
                     let pretty =
                         serde_json::to_string_pretty(input).unwrap_or_else(|_| input.to_string());
                     ui.add(
@@ -749,7 +754,7 @@ impl ClientApp {
                     );
                     if let Some(result) = result {
                         ui.add_space(space::P4);
-                        components::section(
+                        primitives::section_label(
                             ui,
                             if result.is_error { "Error" } else { "Result" },
                             colors,

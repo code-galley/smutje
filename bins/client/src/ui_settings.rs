@@ -12,7 +12,7 @@ use crate::{
     state::{CredentialForm, SettingsCategory},
     task, theme,
     theme::{Colors, ThemeChoice, space},
-    ui::text,
+    ui::{primitives, text},
 };
 
 /// Every settings category, in nav order.
@@ -215,7 +215,7 @@ impl ClientApp {
                         .resizable(false)
                         .frame(Frame::new().inner_margin(theme::margin(space::P8)))
                         .show(ui, |ui| {
-                            components::section(ui, "Settings", &colors);
+                            primitives::section_label(ui, "Settings", &colors);
                             ui.add(
                                 TextEdit::singleline(&mut self.settings_data.search)
                                     .desired_width(f32::INFINITY)
@@ -260,7 +260,7 @@ impl ClientApp {
     }
 
     fn settings_account_ui(&mut self, ui: &mut Ui, colors: &Colors) {
-        components::section(ui, "Account", colors);
+        primitives::section_label(ui, "Account", colors);
         if let Some(me) = &self.me {
             ui.label(
                 RichText::new(&me.user.display_name)
@@ -274,7 +274,7 @@ impl ClientApp {
                     .color(colors.text_muted),
             );
             ui.add_space(space::P8);
-            components::section(ui, "Identities", colors);
+            primitives::section_label(ui, "Identities", colors);
             if me.identities.is_empty() {
                 components::hint(ui, "No linked identities.", colors);
             }
@@ -301,7 +301,7 @@ impl ClientApp {
         ui.separator();
         ui.add_space(space::P4);
         ui.horizontal(|ui| {
-            components::section(ui, "Devices", colors);
+            primitives::section_label(ui, "Devices", colors);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.small_button("↻").clicked() {
                     self.load_devices();
@@ -389,7 +389,7 @@ impl ClientApp {
     }
 
     fn settings_providers_ui(&mut self, ui: &mut Ui, colors: &Colors) {
-        components::section(ui, "Providers", colors);
+        primitives::section_label(ui, "Providers", colors);
         let providers = self.settings_data.providers.clone();
 
         let mut save: Option<(String, CredentialForm)> = None;
@@ -414,7 +414,7 @@ impl ClientApp {
         ui.add_space(space::P12);
         ui.separator();
         ui.add_space(space::P4);
-        components::section(ui, "Models", colors);
+        primitives::section_label(ui, "Models", colors);
         let models = self.models().map(<[ModelInfo]>::to_vec);
         match models {
             None => {
@@ -466,7 +466,7 @@ impl ClientApp {
                             );
                         }
                         if model.supports_reasoning {
-                            components::chip(ui, "REASONING", colors.info, colors.bg_raised);
+                            primitives::chip(ui, "REASONING", colors.info, colors.bg_raised);
                         }
                     });
                     ui.add_space(space::P2);
@@ -527,9 +527,9 @@ impl ClientApp {
                         RichText::new(&provider.id).small().color(colors.text_muted),
                     );
                     if provider.configured {
-                        components::chip(ui, "CONFIGURED", colors.accent, colors.bg_raised);
+                        primitives::chip(ui, "CONFIGURED", colors.accent, colors.bg_raised);
                     } else {
-                        components::chip(ui, "NO KEY", colors.warning, colors.bg_raised);
+                        primitives::chip(ui, "NO KEY", colors.warning, colors.bg_raised);
                     }
                     ui.label(
                         RichText::new(format!("{} models", provider.models.len()))
@@ -577,7 +577,7 @@ impl ClientApp {
                         .corner_radius(theme::radius::CONTROL)
                         .inner_margin(theme::margin(space::P8))
                         .show(ui, |ui| {
-                    components::section(ui, "API key (optional)", colors);
+                    primitives::section_label(ui, "API key (optional)", colors);
                     ui.horizontal(|ui| {
                         ui.add_sized(
                             [(ui.available_width() - 100.0).max(120.0), 26.0],
@@ -588,7 +588,7 @@ impl ClientApp {
                         );
                         ui.checkbox(&mut form.show_key, "Show");
                     });
-                    components::section(ui, "Base URL", colors);
+                    primitives::section_label(ui, "Base URL", colors);
                     ui.add(
                         TextEdit::singleline(&mut form.base_url)
                             .desired_width(f32::INFINITY)
@@ -676,7 +676,7 @@ impl ClientApp {
     /// Only the desktop build can run the agent loop, so the web build says so
     /// instead of offering a switch that could not work.
     fn settings_executor_ui(&mut self, ui: &mut Ui, colors: &Colors) {
-        components::section(ui, "Run sessions on this device", colors);
+        primitives::section_label(ui, "Run sessions on this device", colors);
 
         #[cfg(target_arch = "wasm32")]
         {
@@ -724,7 +724,7 @@ impl ClientApp {
             }
 
             ui.add_space(space::P8);
-            components::section(ui, "Detected runtime", colors);
+            primitives::section_label(ui, "Detected runtime", colors);
             components::hint(
                 ui,
                 &crate::executor::control::probe_runtime().join(", "),
@@ -744,7 +744,7 @@ impl ClientApp {
     }
 
     fn settings_appearance_ui(&mut self, ui: &mut Ui, colors: &Colors) {
-        components::section(ui, "Theme", colors);
+        primitives::section_label(ui, "Theme", colors);
         ui.horizontal_wrapped(|ui| {
             for choice in [ThemeChoice::Dark, ThemeChoice::Light, ThemeChoice::System] {
                 let active = self.persisted.theme == choice;
@@ -773,7 +773,7 @@ impl ClientApp {
         ui.add_space(space::P12);
         ui.separator();
         ui.add_space(space::P4);
-        components::section(ui, "Type", colors);
+        primitives::section_label(ui, "Type", colors);
         let response = ui.add(
             Slider::new(&mut self.persisted.font_size, 11.0..=16.0)
                 .step_by(0.5)
@@ -795,7 +795,7 @@ impl ClientApp {
         ui.add_space(space::P12);
         ui.separator();
         ui.add_space(space::P4);
-        components::section(ui, "Editor", colors);
+        primitives::section_label(ui, "Editor", colors);
         if ui
             .checkbox(&mut self.persisted.vim_mode, "Vim mode")
             .changed()
@@ -837,7 +837,7 @@ impl ClientApp {
         ui.add_space(space::P12);
         ui.separator();
         ui.add_space(space::P4);
-        components::section(ui, "Conversation", colors);
+        primitives::section_label(ui, "Conversation", colors);
         if ui
             .checkbox(&mut self.persisted.show_reasoning, "Show reasoning parts")
             .changed()
@@ -857,7 +857,7 @@ impl ClientApp {
         ui.add_space(space::P12);
         ui.separator();
         ui.add_space(space::P4);
-        components::section(ui, "Preview", colors);
+        primitives::section_label(ui, "Preview", colors);
         Frame::new()
             .fill(colors.bg_panel)
             .stroke(egui::Stroke::new(1.0, colors.border))
@@ -903,7 +903,7 @@ impl ClientApp {
     }
 
     fn settings_connection_ui(&mut self, ui: &mut Ui, colors: &Colors) {
-        components::section(ui, "Server", colors);
+        primitives::section_label(ui, "Server", colors);
         ui.add(
             TextEdit::singleline(&mut self.login.server_input)
                 .desired_width(f32::INFINITY)
@@ -918,7 +918,7 @@ impl ClientApp {
             );
         }
         ui.add_space(space::P8);
-        components::section(ui, "Access token", colors);
+        primitives::section_label(ui, "Access token", colors);
         ui.add(
             TextEdit::singleline(&mut self.login.token_input)
                 .desired_width(f32::INFINITY)
@@ -929,7 +929,7 @@ impl ClientApp {
         ui.checkbox(&mut self.login.show_token, "Show token");
 
         ui.add_space(space::P8);
-        components::section(ui, "Device name", colors);
+        primitives::section_label(ui, "Device name", colors);
         ui.add(
             TextEdit::singleline(&mut self.persisted.device_name)
                 .desired_width(f32::INFINITY)
@@ -966,7 +966,7 @@ impl ClientApp {
         ui.add_space(space::P12);
         ui.separator();
         ui.add_space(space::P4);
-        components::section(ui, "Storage", colors);
+        primitives::section_label(ui, "Storage", colors);
         components::hint(
             ui,
             "Server URL, token, theme, and the last selection are stored as a small JSON blob in this device's local storage. Tokens are never written to logs.",

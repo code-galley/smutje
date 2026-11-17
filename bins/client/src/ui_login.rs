@@ -13,6 +13,7 @@ use crate::{
     state::{ConnectionState, Dialog, SettingsState},
     task, theme,
     theme::space,
+    ui::primitives,
 };
 
 impl ClientApp {
@@ -406,7 +407,7 @@ impl ClientApp {
 
     fn login_form(&mut self, ui: &mut Ui, narrow: bool) {
         let colors = theme::colors(ui.ctx());
-        components::section(ui, "Server", &colors);
+        primitives::section_label(ui, "Server", &colors);
         ui.add(
             TextEdit::singleline(&mut self.login.server_input)
                 .desired_width(f32::INFINITY)
@@ -434,7 +435,7 @@ impl ClientApp {
         }
 
         ui.add_space(space::P8);
-        components::section(ui, "Access token", &colors);
+        primitives::section_label(ui, "Access token", &colors);
         ui.add(
             TextEdit::singleline(&mut self.login.token_input)
                 .desired_width(f32::INFINITY)
@@ -478,7 +479,7 @@ impl ClientApp {
         ui.add_space(space::P12);
         ui.separator();
         ui.add_space(space::P4);
-        components::section(ui, "Or sign in", &colors);
+        primitives::section_label(ui, "Or sign in", &colors);
 
         let providers = self.login.providers.clone();
         let mut oidc: Option<String> = None;
@@ -517,7 +518,7 @@ impl ClientApp {
 
         if atproto {
             ui.add_space(space::P4);
-            components::section(ui, "AT Protocol", &colors);
+            primitives::section_label(ui, "AT Protocol", &colors);
             if narrow {
                 ui.add(
                     TextEdit::singleline(&mut self.login.at_handle)

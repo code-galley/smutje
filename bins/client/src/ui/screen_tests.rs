@@ -284,10 +284,10 @@ fn the_running_session_states_all_draw() {
 /// The four helpers plans 08 and 09 touch are pinned through the routes that
 /// paint them, not through a private unit test (D-34).
 ///
-/// `SETTINGS` comes from `components::section`; `PERMISSION` from
-/// `components::status_chip` → `session_status_style` → `components::chip`;
-/// `bash` from the prompt's `chip(ui, &prompt.tool, …)`; `Enter to send` from
-/// `components::keycap`. A `ui/` move that changed a weight, a radius or a
+/// `SETTINGS` comes from `primitives::section_label`; `PERMISSION` from the
+/// legacy `status_chip` → `session_status_style` → `primitives::chip`; `bash`
+/// from the prompt's `chip(ui, &prompt.tool, …)`; `Enter to send` from
+/// `primitives::keycap`. A `ui/` move that changed a weight, a radius or a
 /// string would survive a signature-free unit test and fail here.
 #[test]
 fn the_text_helpers_paint_before_and_after_their_move() {

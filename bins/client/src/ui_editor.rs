@@ -20,7 +20,10 @@ use crate::{
     state::{CompletionPopup, ContextTab, HoverPopup, LocationKind, LocationsPopup, MobileTab},
     task, theme,
     theme::{Colors, Syntax, space},
-    ui::diff::{DiffKind, DiffRow},
+    ui::{
+        diff::{DiffKind, DiffRow},
+        primitives,
+    },
 };
 
 /// Stable id of the editor text field for a path.
@@ -1128,7 +1131,7 @@ impl ClientApp {
         let mut send = false;
         let mut format = false;
         ui.horizontal_wrapped(|ui| {
-            components::section(ui, "Editor", colors);
+            primitives::section_label(ui, "Editor", colors);
             if ui
                 .add(components::primary_button("SAVE", colors))
                 .on_hover_text("Ctrl/Cmd+S")
@@ -1478,7 +1481,7 @@ impl ClientApp {
         }
         ui.add_space(space::P4);
         ui.separator();
-        components::section(ui, "Problems", colors);
+        primitives::section_label(ui, "Problems", colors);
         ScrollArea::vertical()
             .id_salt(("problems", &path))
             .max_height(140.0)
@@ -1535,7 +1538,7 @@ impl ClientApp {
             .corner_radius(4)
             .inner_margin(theme::margin(space::P8))
             .show(ui, |ui| {
-                components::section(ui, "Find file", colors);
+                primitives::section_label(ui, "Find file", colors);
                 let response = ui.add(
                     TextEdit::singleline(&mut self.editor.finder_query)
                         .desired_width(f32::INFINITY)

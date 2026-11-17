@@ -760,7 +760,7 @@ impl ClientApp {
         ui.add_space(space::P12);
         ui.separator();
         ui.add_space(space::P4);
-        components::section(ui, "Conversations", &colors);
+        primitives::section_label(ui, "Conversations", &colors);
 
         if self.sessions_pending.is_some() && sessions.is_empty() {
             ui.horizontal(|ui| {
@@ -838,7 +838,7 @@ impl ClientApp {
 
     fn project_heading(ui: &mut Ui, project: &Project, colors: &Colors) {
         ui.vertical(|ui| {
-            components::section(ui, "Project", colors);
+            primitives::section_label(ui, "Project", colors);
             ui.add(
                 Label::new(
                     RichText::new(&project.name)
@@ -1088,7 +1088,7 @@ impl ClientApp {
             .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
             .show(ctx, |ui| {
                 ui.set_width((ctx.viewport_rect().width() - 64.0).clamp(260.0, 420.0));
-                components::section(ui, "Name", &colors);
+                primitives::section_label(ui, "Name", &colors);
                 ui.add(
                     TextEdit::singleline(&mut self.new_project.name)
                         .desired_width(f32::INFINITY)
@@ -1096,14 +1096,14 @@ impl ClientApp {
                         .hint_text("my-project"),
                 );
                 ui.add_space(space::P8);
-                components::section(ui, "Description (optional)", &colors);
+                primitives::section_label(ui, "Description (optional)", &colors);
                 ui.add(
                     TextEdit::multiline(&mut self.new_project.description)
                         .desired_width(f32::INFINITY)
                         .desired_rows(2),
                 );
                 ui.add_space(space::P8);
-                components::section(ui, "Git URL (optional)", &colors);
+                primitives::section_label(ui, "Git URL (optional)", &colors);
                 ui.add(
                     TextEdit::singleline(&mut self.new_project.git_url)
                         .desired_width(f32::INFINITY)
@@ -1173,7 +1173,7 @@ impl ClientApp {
                 if project.is_none() {
                     components::hint(ui, "Select a project first.", &colors);
                 }
-                components::section(ui, "Title (optional)", &colors);
+                primitives::section_label(ui, "Title (optional)", &colors);
                 ui.add(
                     TextEdit::singleline(&mut self.new_session.title)
                         .desired_width(f32::INFINITY)
@@ -1181,7 +1181,7 @@ impl ClientApp {
                         .hint_text("the server picks a title when empty"),
                 );
                 ui.add_space(space::P8);
-                components::section(ui, "Model", &colors);
+                primitives::section_label(ui, "Model", &colors);
                 let selected_label = self
                     .new_session
                     .model
@@ -1933,7 +1933,7 @@ mod tests {
     /// The Nyquist closer for the two decisions: a strip that mounts but opens
     /// nothing fails the second assertion, and a first compact frame that
     /// floats the panel fails the first. `diff_panel` paints `Working-copy
-    /// diff` through `components::section`, which uppercases.
+    /// diff` through `primitives::section_label`, which uppercases.
     #[test]
     fn the_compact_strip_opens_the_panel_as_an_overlay() {
         let mut app = fixtures::empty().app();

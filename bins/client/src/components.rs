@@ -10,18 +10,6 @@ use smutje_protocol::SessionStatus;
 use crate::theme::{self, Colors, space};
 use crate::ui::text::session_status_style;
 
-/// Uppercase section label.
-pub fn section(ui: &mut Ui, text: &str, colors: &Colors) {
-    ui.label(
-        RichText::new(text.to_uppercase())
-            .small()
-            .strong()
-            .color(colors.text_muted),
-    );
-    // Small breathing room between a section header and the field beneath it.
-    ui.add_space(space::P2);
-}
-
 /// Muted explanatory text.
 pub fn hint(ui: &mut Ui, text: &str, colors: &Colors) {
     ui.label(RichText::new(text).small().color(colors.text_muted));
@@ -61,17 +49,6 @@ pub fn brand_strip(ui: &mut Ui, colors: &Colors) {
     });
 }
 
-/// A small framed label.
-pub fn chip(ui: &mut Ui, text: &str, fg: Color32, bg: Color32) {
-    egui::Frame::new()
-        .fill(bg)
-        .corner_radius(3)
-        .inner_margin(theme::margin_xy(space::P4, space::P2))
-        .show(ui, |ui| {
-            ui.label(RichText::new(text).small().strong().color(fg));
-        });
-}
-
 /// A status dot with a label.
 pub fn dot(ui: &mut Ui, color: Color32, label: &str, colors: &Colors) {
     ui.horizontal(|ui| {
@@ -83,7 +60,7 @@ pub fn dot(ui: &mut Ui, color: Color32, label: &str, colors: &Colors) {
 /// Coloured status chip for a session.
 pub fn status_chip(ui: &mut Ui, status: SessionStatus, colors: &Colors) {
     let (label, color) = session_status_style(status, colors);
-    chip(ui, label, color, colors.bg_raised);
+    crate::ui::primitives::chip(ui, label, color, colors.bg_raised);
 }
 
 /// Primary action button.
@@ -161,17 +138,5 @@ pub fn notice_banner(ui: &mut Ui, colors: &Colors, text: &str) {
         .inner_margin(theme::margin(space::P8))
         .show(ui, |ui| {
             ui.label(RichText::new(text).small().color(colors.text));
-        });
-}
-
-/// Keyboard hint such as `⌘K`.
-pub fn keycap(ui: &mut Ui, text: &str, colors: &Colors) {
-    egui::Frame::new()
-        .fill(colors.bg_raised)
-        .stroke(Stroke::new(1.0, colors.border))
-        .corner_radius(3)
-        .inner_margin(theme::margin_xy(space::P4, space::P2))
-        .show(ui, |ui| {
-            ui.label(RichText::new(text).small().color(colors.text_muted));
         });
 }
