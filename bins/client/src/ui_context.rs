@@ -17,11 +17,16 @@ use crate::{
 };
 
 impl ClientApp {
-    /// The four tab buttons every version of the context panel draws (D-29).
+    /// The five tab buttons every version of the context panel draws (D-29).
     ///
     /// At Compact this strip is the only part of the panel still mounted, so it
     /// is a function the expanded panel and the compact shell both call — the
     /// strip can never drift from the panel's own tabs.
+    ///
+    /// The array below is the one site a new variant does not break: every
+    /// other match over [`ContextTab`] is exhaustive and the compiler names it,
+    /// but a missing entry here would leave the tab in the type and nowhere on
+    /// screen. `the_todo_tab_is_on_the_strip` is what catches that.
     pub fn context_tabs(&self, ui: &mut Ui) -> Option<ContextTab> {
         let colors = theme::colors(ui.ctx());
         let mut chosen = None;
@@ -31,6 +36,7 @@ impl ClientApp {
                 ContextTab::Editor,
                 ContextTab::Diff,
                 ContextTab::Sync,
+                ContextTab::Todo,
             ] {
                 let active = self.right_tab == tab;
                 let button = egui::Button::new(
@@ -79,6 +85,10 @@ impl ClientApp {
                     self.load_sync(project);
                 }
             }
+            // Nothing to fetch: the list is already in `SessionState`, and
+            // inventing a route for it would make the panel depend on one that
+            // does not exist.
+            ContextTab::Todo => {}
         }
     }
 
@@ -113,7 +123,47 @@ impl ClientApp {
             ContextTab::Editor => self.editor_panel(ui),
             ContextTab::Diff => self.diff_panel(ui),
             ContextTab::Sync => self.sync_panel(ui),
+            ContextTab::Todo => self.todo_panel(ui),
         }
+    }
+
+    /// The agent's todo list, drawn from state rather than from the stream
+    /// (`docs/ui-design.md` §4.1, D-41).
+    ///
+    /// There is no control here: the list belongs to the agent, and a client
+    /// that cannot honour an edit must not offer one. The mapping from the
+    /// reducer's status string is `TodoItem::from_status` so it is tested once
+    /// beside the component instead of improvised at this call site.
+    fn todo_panel(&self, ui: &mut Ui) {
+        let colors = theme::colors(ui.ctx());
+        let items: Vec<crate::ui::todo_list::TodoItem> = self
+            .session
+            .todos
+            .iter()
+            .map(|todo| {
+                crate::ui::todo_list::TodoItem::from_status(todo.content.clone(), &todo.status)
+            })
+            .collect();
+
+        if items.is_empty() {
+            // An empty box would read as a failed load; an honest absence is
+            // the milestone's rule for a state nothing has reported yet.
+            hint(ui, "No todos reported yet.", &colors);
+            return;
+        }
+
+        ui.label(
+            RichText::new(crate::ui::todo_list::todo_progress(&items))
+                .small()
+                .color(colors.text_muted),
+        );
+        ui.add_space(space::P4);
+        ScrollArea::vertical()
+            .id_salt("context-todos")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                crate::ui::todo_list::TodoList::new(&items).show(ui, &colors);
+            });
     }
 
     /// Fetches the root file tree for a project.
@@ -986,5 +1036,90 @@ fn short_change(change_id: &str) -> String {
         format!("{short}…")
     } else {
         short
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use egui::vec2;
+
+    use crate::{
+        reducer::TodoItem,
+        router::Screen,
+        state::ContextTab,
+        theme::ThemeChoice,
+        ui::{fixtures, test_harness::Harness},
+    };
+
+    /// A settled Session frame for `app` at the desktop test size.
+    fn session_frame(app: &mut crate::app::ClientApp) -> crate::ui::test_harness::Capture {
+        app.router.go(Screen::Session);
+        Harness::new(vec2(1440.0, 900.0), ThemeChoice::Dark).settle(|ui| app.frame_ui(ui))
+    }
+
+    /// The tab is in the type (the compiler names every exhaustive match) *and*
+    /// on the strip. Only this test covers the literal array, which would
+    /// otherwise ship a tab nobody can click (T-03-20).
+    #[test]
+    fn the_todo_tab_is_on_the_strip() {
+        let mut app = fixtures::mid_stream().app();
+        let capture = session_frame(&mut app);
+        assert!(
+            capture.texts.iter().any(|text| text == "TODO"),
+            "the Todo tab is missing from the strip: {:?}",
+            capture.texts
+        );
+    }
+
+    /// An empty list says it has nothing; it does not paint an empty box.
+    #[test]
+    fn the_empty_panel_says_it_has_nothing() {
+        let mut app = fixtures::mid_stream().app();
+        app.right_tab = ContextTab::Todo;
+        let capture = session_frame(&mut app);
+        assert!(
+            capture
+                .texts
+                .iter()
+                .any(|text| text.contains("No todos reported yet.")),
+            "the empty panel painted no sentence: {:?}",
+            capture.texts
+        );
+        assert!(
+            !capture.texts.iter().any(|text| text.contains("[ ]")),
+            "the empty panel painted a checklist marker: {:?}",
+            capture.texts
+        );
+    }
+
+    /// The populated panel paints the list and its progress line, which proves
+    /// the status mapping ran: a panel painting raw reducer strings could not
+    /// produce `N of M done`.
+    #[test]
+    fn a_populated_panel_draws_the_list() {
+        let mut app = fixtures::mid_stream().app();
+        app.right_tab = ContextTab::Todo;
+        app.session.todos = vec![
+            TodoItem {
+                id: "1".into(),
+                content: "add a retry".into(),
+                status: "in_progress".into(),
+                priority: "high".into(),
+            },
+            TodoItem {
+                id: "2".into(),
+                content: "run the suite".into(),
+                status: "completed".into(),
+                priority: "medium".into(),
+            },
+        ];
+        let capture = session_frame(&mut app);
+        for signature in ["add a retry", "run the suite", "1 of 2 done"] {
+            assert!(
+                capture.texts.iter().any(|text| text.contains(signature)),
+                "the populated panel is missing {signature:?}: {:?}",
+                capture.texts
+            );
+        }
     }
 }

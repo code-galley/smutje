@@ -171,6 +171,9 @@ pub enum ContextTab {
     Diff,
     /// jj change log.
     Sync,
+    /// The agent's todo list as a state snapshot rather than a stream row
+    /// (`docs/ui-design.md` §4.1, D-41).
+    Todo,
 }
 
 impl ContextTab {
@@ -182,6 +185,7 @@ impl ContextTab {
             Self::Editor => "EDITOR",
             Self::Diff => "DIFF",
             Self::Sync => "JJ",
+            Self::Todo => "TODO",
         }
     }
 }
