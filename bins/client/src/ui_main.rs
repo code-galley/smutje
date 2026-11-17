@@ -115,13 +115,9 @@ impl ClientApp {
         let ctx = ui.ctx().clone();
         let colors = theme::colors(&ctx);
 
-        let project = self
-            .selected_project_meta()
-            .map_or_else(|| "no project".to_owned(), |project| project.name.clone());
-        let session = self
-            .selected_session_meta()
-            .map_or_else(|| "no session".to_owned(), |session| session.title.clone());
-        let crumbs = top_bar::crumbs([Some("smutje"), Some(&project), Some(&session)]);
+        let labels = self.crumb_labels();
+        let refs: Vec<&str> = labels.iter().map(String::as_str).collect();
+        let crumb_count = refs.len();
 
         let me = self.me.as_ref().map(|me| {
             let name = me.user.display_name.clone();
@@ -130,7 +126,7 @@ impl ClientApp {
         let participants = Self::participants(me.as_ref(), self.selected_session.is_some());
         let buttons = self.top_bar_buttons(narrow);
 
-        let action = top_bar::TopBar::new(&crumbs)
+        let action = top_bar::TopBar::new(&refs)
             .participants(&participants)
             .buttons(&buttons)
             .compact(narrow)
@@ -138,17 +134,51 @@ impl ClientApp {
 
         match action {
             Some(top_bar::TopBarAction::OpenPalette) => self.palette.open_fresh(),
-            // Any crumb before the session opens the sidebar, which is where
-            // projects and sessions are actually chosen.
-            Some(top_bar::TopBarAction::Crumb(_)) => {
-                self.left_open = true;
-                self.mobile_tab = MobileTab::Sessions;
+            // D-25: the breadcrumb is the only back path. The panel and tab
+            // state follow the Projects target — they are not the destination,
+            // and the tab must never assign `Screen`.
+            Some(top_bar::TopBarAction::Crumb(index)) => {
+                if let Some(screen) =
+                    self.router
+                        .crumb_target(index, crumb_count, self.selected_session.is_some())
+                {
+                    if screen == Screen::Projects {
+                        self.left_open = true;
+                        self.mobile_tab = MobileTab::Sessions;
+                    }
+                    self.router.go(screen);
+                }
             }
             Some(top_bar::TopBarAction::Button(index)) => {
                 self.run_top_bar_button(&ctx, index, narrow);
             }
             Some(top_bar::TopBarAction::Share) | None => {}
         }
+    }
+
+    /// The breadcrumb path to the current destination (D-25).
+    ///
+    /// The last label is the current page. Empty scopes are dropped, never
+    /// replaced by a placeholder word, so a bar with nothing selected reads
+    /// `smutje / Settings` rather than `smutje / no project / Settings`.
+    fn crumb_labels(&self) -> Vec<String> {
+        let screen_title = match self.router.screen() {
+            Screen::Session | Screen::Projects => None,
+            Screen::Settings => Some("Settings"),
+            Screen::AgentChat => Some("Agent chat"),
+            Screen::FirstRun => Some("First run"),
+        };
+        let mut labels = vec!["smutje".to_owned()];
+        if let Some(project) = self.selected_project_meta() {
+            labels.push(project.name.clone());
+        }
+        if let Some(session) = self.selected_session_meta() {
+            labels.push(session.title.clone());
+        }
+        if let Some(title) = screen_title {
+            labels.push(title.to_owned());
+        }
+        labels
     }
 
     /// The participants shown in the top bar's presence stack.
@@ -1676,5 +1706,52 @@ mod tests {
 
         app.run_palette(&ctx, PaletteActionKind::Settings);
         assert_eq!(app.router.screen(), Screen::Settings);
+    }
+
+    /// D-25: empty scopes are dropped from the path, never replaced by a
+    /// placeholder word. `fixtures::projects()` has a project selected and a
+    /// session listed but not open, so the three cases are distinct.
+    #[test]
+    fn the_crumb_path_omits_empty_scopes() {
+        let mut app = fixtures::empty().app();
+        app.router.go(Screen::Settings);
+        assert_eq!(
+            app.crumb_labels(),
+            vec!["smutje".to_owned(), "Settings".to_owned()]
+        );
+        assert!(
+            !app.crumb_labels()
+                .iter()
+                .any(|label| label == "no project" || label == "no session"),
+            "the path never carries a placeholder: {:?}",
+            app.crumb_labels()
+        );
+
+        let mut app = fixtures::projects().app();
+        app.router.go(Screen::Settings);
+        assert_eq!(
+            app.crumb_labels(),
+            vec![
+                "smutje".to_owned(),
+                "code-galley".to_owned(),
+                "Settings".to_owned()
+            ],
+            "a project but no open session is three labels"
+        );
+
+        // Select the session directly: this unit test needs no `Context`, and
+        // task 1 already proves the user path that does the same.
+        let session = app.sessions[0].id;
+        app.selected_session = Some(session);
+        assert_eq!(
+            app.crumb_labels(),
+            vec![
+                "smutje".to_owned(),
+                "code-galley".to_owned(),
+                "Fix sync push retries".to_owned(),
+                "Settings".to_owned()
+            ],
+            "an open session adds one label, not a placeholder"
+        );
     }
 }

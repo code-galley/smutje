@@ -124,6 +124,27 @@ impl Router {
     pub fn go(&mut self, screen: Screen) {
         self.screen = screen;
     }
+
+    /// Which destination a breadcrumb click opens (D-25).
+    ///
+    /// The last crumb is the current page and opens nothing. The crumb before a
+    /// full-screen destination is the session it was opened from. Everything else
+    /// is the project level.
+    #[must_use]
+    pub fn crumb_target(
+        &self,
+        index: usize,
+        crumb_count: usize,
+        has_session: bool,
+    ) -> Option<Screen> {
+        if crumb_count == 0 || index >= crumb_count || index + 1 == crumb_count {
+            return None;
+        }
+        if self.screen != Screen::Session && has_session && index + 2 == crumb_count {
+            return Some(Screen::Session);
+        }
+        Some(Screen::Projects)
+    }
 }
 
 #[cfg(test)]
@@ -199,5 +220,71 @@ mod tests {
             other.finish(),
             "different destinations must hash differently"
         );
+    }
+
+    /// D-25: the breadcrumb is the only back path, and the crumb before a
+    /// full-screen destination is the session it was opened from. The table is
+    /// the four paths the shell produces.
+    #[test]
+    fn clicking_a_crumb_returns_to_that_destination() {
+        /// One (index, expected destination).
+        type Expectation = (usize, Option<Screen>);
+        /// One path: the screen, its crumb count, whether a session is open,
+        /// and the index-by-index expectation.
+        type CrumbCase = (Screen, usize, bool, &'static [Expectation]);
+
+        // The four paths the shell produces.
+        let cases: &[CrumbCase] = &[
+            // Settings with nothing selected: `smutje / Settings`.
+            (
+                Screen::Settings,
+                2,
+                false,
+                &[(0, Some(Screen::Projects)), (1, None)],
+            ),
+            // Settings with a session open: `smutje / project / session / Settings`.
+            (
+                Screen::Settings,
+                4,
+                true,
+                &[
+                    (0, Some(Screen::Projects)),
+                    (1, Some(Screen::Projects)),
+                    (2, Some(Screen::Session)),
+                    (3, None),
+                ],
+            ),
+            // The session itself: `smutje / project / session`.
+            (
+                Screen::Session,
+                3,
+                true,
+                &[
+                    (0, Some(Screen::Projects)),
+                    (1, Some(Screen::Projects)),
+                    (2, None),
+                ],
+            ),
+            // Projects with nothing selected: `smutje`.
+            (Screen::Projects, 1, false, &[(0, None)]),
+        ];
+
+        for (screen, count, has_session, expectations) in cases {
+            let mut router = Router::new();
+            router.go(*screen);
+            for (index, expected) in *expectations {
+                assert_eq!(
+                    router.crumb_target(*index, *count, *has_session),
+                    *expected,
+                    "{screen:?} with {count} crumbs, has_session={has_session}, index {index}"
+                );
+            }
+            // The last crumb is the current page and opens nothing.
+            assert_eq!(
+                router.crumb_target(count - 1, *count, *has_session),
+                None,
+                "{screen:?}: the last crumb must never be a link"
+            );
+        }
     }
 }
