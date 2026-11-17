@@ -923,44 +923,168 @@ mod tests {
         (a.max(b) + 0.05) / (a.min(b) + 0.05)
     }
 
-    /// Every text token must stay readable on the ground it is used on.
+    /// One declared contrast row: (token label, ground label, fg, bg).
     ///
-    /// `docs/ui-design.md` §2.4 states this for the light theme; holding the
-    /// dark theme to the same bar keeps a future accent swatch from quietly
-    /// breaking it.
-    #[test]
-    fn text_tokens_meet_contrast_floor() {
-        for palette in [dark(), light()] {
-            let pairs = [
-                ("text on app", palette.text, palette.bg_app),
-                ("text on panel", palette.text, palette.bg_panel),
-                ("text on terminal", palette.text, palette.bg_terminal),
-                ("muted on panel", palette.text_muted, palette.bg_panel),
-                ("faint on panel", palette.text_faint, palette.bg_panel),
-                ("faint on app", palette.text_faint, palette.bg_app),
-                ("faint on raised", palette.text_faint, palette.bg_raised),
-                ("accent on panel", palette.accent, palette.bg_panel),
-                ("accent_on on accent", palette.accent_on, palette.accent),
-                (
-                    "tint text on tint",
-                    palette.accent_tint_text,
-                    palette.accent_tint,
-                ),
-                ("success text", palette.success_fg, palette.success_bg),
-                ("danger text", palette.danger_fg, palette.danger_bg),
-                ("info chip", palette.info, palette.info_bg),
-                ("warning on panel", palette.warning, palette.bg_panel),
-                (
-                    "accept button",
-                    palette.success_button_fg,
-                    palette.success_button_bg,
-                ),
-            ];
-            for (what, fg, bg) in pairs {
-                let ratio = contrast(fg, bg);
-                assert!(ratio >= 4.5, "{what}: contrast {ratio:.2} is below 4.5:1");
-            }
+    /// The ground label rides beside its colour because two grounds can be
+    /// the same colour — dark `user_bubble` and `info_bg` are both
+    /// `#1D2A45` — so a value-only row could not say which ground failed.
+    type ContrastRow = (&'static str, &'static str, Color32, Color32);
+
+    /// The declared table's row count (D-15): dropping a row, adding a row,
+    /// or removing every row fails the completeness test rather than
+    /// drifting past it.
+    const ROW_COUNT: usize = 34;
+
+    /// D-15's field classification: every `Colors` field lands in one of
+    /// three classes — an ink drawn as text, a ground text sits on, or
+    /// decor that never carries text.
+    #[derive(Clone, Copy)]
+    struct ColorClasses {
+        text_tokens: [(&'static str, Color32); 13],
+        grounds: [(&'static str, Color32); 12],
+        decor: [(&'static str, Color32); 4],
+    }
+
+    /// Classify every `Colors` field, from an exhaustive destructure with
+    /// no `..`: a new field fails compilation here first, then fails
+    /// clippy's `unused_variables` until it is classified into an array
+    /// below, then fails the completeness test until it has a measured row.
+    /// Do not "simplify" this back to `..` — the destructure is the
+    /// contract, not a convenience.
+    fn classify_colors() -> ColorClasses {
+        let Colors {
+            bg_app,
+            bg_panel,
+            bg_raised,
+            bg_terminal,
+            bg_muted,
+            border,
+            border_strong,
+            text,
+            text_muted,
+            text_faint,
+            accent,
+            accent_tint,
+            accent_tint_text,
+            accent_on,
+            success,
+            success_bg,
+            success_fg,
+            success_button_bg,
+            success_button_fg,
+            danger,
+            danger_bg,
+            danger_fg,
+            danger_border,
+            warning,
+            info,
+            info_bg,
+            user_bubble,
+            user_bar,
+        } = dark();
+        let text_tokens: [(&str, Color32); 13] = [
+            ("text", text),
+            ("text_muted", text_muted),
+            ("text_faint", text_faint),
+            ("accent", accent),
+            ("accent_tint_text", accent_tint_text),
+            ("accent_on", accent_on),
+            ("success", success),
+            ("success_fg", success_fg),
+            ("success_button_fg", success_button_fg),
+            ("danger", danger),
+            ("danger_fg", danger_fg),
+            ("warning", warning),
+            ("info", info),
+        ];
+        let grounds: [(&str, Color32); 12] = [
+            ("bg_app", bg_app),
+            ("bg_panel", bg_panel),
+            ("bg_raised", bg_raised),
+            ("bg_terminal", bg_terminal),
+            ("bg_muted", bg_muted),
+            ("accent_tint", accent_tint),
+            // `accent` is drawn as text *and* filled under button text, so
+            // it sits in both classes: these arrays are a classification,
+            // not a partition.
+            ("accent", accent),
+            ("user_bubble", user_bubble),
+            ("success_bg", success_bg),
+            ("danger_bg", danger_bg),
+            ("success_button_bg", success_button_bg),
+            ("info_bg", info_bg),
+        ];
+        // D-16 floors text only: non-text UI contrast (borders, focus
+        // rings, emphasis strokes) is A11Y-06's table, and §2.1's
+        // `user_bar` is a 3 px bar beside a message, not text.
+        let decor: [(&str, Color32); 4] = [
+            ("border", border),
+            ("border_strong", border_strong),
+            ("danger_border", danger_border),
+            ("user_bar", user_bar),
+        ];
+        ColorClasses {
+            text_tokens,
+            grounds,
+            decor,
         }
+    }
+
+    /// The declared rows for one resolved palette (D-15/D-16): which ink is
+    /// drawn on which ground. Base grounds first (`bg_app`, `bg_panel`,
+    /// `bg_raised`, `bg_terminal`), then the fills the UI draws text on
+    /// today — `user_bubble` (the user message frame, `ui_session.rs`),
+    /// `bg_muted` (the provider-credentials block, `ui_settings.rs`) and
+    /// `accent_tint` (`primitives::accent_card`, the selected palette row
+    /// in `ui_main.rs`) — then the paired ink/ground tokens. Every value
+    /// passes as shipped; this table is coverage, not a palette change.
+    fn contrast_rows(c: &Colors) -> Vec<ContrastRow> {
+        vec![
+            ("text", "bg_app", c.text, c.bg_app),
+            ("text", "bg_panel", c.text, c.bg_panel),
+            ("text", "bg_raised", c.text, c.bg_raised),
+            ("text", "bg_terminal", c.text, c.bg_terminal),
+            ("text_muted", "bg_app", c.text_muted, c.bg_app),
+            ("text_muted", "bg_panel", c.text_muted, c.bg_panel),
+            ("text_muted", "bg_raised", c.text_muted, c.bg_raised),
+            ("text_muted", "bg_terminal", c.text_muted, c.bg_terminal),
+            ("text_faint", "bg_app", c.text_faint, c.bg_app),
+            ("text_faint", "bg_panel", c.text_faint, c.bg_panel),
+            ("text_faint", "bg_raised", c.text_faint, c.bg_raised),
+            ("text_faint", "bg_terminal", c.text_faint, c.bg_terminal),
+            ("accent", "bg_app", c.accent, c.bg_app),
+            ("accent", "bg_panel", c.accent, c.bg_panel),
+            ("accent", "bg_raised", c.accent, c.bg_raised),
+            ("accent", "bg_terminal", c.accent, c.bg_terminal),
+            ("text", "user_bubble", c.text, c.user_bubble),
+            ("text_muted", "user_bubble", c.text_muted, c.user_bubble),
+            ("text", "bg_muted", c.text, c.bg_muted),
+            ("text_muted", "bg_muted", c.text_muted, c.bg_muted),
+            ("text", "accent_tint", c.text, c.accent_tint),
+            ("danger_fg", "accent_tint", c.danger_fg, c.accent_tint),
+            (
+                "accent_tint_text",
+                "accent_tint",
+                c.accent_tint_text,
+                c.accent_tint,
+            ),
+            ("accent_on", "accent", c.accent_on, c.accent),
+            ("success", "bg_panel", c.success, c.bg_panel),
+            ("success", "bg_app", c.success, c.bg_app),
+            ("success_fg", "success_bg", c.success_fg, c.success_bg),
+            (
+                "success_button_fg",
+                "success_button_bg",
+                c.success_button_fg,
+                c.success_button_bg,
+            ),
+            ("danger", "bg_panel", c.danger, c.bg_panel),
+            ("danger", "bg_app", c.danger, c.bg_app),
+            ("danger_fg", "danger_bg", c.danger_fg, c.danger_bg),
+            ("warning", "bg_panel", c.warning, c.bg_panel),
+            ("warning", "bg_app", c.warning, c.bg_app),
+            ("info", "info_bg", c.info, c.info_bg),
+        ]
     }
 
     /// D-15/D-16: every text token is measured against every ground the UI
