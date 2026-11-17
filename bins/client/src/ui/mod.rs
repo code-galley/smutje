@@ -38,6 +38,8 @@ pub mod top_bar;
 #[cfg(test)]
 pub(crate) mod fixtures;
 #[cfg(test)]
+pub(crate) mod screen_tests;
+#[cfg(test)]
 pub(crate) mod test_harness;
 
 pub use gallery::Gallery;

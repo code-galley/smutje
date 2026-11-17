@@ -1,0 +1,282 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! The FOUND-10 acceptance matrix: five destinations at four sizes in both
+//! themes (D-35, D-36).
+//!
+//! Every case names the fixture it renders and requires a string only that
+//! route can paint, so the shared shell's chrome can never satisfy the
+//! assertion. The minimum is the title-only AgentChat route's text count at the
+//! same size and theme plus two, measured from a real frame rather than
+//! guessed: a screen that silently stops drawing fails.
+//!
+//! Two routes are exempt from the plus-two minimum: `AgentChat` and `FirstRun`
+//! are title-only bodies in this phase (Phase 5 and Phase 7 own their content,
+//! and `ui_main.rs` says so at each route). They cannot beat their own floor;
+//! their route-specific signature and the non-zero shape count are the guard.
+//!
+//! 1280×720 and 900×900 both resolve to **Desktop** under D-28, so this matrix
+//! contains no Compact size; plan 03's 899×900 and 800 px cases are the Compact
+//! coverage.
+
+use crate::{
+    router::{LayoutClass, Screen},
+    theme::ThemeChoice,
+    ui::{
+        fixtures::{self, Fixture},
+        test_harness::Harness,
+    },
+};
+
+/// One rendered case: the screen, the fixture it renders, and the strings only
+/// that route can paint.
+struct Case {
+    screen: Screen,
+    fixture: fn() -> Fixture,
+    signatures: &'static [&'static str],
+}
+
+const CASES: [Case; 5] = [
+    Case {
+        screen: Screen::Projects,
+        fixture: fixtures::empty,
+        signatures: &["NO PROJECT SELECTED"],
+    },
+    Case {
+        screen: Screen::Session,
+        fixture: fixtures::mid_stream,
+        signatures: &["Add retries to the push path.", "Fix sync push retries"],
+    },
+    Case {
+        screen: Screen::Settings,
+        fixture: fixtures::settings,
+        signatures: &["Account & devices"],
+    },
+    Case {
+        screen: Screen::AgentChat,
+        fixture: fixtures::empty,
+        signatures: &["AGENT CHAT"],
+    },
+    Case {
+        screen: Screen::FirstRun,
+        fixture: fixtures::empty,
+        signatures: &["FIRST RUN"],
+    },
+];
+
+/// The shared shell's floor at `size` in `theme`.
+///
+/// `AgentChat` is the title-only route, so its count is the chrome plus one
+/// body string. Every other route must beat it by two — its own body and a
+/// second line that route alone paints — or shell chrome could satisfy the
+/// assertion.
+///
+/// Measured by `report_screen_text_counts`, one line per
+/// `(fixture, screen, size, class, theme)`. These are a record, not assertions:
+/// the derived `floor + 2` rule is the assertion, and a count would rot the
+/// moment a label changes.
+///
+/// ```text
+/// empty Projects 1440×900 Desktop Dark: 35
+/// mid_stream Session 1440×900 Desktop Dark: 53
+/// settings Settings 1440×900 Desktop Dark: 48
+/// empty AgentChat 1440×900 Desktop Dark: 33
+/// empty FirstRun 1440×900 Desktop Dark: 33
+/// empty Projects 1440×900 Desktop Light: 35
+/// mid_stream Session 1440×900 Desktop Light: 53
+/// settings Settings 1440×900 Desktop Light: 48
+/// empty AgentChat 1440×900 Desktop Light: 33
+/// empty FirstRun 1440×900 Desktop Light: 33
+/// empty Projects 1280×720 Desktop Dark: 35
+/// mid_stream Session 1280×720 Desktop Dark: 52
+/// settings Settings 1280×720 Desktop Dark: 48
+/// empty AgentChat 1280×720 Desktop Dark: 33
+/// empty FirstRun 1280×720 Desktop Dark: 33
+/// empty Projects 1280×720 Desktop Light: 35
+/// mid_stream Session 1280×720 Desktop Light: 52
+/// settings Settings 1280×720 Desktop Light: 48
+/// empty AgentChat 1280×720 Desktop Light: 33
+/// empty FirstRun 1280×720 Desktop Light: 33
+/// empty Projects 900×900 Desktop Dark: 35
+/// mid_stream Session 900×900 Desktop Dark: 50
+/// settings Settings 900×900 Desktop Dark: 40
+/// empty AgentChat 900×900 Desktop Dark: 33
+/// empty FirstRun 900×900 Desktop Dark: 33
+/// empty Projects 900×900 Desktop Light: 35
+/// mid_stream Session 900×900 Desktop Light: 50
+/// settings Settings 900×900 Desktop Light: 40
+/// empty AgentChat 900×900 Desktop Light: 33
+/// empty FirstRun 900×900 Desktop Light: 33
+/// empty Projects 390×844 Phone Dark: 18
+/// mid_stream Session 390×844 Phone Dark: 33
+/// settings Settings 390×844 Phone Dark: 23
+/// empty AgentChat 390×844 Phone Dark: 15
+/// empty FirstRun 390×844 Phone Dark: 15
+/// empty Projects 390×844 Phone Light: 18
+/// mid_stream Session 390×844 Phone Light: 33
+/// settings Settings 390×844 Phone Light: 23
+/// empty AgentChat 390×844 Phone Light: 15
+/// empty FirstRun 390×844 Phone Light: 15
+/// ```
+fn floor(size: egui::Vec2, theme: ThemeChoice) -> usize {
+    Harness::render(&fixtures::empty(), Screen::AgentChat, size, theme)
+        .texts
+        .len()
+}
+
+/// Whether this route paints a title and no body of its own in this phase.
+///
+/// `AgentChat`'s content is Phase 5's and `FirstRun`'s is Phase 7's; until then
+/// each body is one section label, so neither can clear a floor it helps
+/// define. Both keep a route-specific signature and the non-zero shape check.
+fn is_title_only(screen: Screen) -> bool {
+    matches!(screen, Screen::AgentChat | Screen::FirstRun)
+}
+
+/// Every screen draws at every FOUND-10 size in both themes.
+///
+/// One hundred and twenty passes: 40 cases × 3 settling passes. The class in
+/// each failure message is `LayoutClass::from_width`'s answer, and the table
+/// check below pins it to the class `Harness::sizes` claims for the size.
+#[test]
+fn every_screen_draws_at_every_size_in_both_themes() {
+    for (width, height, _slug, expected_class) in Harness::sizes() {
+        let size = egui::vec2(width, height);
+        let class = LayoutClass::from_width(width);
+        assert_eq!(
+            format!("{class:?}"),
+            expected_class,
+            "{width}×{height} must resolve to {expected_class} under D-28, not {class:?}"
+        );
+
+        for theme in [ThemeChoice::Dark, ThemeChoice::Light] {
+            // Once per (size, theme): the title-only route is the frame every
+            // other screen must beat.
+            let floor = floor(size, theme);
+            for case in &CASES {
+                let fixture = (case.fixture)();
+                let case_name = format!(
+                    "{} {:?} {width}×{height} {class:?} {theme:?}",
+                    fixture.name, case.screen
+                );
+                // Title-only routes cannot beat the floor they define; the
+                // signature is what proves they drew.
+                let min = if is_title_only(case.screen) {
+                    1
+                } else {
+                    floor + 2
+                };
+                Harness::render(&fixture, case.screen, size, theme).assert_drew(
+                    &case_name,
+                    min,
+                    case.signatures,
+                );
+            }
+        }
+    }
+}
+
+/// Reports the distinct-text count of every case; asserts nothing.
+///
+/// This is the human's measurement pass. The numbers it prints are recorded
+/// above [`floor`] and are deliberately not turned into assertions: the
+/// derived `floor + 2` rule is the assertion, and a hard-coded count would rot
+/// the moment a label changes.
+#[test]
+#[ignore = "reports counts; run with --ignored --nocapture"]
+fn report_screen_text_counts() {
+    for (width, height, _slug, expected_class) in Harness::sizes() {
+        let size = egui::vec2(width, height);
+        let class = LayoutClass::from_width(width);
+        assert_eq!(
+            format!("{class:?}"),
+            expected_class,
+            "{width}×{height} must report {expected_class} under D-28, not {class:?}"
+        );
+
+        for theme in [ThemeChoice::Dark, ThemeChoice::Light] {
+            for case in &CASES {
+                let fixture = (case.fixture)();
+                let capture = Harness::render(&fixture, case.screen, size, theme);
+                println!(
+                    "{} {:?} {width}×{height} {class:?} {theme:?}: {} texts",
+                    fixture.name,
+                    case.screen,
+                    capture.texts.len()
+                );
+            }
+        }
+    }
+}
+
+/// Five screens, each exactly once, each with a signature.
+///
+/// This stops a later edit from deleting a screen from the matrix without
+/// failing; an empty signature list would also make a case unfalsifiable.
+#[test]
+fn the_matrix_covers_every_screen() {
+    assert_eq!(CASES.len(), 5, "FOUND-10 names five destinations");
+
+    let names = ["Projects", "Session", "Settings", "AgentChat", "FirstRun"];
+    let mut counts = [0usize; 5];
+    for case in &CASES {
+        let index = match case.screen {
+            Screen::Projects => 0,
+            Screen::Session => 1,
+            Screen::Settings => 2,
+            Screen::AgentChat => 3,
+            Screen::FirstRun => 4,
+        };
+        counts[index] += 1;
+        assert!(
+            !case.signatures.is_empty(),
+            "{:?} must declare at least one signature string",
+            case.screen
+        );
+    }
+
+    for (index, count) in counts.iter().enumerate() {
+        assert_eq!(
+            *count, 1,
+            "{:?} appears {count} times in CASES, expected exactly once",
+            names[index]
+        );
+    }
+}
+
+/// D-36's three session states each draw at desktop width.
+///
+/// `empty` has no session open, `mid_stream` has a turn in flight and
+/// `permission_pending` is blocked on a prompt. Each signature is visible text
+/// that only that state paints.
+///
+/// The empty state's minimum is one below the title-only floor, not two above
+/// it: the title-only `AgentChat` frame paints both a crumb (`Agent chat`) and
+/// a body (`AGENT CHAT`), while the session route paints no title crumb and
+/// exactly two body strings (`SESSION`, `No session is open.`). A route that
+/// stopped drawing falls to the bare shell and still fails this minimum.
+#[test]
+fn the_running_session_states_all_draw() {
+    let size = egui::vec2(1440.0, 900.0);
+    let theme = ThemeChoice::Dark;
+    let shell_floor = floor(size, theme);
+
+    for (fixture, signature, min) in [
+        (fixtures::empty(), "No session is open.", shell_floor - 1),
+        (
+            fixtures::mid_stream(),
+            "Add retries to the push path.",
+            shell_floor + 2,
+        ),
+        (
+            fixtures::permission_pending(),
+            "Run the test suite?",
+            shell_floor + 2,
+        ),
+    ] {
+        let case_name = format!("{} Session 1440×900 Desktop {theme:?}", fixture.name);
+        Harness::render(&fixture, Screen::Session, size, theme).assert_drew(
+            &case_name,
+            min,
+            &[signature],
+        );
+    }
+}
