@@ -241,34 +241,3 @@ fn view_button(button: &TopBarButton<'_>, colors: &Colors) -> egui::Button<'stat
         .stroke(Stroke::new(1.0, colors.border))
         .corner_radius(radius::CHIP)
 }
-
-/// Builds the breadcrumb for a session view.
-///
-/// Empty parts are dropped so the bar never shows `org / / page`.
-#[must_use]
-pub fn crumbs(parts: [Option<&str>; 3]) -> Vec<&str> {
-    parts
-        .into_iter()
-        .flatten()
-        .filter(|p| !p.is_empty())
-        .collect()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn empty_crumbs_are_dropped() {
-        assert_eq!(
-            crumbs([Some("code-galley"), None, Some("Fix sync")]),
-            vec!["code-galley", "Fix sync"]
-        );
-        assert_eq!(crumbs([Some("x"), Some(""), None]), vec!["x"]);
-    }
-
-    #[test]
-    fn a_single_crumb_is_the_current_page() {
-        assert_eq!(crumbs([None, None, Some("Smutje")]), vec!["Smutje"]);
-    }
-}

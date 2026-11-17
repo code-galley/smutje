@@ -15,7 +15,10 @@ use crate::{
     state::{ConnectionState, ContextTab, Dialog, MobileTab, NewProjectForm, NewSessionForm},
     task, theme,
     theme::{Colors, size, space},
-    ui::{primitives::StatusTone, sidebar, status_bar, top_bar},
+    ui::{
+        primitives::{self, StatusTone},
+        sidebar, status_bar, top_bar,
+    },
 };
 
 impl ClientApp {
@@ -112,13 +115,9 @@ impl ClientApp {
         let ctx = ui.ctx().clone();
         let colors = theme::colors(&ctx);
 
-        let project = self
-            .selected_project_meta()
-            .map_or_else(|| "no project".to_owned(), |project| project.name.clone());
-        let session = self
-            .selected_session_meta()
-            .map_or_else(|| "no session".to_owned(), |session| session.title.clone());
-        let crumbs = top_bar::crumbs([Some("smutje"), Some(&project), Some(&session)]);
+        let labels = self.crumb_labels();
+        let refs: Vec<&str> = labels.iter().map(String::as_str).collect();
+        let crumb_count = refs.len();
 
         let me = self.me.as_ref().map(|me| {
             let name = me.user.display_name.clone();
@@ -127,7 +126,7 @@ impl ClientApp {
         let participants = Self::participants(me.as_ref(), self.selected_session.is_some());
         let buttons = self.top_bar_buttons(narrow);
 
-        let action = top_bar::TopBar::new(&crumbs)
+        let action = top_bar::TopBar::new(&refs)
             .participants(&participants)
             .buttons(&buttons)
             .compact(narrow)
@@ -135,17 +134,51 @@ impl ClientApp {
 
         match action {
             Some(top_bar::TopBarAction::OpenPalette) => self.palette.open_fresh(),
-            // Any crumb before the session opens the sidebar, which is where
-            // projects and sessions are actually chosen.
-            Some(top_bar::TopBarAction::Crumb(_)) => {
-                self.left_open = true;
-                self.mobile_tab = MobileTab::Sessions;
+            // D-25: the breadcrumb is the only back path. The panel and tab
+            // state follow the Projects target — they are not the destination,
+            // and the tab must never assign `Screen`.
+            Some(top_bar::TopBarAction::Crumb(index)) => {
+                if let Some(screen) =
+                    self.router
+                        .crumb_target(index, crumb_count, self.selected_session.is_some())
+                {
+                    if screen == Screen::Projects {
+                        self.left_open = true;
+                        self.mobile_tab = MobileTab::Sessions;
+                    }
+                    self.router.go(screen);
+                }
             }
             Some(top_bar::TopBarAction::Button(index)) => {
                 self.run_top_bar_button(&ctx, index, narrow);
             }
             Some(top_bar::TopBarAction::Share) | None => {}
         }
+    }
+
+    /// The breadcrumb path to the current destination (D-25).
+    ///
+    /// The last label is the current page. Empty scopes are dropped, never
+    /// replaced by a placeholder word, so a bar with nothing selected reads
+    /// `smutje / Settings` rather than `smutje / no project / Settings`.
+    fn crumb_labels(&self) -> Vec<String> {
+        let screen_title = match self.router.screen() {
+            Screen::Session | Screen::Projects => None,
+            Screen::Settings => Some("Settings"),
+            Screen::AgentChat => Some("Agent chat"),
+            Screen::FirstRun => Some("First run"),
+        };
+        let mut labels = vec!["smutje".to_owned()];
+        if let Some(project) = self.selected_project_meta() {
+            labels.push(project.name.clone());
+        }
+        if let Some(session) = self.selected_session_meta() {
+            labels.push(session.title.clone());
+        }
+        if let Some(title) = screen_title {
+            labels.push(title.to_owned());
+        }
+        labels
     }
 
     /// The participants shown in the top bar's presence stack.
@@ -419,11 +452,13 @@ impl ClientApp {
             Some(sidebar::SidebarAction::SelectProject(index)) => {
                 if let Some(project) = self.projects.get(index).map(|project| project.id) {
                     self.select_project(&ctx, project);
+                    self.router.go(Screen::Projects);
                 }
             }
             Some(sidebar::SidebarAction::SelectSession(index)) => {
                 if let Some(session) = self.sessions.get(index).map(|session| session.id) {
                     self.select_session(&ctx, session);
+                    self.router.go(Screen::Session);
                 }
             }
             Some(sidebar::SidebarAction::NewProject) => self.open_new_project(),
@@ -508,19 +543,54 @@ impl ClientApp {
         // routes drawing the same widget slot would otherwise share scroll,
         // collapsing-header and text-edit state (D-24).
         ui.push_id(screen, |ui| match screen {
+            Screen::Projects => self.projects_route(ui),
+            Screen::Session => self.session_route(ui),
             Screen::Settings => self.settings_route(ui),
-            // The remaining four routes land in plan 02; keep today's behaviour
-            // behind them so nothing regresses in between.
-            Screen::Projects | Screen::Session | Screen::AgentChat | Screen::FirstRun => {
-                if self.selected_session.is_some() {
-                    self.session_view(ui);
-                } else if let Some(project) = self.selected_project_meta().cloned() {
-                    self.project_overview(ui, project);
-                } else {
-                    self.welcome_ui(ui);
-                }
-            }
+            Screen::AgentChat => self.agent_chat_route(ui),
+            Screen::FirstRun => self.first_run_route(ui),
         });
+    }
+
+    /// The project list, or the welcome screen when nothing is selected.
+    ///
+    /// A selected session no longer decides the body; the route does (D-24).
+    fn projects_route(&mut self, ui: &mut Ui) {
+        if let Some(project) = self.selected_project_meta().cloned() {
+            self.project_overview(ui, project);
+        } else {
+            self.welcome_ui(ui);
+        }
+    }
+
+    /// The open session, or the fact that none is open.
+    ///
+    /// The absence line is a fact, not a fabricated control (D-24).
+    fn session_route(&mut self, ui: &mut Ui) {
+        if self.selected_session.is_some() {
+            self.session_view(ui);
+        } else {
+            let colors = theme::colors(ui.ctx());
+            primitives::section_label(ui, "Session", &colors);
+            ui.label(
+                RichText::new("No session is open.")
+                    .small()
+                    .color(colors.text_muted),
+            );
+        }
+    }
+
+    /// Agent chat's route body. Phase 5 owns the content (D-26 lands the route
+    /// now); a title-only body is the honest minimum and invents no controls.
+    fn agent_chat_route(&mut self, ui: &mut Ui) {
+        let colors = theme::colors(ui.ctx());
+        primitives::section_label(ui, "Agent chat", &colors);
+    }
+
+    /// First run's route body. Phase 7 owns the content (D-26 lands the route
+    /// now); a title-only body is the honest minimum and invents no controls.
+    fn first_run_route(&mut self, ui: &mut Ui) {
+        let colors = theme::colors(ui.ctx());
+        primitives::section_label(ui, "First run", &colors);
     }
 
     fn welcome_ui(&mut self, ui: &mut Ui) {
@@ -1278,6 +1348,16 @@ impl ClientApp {
             kind: PaletteActionKind::Settings,
         });
         actions.push(PaletteAction {
+            label: "Agent chat".to_owned(),
+            hint: "screen".to_owned(),
+            kind: PaletteActionKind::AgentChat,
+        });
+        actions.push(PaletteAction {
+            label: "First run".to_owned(),
+            hint: "screen".to_owned(),
+            kind: PaletteActionKind::FirstRun,
+        });
+        actions.push(PaletteAction {
             label: "Move session to another executor".to_owned(),
             hint: "executor".to_owned(),
             kind: PaletteActionKind::Executors,
@@ -1329,6 +1409,8 @@ impl ClientApp {
             }
             PaletteActionKind::ToggleLeft => self.left_open = !self.left_open,
             PaletteActionKind::Settings => self.open_settings(),
+            PaletteActionKind::AgentChat => self.router.go(Screen::AgentChat),
+            PaletteActionKind::FirstRun => self.router.go(Screen::FirstRun),
             PaletteActionKind::Gallery => self.dialog = Dialog::Gallery,
             PaletteActionKind::Executors => self.open_executor_switcher(),
             PaletteActionKind::Logout => self.logout(),
@@ -1382,6 +1464,8 @@ enum PaletteActionKind {
     Sync,
     ToggleLeft,
     Settings,
+    AgentChat,
+    FirstRun,
     Gallery,
     Executors,
     Logout,
@@ -1438,4 +1522,236 @@ fn short_id(id: &str) -> String {
 fn nonempty(value: &str) -> Option<String> {
     let trimmed = value.trim();
     (!trimmed.is_empty()).then(|| trimmed.to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use chrono::Utc;
+    use smutje_protocol::{Message, MessageId, MessageRole, Part, PartId};
+
+    use super::*;
+    use crate::{
+        state::Dialog,
+        ui::{fixtures, test_harness::Harness},
+    };
+
+    /// One message that paints a known string, so a route capture can prove the
+    /// transcript survived a round trip.
+    fn text_message(text: &str) -> Message {
+        Message {
+            id: MessageId::from_uuid(uuid::Uuid::from_u128(11)),
+            session_id: SessionId::from_uuid(uuid::Uuid::from_u128(3)),
+            role: MessageRole::Assistant,
+            parts: vec![Part::Text {
+                id: PartId::from_uuid(uuid::Uuid::from_u128(12)),
+                text: text.to_owned(),
+            }],
+            author: None,
+            created_at: Utc::now(),
+        }
+    }
+
+    /// FOUND-01: every destination is a real screen that replaces the frame and
+    /// none of them floats as a window or dialog (D-24, D-26).
+    #[test]
+    fn every_route_replaces_the_frame() {
+        let root = egui::accesskit_root_id().accesskit_id();
+        for (screen, signatures) in [
+            (Screen::Projects, &["NO PROJECT SELECTED"][..]),
+            (Screen::Session, &["No session is open."][..]),
+            (Screen::Settings, &["SETTINGS", "Account & devices"][..]),
+            (Screen::AgentChat, &["AGENT CHAT"][..]),
+            (Screen::FirstRun, &["FIRST RUN"][..]),
+        ] {
+            let capture = Harness::render(
+                &fixtures::empty(),
+                screen,
+                egui::vec2(1440.0, 900.0),
+                theme::ThemeChoice::Dark,
+            );
+            // One is enough here: the text floor is FOUND-10's business and plan
+            // 07 pins measured per-size minimums. The signature half is what
+            // proves the route itself drew.
+            capture.assert_drew(&format!("{screen:?} route"), 1, signatures);
+
+            let tree = capture.tree.as_ref().expect("accesskit tree");
+            for (id, node) in &tree.nodes {
+                if id == &root {
+                    // egui's own root node is built as `Role::Window`; skipping
+                    // it is required, not cosmetic.
+                    continue;
+                }
+                assert!(
+                    !matches!(node.role(), egui::Role::Window | egui::Role::Dialog),
+                    "{screen:?} route drew a floating {:?} node ({id:?})",
+                    node.role()
+                );
+            }
+        }
+    }
+
+    /// D-24 made executable: navigating away and back leaves the session, its
+    /// stream and the composer draft untouched.
+    #[test]
+    fn the_session_route_keeps_the_stream_alive() {
+        let mut app = fixtures::empty().app();
+        app.selected_session = Some(SessionId::from_uuid(uuid::Uuid::from_u128(3)));
+        app.session
+            .messages
+            .push(text_message("streamed reply survives"));
+        app.composer = "half a thought".to_owned();
+
+        let mut harness = Harness::new(egui::vec2(1440.0, 900.0), theme::ThemeChoice::Dark);
+
+        app.router.go(Screen::Session);
+        let first = harness.settle(|ui| app.frame_ui(ui));
+        first.assert_drew("session route", 1, &["streamed reply survives"]);
+
+        app.router.go(Screen::Settings);
+        harness.settle(|ui| app.frame_ui(ui));
+
+        app.router.go(Screen::Session);
+        let second = harness.settle(|ui| app.frame_ui(ui));
+
+        assert_eq!(
+            app.session.messages.len(),
+            1,
+            "the session lost or gained a message across Settings"
+        );
+        assert_eq!(
+            app.composer, "half a thought",
+            "the composer draft did not survive the round trip"
+        );
+        second.assert_drew(
+            "session route after Settings",
+            1,
+            &["streamed reply survives"],
+        );
+    }
+
+    /// The reachability proof: selecting a session drives the same two calls the
+    /// sidebar arm performs, and the route the user chose is the one drawn.
+    #[test]
+    fn selecting_a_session_opens_the_session_screen() {
+        let mut app = fixtures::projects().app();
+        let session = app.sessions[0].id;
+
+        let capture =
+            Harness::new(egui::vec2(1440.0, 900.0), theme::ThemeChoice::Dark).settle(|ui| {
+                app.select_session(ui.ctx(), session);
+                app.router.go(Screen::Session);
+                app.frame_ui(ui);
+            });
+
+        assert_eq!(app.router.screen(), Screen::Session);
+        capture.assert_drew(
+            "session chosen from the sidebar",
+            1,
+            &["Fix sync push retries"],
+        );
+
+        // Projects: `select_project` early-returns on the already-selected
+        // project, so clear the selection first to exercise the same path a
+        // user's click takes.
+        let project = app.sessions[0].project_id;
+        app.selected_project = None;
+        let capture =
+            Harness::new(egui::vec2(1440.0, 900.0), theme::ThemeChoice::Dark).settle(|ui| {
+                app.select_project(ui.ctx(), project);
+                app.router.go(Screen::Projects);
+                app.frame_ui(ui);
+            });
+
+        assert_eq!(app.router.screen(), Screen::Projects);
+        capture.assert_drew("projects chosen from the sidebar", 1, &["code-galley"]);
+    }
+
+    /// The machine-checkable half of reachability: a destination with no palette
+    /// row cannot be reached by a user (FOUND-01).
+    #[test]
+    fn the_palette_lists_every_destination() {
+        let app = fixtures::empty().app();
+        let actions = app.palette_actions();
+
+        for label in ["Settings", "Agent chat", "First run"] {
+            let action = actions
+                .iter()
+                .find(|action| action.label == label)
+                .unwrap_or_else(|| {
+                    panic!(
+                        "the palette has no {label:?} row: {:?}",
+                        actions.iter().map(|a| &a.label).collect::<Vec<_>>()
+                    )
+                });
+            assert!(
+                !action.hint.is_empty(),
+                "{label:?} must carry a non-empty hint"
+            );
+        }
+    }
+
+    /// A palette row navigates to the destination it names, and lands on the
+    /// route rather than opening a dialog.
+    #[test]
+    fn the_palette_navigates_to_its_screen() {
+        let mut app = fixtures::empty().app();
+        let ctx = egui::Context::default();
+
+        app.run_palette(&ctx, PaletteActionKind::AgentChat);
+        assert_eq!(app.router.screen(), Screen::AgentChat);
+        assert_eq!(app.dialog, Dialog::None);
+
+        app.run_palette(&ctx, PaletteActionKind::FirstRun);
+        assert_eq!(app.router.screen(), Screen::FirstRun);
+
+        app.run_palette(&ctx, PaletteActionKind::Settings);
+        assert_eq!(app.router.screen(), Screen::Settings);
+    }
+
+    /// D-25: empty scopes are dropped from the path, never replaced by a
+    /// placeholder word. `fixtures::projects()` has a project selected and a
+    /// session listed but not open, so the three cases are distinct.
+    #[test]
+    fn the_crumb_path_omits_empty_scopes() {
+        let mut app = fixtures::empty().app();
+        app.router.go(Screen::Settings);
+        assert_eq!(
+            app.crumb_labels(),
+            vec!["smutje".to_owned(), "Settings".to_owned()]
+        );
+        assert!(
+            !app.crumb_labels()
+                .iter()
+                .any(|label| label == "no project" || label == "no session"),
+            "the path never carries a placeholder: {:?}",
+            app.crumb_labels()
+        );
+
+        let mut app = fixtures::projects().app();
+        app.router.go(Screen::Settings);
+        assert_eq!(
+            app.crumb_labels(),
+            vec![
+                "smutje".to_owned(),
+                "code-galley".to_owned(),
+                "Settings".to_owned()
+            ],
+            "a project but no open session is three labels"
+        );
+
+        // Select the session directly: this unit test needs no `Context`, and
+        // task 1 already proves the user path that does the same.
+        let session = app.sessions[0].id;
+        app.selected_session = Some(session);
+        assert_eq!(
+            app.crumb_labels(),
+            vec![
+                "smutje".to_owned(),
+                "code-galley".to_owned(),
+                "Fix sync push retries".to_owned(),
+                "Settings".to_owned()
+            ],
+            "an open session adds one label, not a placeholder"
+        );
+    }
 }
