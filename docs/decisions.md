@@ -1210,3 +1210,33 @@ through the class because that body owns the whole window.
     action row.
   - the `clamp()` widths in `ui_main.rs` / `ui_context.rs` — dialog and panel
     body widths derived from the space actually available.
+
+## 2026-11-17 — One diff vocabulary
+
+D-32 makes `ui/diff.rs` the only place a unified patch is parsed and painted.
+The row model is `DiffRow { kind, old_no, new_no, text }` over exactly five
+kinds — `Context`, `Add`, `Del`, `Hunk`, `File` — and there is no sixth.
+
+- **`Note` is gone.** The old kind carried two unrelated things:
+  `\ No newline at end of file` and the `N unchanged lines` placeholder. Both
+  are unnumbered `Context` rows now (`old_no` and `new_no` are `None`), and both
+  paint muted and italic. Dropping the row's `sign` field follows from the same
+  closure: the kind *is* the prefix, so a marker takes a space prefix where it
+  used to take `\` or `…`. The text still says what the row is.
+- **Hunk state is the remaining counts, not "the next `@@`".** A `@@ -a,b +c,d @@`
+  header sets the cursors to `a`/`c` and the remaining counts to `b`/`d`
+  (a missing count defaults to 1; `,0` is legal). Inside a hunk the first
+  character alone decides, because `-- foo` is a deletion of `- foo`, not a
+  `--- ` file header. When both counts reach zero the hunk is over, so a second
+  file numbers itself from its own header and cannot borrow the first file's
+  cursors.
+- **A binary patch stops.** `Binary files … differ` emits one `File` row and
+  the parser returns, so a binary patch never claims hunks. `diff --git`,
+  `index`, the extended headers, `--- `/`+++ `, `/dev/null` and any stray line
+  outside a hunk are `File` rows, never grey numbered context.
+- **`show_patch` is a convenience, not the API.** `parse` and `show` are the
+  row API D-32 fixes; the five present call sites take the one line
+  `show_patch(ui, text, compact, colors)`. The editor's hunk view (plan 05) owns
+  rows already, so it uses the row path and therefore paints no "more lines"
+  note — the truncation count comes from the parser, and compaction cannot
+  change it.

@@ -576,7 +576,7 @@ impl ClientApp {
                             .id_salt(("live-diff", &live.path))
                             .default_open(true)
                             .show(ui, |ui| {
-                                components::render_diff(
+                                crate::ui::diff::show_patch(
                                     ui,
                                     &live.patch,
                                     self.persisted.compact_diffs,
@@ -657,7 +657,7 @@ impl ClientApp {
                     .id_salt(("sync-diff", &file.path))
                     .default_open(true)
                     .show(ui, |ui| {
-                        components::render_diff(
+                        crate::ui::diff::show_patch(
                             ui,
                             &file.patch,
                             self.persisted.compact_diffs,

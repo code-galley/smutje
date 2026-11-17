@@ -8,7 +8,6 @@
 
 use egui::{Response, RichText, Ui};
 
-use crate::components;
 use crate::theme::{Colors, space};
 use crate::ui::primitives;
 
@@ -108,7 +107,7 @@ impl<'a> ToolCard<'a> {
             match self.body {
                 ToolCardBody::Diff { patch, compact } => {
                     ui.add_space(space::P8);
-                    components::render_diff(ui, patch, compact, colors);
+                    crate::ui::diff::show_patch(ui, patch, compact, colors);
                 }
                 ToolCardBody::Text(text) => {
                     ui.add_space(space::P8);
@@ -131,16 +130,7 @@ impl<'a> ToolCard<'a> {
 /// The header counts and the body must agree, so both read the same patch.
 #[must_use]
 pub fn count_changes(patch: &str) -> (u32, u32) {
-    let mut added = 0;
-    let mut removed = 0;
-    for line in components::parse_unified(patch) {
-        match line.kind {
-            components::DiffKind::Add => added += 1,
-            components::DiffKind::Del => removed += 1,
-            _ => {}
-        }
-    }
-    (added, removed)
+    crate::ui::diff::counts(&crate::ui::diff::parse(patch))
 }
 
 #[cfg(test)]

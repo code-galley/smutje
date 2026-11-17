@@ -15,6 +15,7 @@
 //! only [`Gallery`] is re-exported, because the shell opens it by name.
 
 pub mod composer;
+pub mod diff;
 pub mod executor_option;
 pub mod gallery;
 pub mod jj_log_item;
@@ -441,5 +442,54 @@ mod discipline {
                  `{retired}`; panel mounting must come from LayoutClass alone (D-28)"
             );
         }
+    }
+
+    /// FOUND-08: one parser and one painter, both in `ui/diff.rs`.
+    ///
+    /// The needles are assembled from fragments so this scan's own source
+    /// carries none of them whole, exactly as the scans above do. `ui/diff.rs`
+    /// is the one allowed home; anything else that reintroduces the old
+    /// vocabulary fails and names every offending `path:line`.
+    #[test]
+    fn only_the_diff_module_parses_patches() {
+        let needles = [
+            concat!("parse_", "unified"),
+            concat!("render_", "diff"),
+            concat!("Diff", "Line"),
+            concat!("compact_", "context"),
+        ];
+
+        let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let diff_module = src.join("ui").join("diff.rs");
+
+        // Self-match gate: this module lives inside the tree it walks, so its
+        // own source must carry zero whole needles.
+        let scan_source =
+            std::fs::read_to_string(src.join("ui").join("mod.rs")).expect("read ui/mod.rs");
+        for needle in needles {
+            assert_eq!(
+                scan_source.matches(needle).count(),
+                0,
+                "ui/mod.rs carries its own needle `{needle}` whole — rebuild it with concat!"
+            );
+        }
+
+        let mut offenders = Vec::new();
+        for file in rs_files_under(&src) {
+            if file == diff_module {
+                continue;
+            }
+            let source = std::fs::read_to_string(&file).expect("read src source");
+            for (index, line) in source.lines().enumerate() {
+                if needles.iter().any(|needle| line.contains(needle)) {
+                    offenders.push(format!("{}:{}: {}", file.display(), index + 1, line.trim()));
+                }
+            }
+        }
+        assert!(
+            offenders.is_empty(),
+            "only ui/diff.rs may parse or paint a patch; route this code through ui::diff:\n{}",
+            offenders.join("\n")
+        );
     }
 }
