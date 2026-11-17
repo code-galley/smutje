@@ -88,6 +88,19 @@ impl Gallery {
                 }
             });
             ui.add_space(space::SM);
+            let applied = theme::accent(ui.ctx());
+            ui.label(
+                RichText::new(format!("Accent: {}", applied.label()))
+                    .small()
+                    .color(colors.text_muted),
+            );
+            ui.horizontal_wrapped(|ui| {
+                for swatch in theme::AccentSwatch::ALL {
+                    let resolved = colors.with_accent(swatch, theme::is_dark(colors));
+                    accent_pair(ui, swatch, &resolved, swatch == applied, colors);
+                }
+            });
+            ui.add_space(space::SM);
             ui.horizontal_wrapped(|ui| {
                 StatusDot::new(StatusTone::Good, "online").show(ui, colors);
                 StatusDot::new(StatusTone::Waiting, "waiting for you").show(ui, colors);
@@ -478,6 +491,55 @@ fn swatch(ui: &mut Ui, name: &str, color: egui::Color32, colors: &Colors) {
             egui::StrokeKind::Inside,
         );
         ui.label(RichText::new(name).small().color(colors.text_muted));
+    });
+}
+
+/// One accent swatch for the palette row: the solid chip carrying its
+/// `accent_on` sample, the `accent_tint` block carrying its label ink, and
+/// the swatch name. The applied swatch is the only one with the strong
+/// border; the row is read-only in this phase (Phase 6 owns the control).
+fn accent_pair(
+    ui: &mut Ui,
+    swatch: theme::AccentSwatch,
+    resolved: &Colors,
+    current: bool,
+    colors: &Colors,
+) {
+    ui.vertical(|ui| {
+        let (chip, _) = ui.allocate_exact_size(egui::vec2(56.0, 28.0), egui::Sense::hover());
+        ui.painter()
+            .rect_filled(chip, theme::radius::CHIP, resolved.accent);
+        ui.painter().rect_stroke(
+            chip,
+            theme::radius::CHIP,
+            egui::Stroke::new(
+                1.0,
+                if current {
+                    colors.border_strong
+                } else {
+                    colors.border
+                },
+            ),
+            egui::StrokeKind::Inside,
+        );
+        ui.put(
+            chip.shrink(2.0),
+            egui::Label::new(RichText::new("Aa").small().color(resolved.accent_on)),
+        );
+
+        let (tint, _) = ui.allocate_exact_size(egui::vec2(56.0, 22.0), egui::Sense::hover());
+        ui.painter()
+            .rect_filled(tint, theme::radius::CHIP, resolved.accent_tint);
+        ui.put(
+            tint.shrink(2.0),
+            egui::Label::new(RichText::new("Aa").small().color(resolved.accent_tint_text)),
+        );
+
+        ui.label(RichText::new(swatch.label()).small().color(if current {
+            colors.text
+        } else {
+            colors.text_muted
+        }));
     });
 }
 

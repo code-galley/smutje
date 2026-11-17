@@ -521,7 +521,7 @@ pub const fn dark_syntax() -> Syntax {
         number: Color32::from_rgb(0xe9, 0xc4, 0x6a),
         string: Color32::from_rgb(0x74, 0xc6, 0x9d),
         comment: Color32::from_rgb(0x8a, 0x93, 0xa8),
-        line_number: Color32::from_rgb(0x6f, 0x7a, 0x93),
+        line_number: Color32::from_rgb(0x85, 0x91, 0xac),
         current_line: Color32::from_rgb(0x13, 0x1d, 0x33),
     }
 }
@@ -536,7 +536,7 @@ pub const fn light_syntax() -> Syntax {
         number: Color32::from_rgb(0x8a, 0x5a, 0x00),
         string: Color32::from_rgb(0x1f, 0x6b, 0x3a),
         comment: Color32::from_rgb(0x5f, 0x67, 0x78),
-        line_number: Color32::from_rgb(0x8a, 0x92, 0xa3),
+        line_number: Color32::from_rgb(0x5a, 0x62, 0x75),
         current_line: Color32::from_rgb(0xf2, 0xef, 0xe6),
     }
 }
@@ -802,8 +802,7 @@ pub fn type_scale(ctx: &egui::Context) -> TypeScale {
 pub fn apply(ctx: &egui::Context, choice: ThemeChoice, font_size: f32, accent: AccentSwatch) {
     ctx.data_mut(|data| data.insert_temp(accent_id(), accent));
 
-    let base = font_size.clamp(11.0, 16.0)
-        + if is_phone_width(ctx) { 1.0 } else { 0.0 };
+    let base = font_size.clamp(11.0, 16.0) + if is_phone_width(ctx) { 1.0 } else { 0.0 };
     let scale = TypeScale::new(base);
     ctx.data_mut(|data| data.insert_temp(scale_id(), scale));
 
@@ -1254,48 +1253,77 @@ mod tests {
     fn the_swatches_are_the_measured_hexes() {
         let rgb = Color32::from_rgb;
         let cases: [(AccentSwatch, bool, [Color32; 4]); 6] = [
-            (AccentSwatch::Rust, true, [
-                rgb(0xe0, 0x6a, 0x34),
-                rgb(0x22, 0x17, 0x0f),
-                rgb(0xe3, 0xc3, 0xb3),
-                rgb(0x0b, 0x12, 0x22),
-            ]),
-            (AccentSwatch::Rust, false, [
-                rgb(0xb7, 0x41, 0x0e),
-                rgb(0xfb, 0xed, 0xe4),
-                rgb(0x8a, 0x3a, 0x17),
-                Color32::WHITE,
-            ]),
-            (AccentSwatch::Ember, true, [
-                rgb(0xf0, 0x8a, 0x4b),
-                rgb(0x2a, 0x1a, 0x10),
-                rgb(0xf3, 0xc9, 0xb0),
-                rgb(0x0b, 0x12, 0x22),
-            ]),
-            (AccentSwatch::Ember, false, [
-                rgb(0xa8, 0x44, 0x18),
-                rgb(0xfb, 0xee, 0xe2),
-                rgb(0x7a, 0x30, 0x10),
-                Color32::WHITE,
-            ]),
-            (AccentSwatch::Clay, true, [
-                rgb(0xd9, 0x6a, 0x38),
-                rgb(0x2a, 0x16, 0x0c),
-                rgb(0xf0, 0xc4, 0xad),
-                rgb(0x0b, 0x12, 0x22),
-            ]),
-            (AccentSwatch::Clay, false, [
-                rgb(0x9c, 0x44, 0x18),
-                rgb(0xfa, 0xed, 0xe0),
-                rgb(0x76, 0x2f, 0x0d),
-                Color32::WHITE,
-            ]),
+            (
+                AccentSwatch::Rust,
+                true,
+                [
+                    rgb(0xe0, 0x6a, 0x34),
+                    rgb(0x22, 0x17, 0x0f),
+                    rgb(0xe3, 0xc3, 0xb3),
+                    rgb(0x0b, 0x12, 0x22),
+                ],
+            ),
+            (
+                AccentSwatch::Rust,
+                false,
+                [
+                    rgb(0xb7, 0x41, 0x0e),
+                    rgb(0xfb, 0xed, 0xe4),
+                    rgb(0x8a, 0x3a, 0x17),
+                    Color32::WHITE,
+                ],
+            ),
+            (
+                AccentSwatch::Ember,
+                true,
+                [
+                    rgb(0xf0, 0x8a, 0x4b),
+                    rgb(0x2a, 0x1a, 0x10),
+                    rgb(0xf3, 0xc9, 0xb0),
+                    rgb(0x0b, 0x12, 0x22),
+                ],
+            ),
+            (
+                AccentSwatch::Ember,
+                false,
+                [
+                    rgb(0xa8, 0x44, 0x18),
+                    rgb(0xfb, 0xee, 0xe2),
+                    rgb(0x7a, 0x30, 0x10),
+                    Color32::WHITE,
+                ],
+            ),
+            (
+                AccentSwatch::Clay,
+                true,
+                [
+                    rgb(0xd9, 0x6a, 0x38),
+                    rgb(0x2a, 0x16, 0x0c),
+                    rgb(0xf0, 0xc4, 0xad),
+                    rgb(0x0b, 0x12, 0x22),
+                ],
+            ),
+            (
+                AccentSwatch::Clay,
+                false,
+                [
+                    rgb(0x9c, 0x44, 0x18),
+                    rgb(0xfa, 0xed, 0xe0),
+                    rgb(0x76, 0x2f, 0x0d),
+                    Color32::WHITE,
+                ],
+            ),
         ];
         for (swatch, dark_flag, [accent, tint, tint_text, on]) in cases {
             let base = if dark_flag { dark() } else { light() };
             let palette = base.with_accent(swatch, dark_flag);
             assert_eq!(
-                (palette.accent, palette.accent_tint, palette.accent_tint_text, palette.accent_on),
+                (
+                    palette.accent,
+                    palette.accent_tint,
+                    palette.accent_tint_text,
+                    palette.accent_on
+                ),
                 (accent, tint, tint_text, on),
                 "{swatch:?} (dark={dark_flag}) is not the measured row"
             );
@@ -1362,8 +1390,7 @@ mod tests {
     #[test]
     fn every_swatch_clears_4_5_on_every_ground() {
         for swatch in AccentSwatch::ALL {
-            for (base, dark_flag, theme_name) in
-                [(dark(), true, "dark"), (light(), false, "light")]
+            for (base, dark_flag, theme_name) in [(dark(), true, "dark"), (light(), false, "light")]
             {
                 let palette = base.with_accent(swatch, dark_flag);
                 for (ground_name, ground) in [
@@ -1387,8 +1414,7 @@ mod tests {
     #[test]
     fn every_tint_pair_clears_4_5() {
         for swatch in AccentSwatch::ALL {
-            for (base, dark_flag, theme_name) in
-                [(dark(), true, "dark"), (light(), false, "light")]
+            for (base, dark_flag, theme_name) in [(dark(), true, "dark"), (light(), false, "light")]
             {
                 let palette = base.with_accent(swatch, dark_flag);
                 let ratio = contrast(palette.accent_tint_text, palette.accent_tint);
@@ -1406,8 +1432,7 @@ mod tests {
     #[test]
     fn accent_on_is_the_higher_contrast_ink() {
         for swatch in AccentSwatch::ALL {
-            for (base, dark_flag, theme_name) in
-                [(dark(), true, "dark"), (light(), false, "light")]
+            for (base, dark_flag, theme_name) in [(dark(), true, "dark"), (light(), false, "light")]
             {
                 let palette = base.with_accent(swatch, dark_flag);
                 let by_bg_app = contrast(base.bg_app, palette.accent);
@@ -1429,6 +1454,34 @@ mod tests {
                      contrast {ratio:.2} is below 4.5:1"
                 );
             }
+        }
+    }
+
+    /// The code gutter clears the floor on every ground it is drawn on, and
+    /// stays dimmer than a comment — the second half keeps a future "just
+    /// reuse the comment colour" shortcut from flattening the hierarchy.
+    #[test]
+    fn the_gutter_is_the_dimmest_syntax_colour() {
+        for (theme_name, colors, syntax) in [
+            ("dark", dark(), dark_syntax()),
+            ("light", light(), light_syntax()),
+        ] {
+            for (ground_name, ground) in [
+                ("bg_terminal", colors.bg_terminal),
+                ("bg_raised", colors.bg_raised),
+                ("current_line", syntax.current_line),
+            ] {
+                let ratio = contrast(syntax.line_number, ground);
+                assert!(
+                    ratio >= 4.5,
+                    "{theme_name}: line_number on {ground_name}: \
+                     contrast {ratio:.2} is below 4.5:1"
+                );
+            }
+            assert!(
+                luminance(syntax.line_number) < luminance(syntax.comment),
+                "{theme_name}: the gutter is not dimmer than a comment"
+            );
         }
     }
 }
