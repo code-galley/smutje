@@ -17,9 +17,9 @@ use crate::{
     platform,
     router::Router,
     state::{
-        ConnectionState, ContextTab, Dialog, FilesState, LoginState, MobileTab, NewProjectForm,
-        NewSessionForm, PaletteState, Persisted, QueuedMessage, STORAGE_KEY, SessionComposer,
-        SettingsState, SyncState, Toast, ToastKind,
+        BottomTab, ConnectionState, ContextTab, Dialog, FilesState, LoginState, MobileTab,
+        NewProjectForm, NewSessionForm, PaletteState, Persisted, QueuedMessage, STORAGE_KEY,
+        SessionComposer, SettingsState, SyncState, Toast, ToastKind,
     },
     task, theme,
 };
@@ -185,6 +185,12 @@ pub struct ClientApp {
     pub now: f64,
     /// Whether the persisted blob needs writing.
     pub dirty_persist: bool,
+    /// Whether the first frame has seeded the resizable panels (SESSION-08).
+    ///
+    /// One pass evicts the stale `PanelState`s and takes the open flags from
+    /// `Persisted`; after that the egui memory entry is the per-run cache and a
+    /// mid-run class change must not overwrite the user's current choice.
+    pub panels_seeded: bool,
 
     /// Reachability of the server.
     pub connection: ConnectionState,
@@ -293,6 +299,12 @@ pub struct ClientApp {
     pub right_tab: ContextTab,
     /// Bottom tab on narrow screens.
     pub mobile_tab: MobileTab,
+    /// Which view the bottom panel shows (SESSION-08).
+    ///
+    /// Volatile view state, like `right_tab`: the panel remembers whether it is
+    /// open per class, not which tab was selected, and `select_project` does not
+    /// reset `right_tab` either.
+    pub bottom_tab: BottomTab,
     /// Whether the left panel is expanded (desktop).
     pub left_open: bool,
     /// Whether the right panel is expanded (desktop).
@@ -369,6 +381,7 @@ impl ClientApp {
             probed: false,
             now: 0.0,
             dirty_persist: false,
+            panels_seeded: false,
             connection: ConnectionState::Unknown,
             health_pending: None,
             me: None,
@@ -412,6 +425,7 @@ impl ClientApp {
             executor: None,
             right_tab: ContextTab::Files,
             mobile_tab: MobileTab::Chat,
+            bottom_tab: BottomTab::Terminal,
             left_open: true,
             right_open: true,
             context_overlay_open: false,

@@ -7,6 +7,7 @@ use smutje_protocol::{FileEntry, ProjectId, SyncChange, SyncChangeStatus, SyncFi
 use crate::{
     app::ClientApp,
     reducer::short_time,
+    router::LayoutClass,
     state::{ContextTab, Dialog, SyncActionKind},
     task, theme,
     theme::{Colors, space},
@@ -109,7 +110,13 @@ impl ClientApp {
                     if compact {
                         self.context_overlay_open = false;
                     } else {
+                        // The desktop panel's collapsed state is a per-class
+                        // preference, so it writes through to `Persisted`. The
+                        // overlay's is view state — a fresh compact frame opens
+                        // closed — and stays volatile.
                         self.right_open = false;
+                        let layout = LayoutClass::from_width(ctx.viewport_rect().width());
+                        self.persist_open_flags(layout);
                     }
                 }
             });

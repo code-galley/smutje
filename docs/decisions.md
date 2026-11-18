@@ -1563,3 +1563,50 @@ plausible.
   exactly equals the query word; an unknown `/name` still falls through to the
   send path, because the server expands a leading-slash command with arguments
   itself.
+
+## 2026-11-18 — Panel geometry: `Persisted` is the truth, egui memory is a cache
+
+SESSION-08 / plan 04-07. Mounting the resizable panels with the size they had
+last time, and making a collapse survive a restart.
+
+- **The class is the id salt; the terminal also salts on its role.** `PanelState`
+  is keyed by `parent_ui.scope_id().with_salt(id_salt)`
+  (`egui-0.37.0/src/containers/panel.rs:974-976`), so a single id per panel let a
+  width dragged at Desktop decide what Compact opened at. `LayoutClass` derives
+  `Hash` (plan 06) precisely so it can be part of that tuple.
+- **`Persisted` beats a stale `PanelState` only because the first frame evicts
+  it.** eframe writes the whole egui `Memory` to disk every 30 s and reloads it,
+  and `Panel::outer_size` prefers a stored `PanelState` over `default_size`
+  (`panel.rs:1112-1125`) — so without the eviction a persisted value would never
+  apply on a machine that had ever dragged a panel (research Pitfall 9). The
+  eviction runs once, for every class and both roles, keyed by the same salt
+  helpers the panels mount with.
+- **The write-back is gated on `pointer.any_down()` and a >0.5 pt difference.**
+  A clamped frame — a window too small for the panel, a panel mid-animation — is
+  not something the user chose, and persisting it would silently shrink the saved
+  layout (T-04-21). `dirty_persist` is set on every write, because
+  `persist_if_dirty` is the only path to disk.
+- **A panel's frame shrinks to its content, so the body must fill it.** `Frame::show`
+  returns the content's rect, not the `max_rect`, so a short body collapsed the
+  terminal panel to `size_range.min` (measured: 120 px) no matter what
+  `default_size` said. `ui.set_min_height(ui.available_height())` in the panel
+  body is what makes the persisted height observable at all — the test that
+  could not see a 40 px difference is why this is recorded.
+- **`theme::terminal_height` is the initial `PanelLayout` value, not the runtime
+  default.** Reading it at the mount site would make `Persisted.terminal`
+  unreadable and the field dead; the role is used only to build the salt and to
+  document which §2.3 constant the initial value came from.
+- **`left_open` stays out of `PanelPrefs`, and `bottom_tab` stays volatile.**
+  SESSION-08's verbs are the context and bottom panels; the left panel was never
+  one of them. `bottom_tab` is view state like `right_tab`, and `select_project`
+  does not reset `right_tab` either, so it does not reset this one.
+- **The bottom panel has no Debug tab, and Problems names its scope.** There is
+  no debugger until spec Phase 8, and a tab that opens an empty pane is the lying
+  control the milestone's Out of Scope table rejects. The Problems list is built
+  only from `EditorTabState.diagnostics`, says "for open files", and is read-only
+  — the click-to-focus path belongs to the editor's own strip, where the target
+  is on screen.
+- **`severity_style` was widened, not copied.** It became `pub(crate)` so the
+  gutter and the Problems list share one severity-to-colour table; the
+  alternative (moving it and `severity_label` into `editor_util`) was the same
+  one edit with more churn.

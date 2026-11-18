@@ -2,16 +2,22 @@
 //! Main shell: top bar, status bar, sidebar, project overview, dialogs, palette.
 
 use egui::{
-    Align, CentralPanel, ComboBox, Context, Frame, Label, Layout, Panel, RichText, TextEdit,
-    TextStyle, Ui, Window,
+    Align, CentralPanel, ComboBox, Context, Frame, Label, Layout, Panel, RichText, ScrollArea,
+    TextEdit, TextStyle, Ui, Window,
 };
-use smutje_protocol::{CreateProjectRequest, CreateSessionRequest, Project, ProjectId, SessionId};
+use smutje_protocol::{
+    CreateProjectRequest, CreateSessionRequest, EditorSeverity, Project, ProjectId, SessionId,
+};
 
 use crate::{
     app::{ClientApp, FocusTarget},
+    editor_util,
     reducer::short_time,
     router::{LayoutClass, Screen},
-    state::{ConnectionState, ContextTab, Dialog, MobileTab, NewProjectForm, NewSessionForm},
+    state::{
+        BottomTab, ConnectionState, ContextTab, Dialog, EditorTabState, MobileTab, NewProjectForm,
+        NewSessionForm,
+    },
     task, theme,
     theme::{Colors, size, space},
     ui::{
@@ -33,6 +39,19 @@ impl ClientApp {
         let colors = theme::colors(&ctx);
         let layout = LayoutClass::from_width(ctx.viewport_rect().width());
         let compact = layout != LayoutClass::Desktop;
+
+        // First frame only. eframe writes the whole egui `Memory` to disk every
+        // 30 s and reloads it, so a `PanelState` from an earlier run — or from
+        // another class, since the class is part of the id — would otherwise
+        // outlive the process. `Panel::outer_size` prefers a stored state over
+        // `default_size` (`panel.rs:1115-1125`), so without this eviction the
+        // `Persisted` geometry would never apply on a machine that had ever
+        // dragged a panel and the field would look dead (research Pitfall 9).
+        if !self.panels_seeded {
+            self.evict_panel_states(ui);
+            self.seed_open_flags(layout);
+            self.panels_seeded = true;
+        }
 
         Panel::top("smutje-top")
             .exact_size(size::TOP_BAR)
@@ -95,19 +114,40 @@ impl ClientApp {
                 .show(ui, |ui| self.sidebar(ui));
         }
         if !compact && self.right_open {
-            Panel::right("smutje-right")
-                .default_size(size::CONTEXT_PANEL)
+            // The size comes from `Persisted` for the class in force. `Panel`
+            // still keeps its own `PanelState` per run; `Persisted` is the
+            // truth across restarts and the class is part of the id salt, so
+            // one width never decides another class's geometry (SESSION-08).
+            let stored = self.persisted.panels(layout).right;
+            let response = Panel::right(right_panel_salt(layout))
+                .default_size(stored)
                 .size_range(300.0..=760.0)
                 .resizable(true)
                 .frame(side_panel_frame(&colors))
                 .show(ui, |ui| self.context_panel(ui, false));
+            self.write_back_panel_size(
+                &ctx,
+                layout,
+                response.response.rect.width(),
+                stored,
+                |prefs, size| prefs.right = size,
+            );
         }
         // The terminal panel keeps its size and its `TERM` button at Compact:
         // dropping it there would leave the button toggling nothing. Only Phone
         // drops it, because the mobile tab bar already offers `Terminal`.
         if self.terminal.open {
-            Panel::bottom("smutje-terminal-panel")
-                .default_size(280.0)
+            // The role is part of the salt, not of the runtime default: §2.3
+            // gives the session's terminal 168 and the editor's 230, and the
+            // salt is what keeps the two sizes from sharing one `PanelState`.
+            // The default itself is always the `Persisted` value — reading
+            // `theme::terminal_height` here would make the persisted field
+            // unreadable and dead. The editor's terminal arrives with Phase 8;
+            // its salt is already distinct.
+            let role = theme::TerminalRole::Session;
+            let stored = self.persisted.panels(layout).terminal;
+            let response = Panel::bottom(terminal_panel_salt(layout, role))
+                .default_size(stored)
                 .size_range(120.0..=520.0)
                 .resizable(true)
                 .frame(
@@ -116,7 +156,22 @@ impl ClientApp {
                         .stroke(egui::Stroke::new(1.0, colors.border))
                         .inner_margin(theme::margin(space::P8)),
                 )
-                .show(ui, |ui| self.terminal_panel(ui));
+                .show(ui, |ui| {
+                    // A `Panel`'s frame shrinks to its content, so a short body
+                    // collapses a resizable panel to `size_range.min`
+                    // regardless of `default_size`. The bottom panel fills the
+                    // space it was given, which is what makes the persisted
+                    // height observable at all.
+                    ui.set_min_height(ui.available_height());
+                    self.bottom_panel(ui);
+                });
+            self.write_back_panel_size(
+                &ctx,
+                layout,
+                response.response.rect.height(),
+                stored,
+                |prefs, size| prefs.terminal = size,
+            );
         }
 
         if compact {
@@ -166,6 +221,167 @@ impl ClientApp {
                 )
                 .show(ui, |ui| self.central(ui));
         }
+    }
+
+    /// Takes both collapse flags from `Persisted` for the class in force.
+    ///
+    /// First frame only: a mid-run class change must not overwrite the user's
+    /// current choice, the same reasoning [`ClientApp::context_overlay_open`]
+    /// already documents for the compact overlay.
+    ///
+    /// `left_open` keeps its shipped default on purpose: it is not in
+    /// `PanelPrefs` because the left panel is not one of SESSION-08's three
+    /// verbs, and growing the struct here would be a different decision.
+    fn seed_open_flags(&mut self, layout: LayoutClass) {
+        let prefs = self.persisted.panels(layout);
+        self.right_open = prefs.right_open;
+        self.terminal.open = prefs.terminal_open;
+    }
+
+    /// Stores both collapse flags for `layout` and marks the blob dirty.
+    ///
+    /// Every toggle goes through here: a flag that changed on screen but not in
+    /// `Persisted` would flip back on the next launch, which is exactly the
+    /// defect SESSION-08 names. `dirty_persist` is what actually reaches disk
+    /// (`persist_if_dirty`).
+    pub(crate) fn persist_open_flags(&mut self, layout: LayoutClass) {
+        let right_open = self.right_open;
+        let terminal_open = self.terminal.open;
+        let prefs = self.persisted.panels_mut(layout);
+        prefs.right_open = right_open;
+        prefs.terminal_open = terminal_open;
+        self.dirty_persist = true;
+    }
+
+    /// Removes every class's and role's cached `PanelState`, once.
+    ///
+    /// Deliberately every class and both roles, not only the one in force: a
+    /// class change later in the run must also start from `Persisted`, and each
+    /// entry costs one map removal. The ids come from the same salt helpers the
+    /// panels mount with, so the eviction cannot miss a panel it means to clear
+    /// (T-04-22).
+    fn evict_panel_states(&mut self, ui: &Ui) {
+        let ctx = ui.ctx().clone();
+        for class in [
+            LayoutClass::Desktop,
+            LayoutClass::Compact,
+            LayoutClass::Phone,
+        ] {
+            let right = ui.scope_id().with(right_panel_salt(class));
+            ctx.data_mut(|data| data.remove::<egui::PanelState>(right));
+            for role in [theme::TerminalRole::Session, theme::TerminalRole::Editor] {
+                let terminal = ui.scope_id().with(terminal_panel_salt(class, role));
+                ctx.data_mut(|data| data.remove::<egui::PanelState>(terminal));
+            }
+        }
+    }
+
+    /// Writes an observed panel size into `Persisted`, but only during a drag.
+    ///
+    /// Both gates are load-bearing (T-04-21). `pointer.any_down()` is what keeps
+    /// a clamped frame — a window too small for the panel, or a panel
+    /// mid-animation — from being written back as if the user had chosen it, so
+    /// a narrow window can never silently shrink the saved size. The 0.5 point
+    /// threshold keeps float noise out. `dirty_persist` is what actually reaches
+    /// disk (`persist_if_dirty`), so a write without it would be lost.
+    fn write_back_panel_size(
+        &mut self,
+        ctx: &Context,
+        layout: LayoutClass,
+        observed: f32,
+        stored: f32,
+        store: fn(&mut crate::state::PanelPrefs, f32),
+    ) {
+        if !ctx.input(|input| input.pointer.any_down()) {
+            return;
+        }
+        if (observed - stored).abs() <= 0.5 {
+            return;
+        }
+        store(self.persisted.panels_mut(layout), observed);
+        self.dirty_persist = true;
+    }
+
+    /// The bottom panel: its two tabs, then the selected view.
+    ///
+    /// `selectable_label` is the chip: it carries egui's tab-like semantics and
+    /// is already keyboard reachable, so the strip invents no custom control.
+    /// The body is a `match`, not a scroll region that paints both, so the
+    /// chips and what is drawn cannot disagree (T-04-23).
+    fn bottom_panel(&mut self, ui: &mut Ui) {
+        let colors = theme::colors(ui.ctx());
+        ui.horizontal(|ui| {
+            for tab in [BottomTab::Terminal, BottomTab::Problems] {
+                if ui
+                    .selectable_label(self.bottom_tab == tab, tab.label())
+                    .clicked()
+                {
+                    self.bottom_tab = tab;
+                }
+            }
+        });
+        match self.bottom_tab {
+            BottomTab::Terminal => self.terminal_panel(ui),
+            BottomTab::Problems => self.problems_panel(ui, &colors),
+        }
+    }
+
+    /// Every open tab's diagnostics, ordered for the Problems list.
+    ///
+    /// Pure, so the aggregation and its ordering are unit-testable without a
+    /// frame. Severity first (through `editor_util::severity_rank`, the table the
+    /// gutter already sorts by), then path, then line: two files' errors group
+    /// ahead of any warning, and the list is stable between frames.
+    #[must_use]
+    pub fn problems_rows(
+        tabs: &std::collections::HashMap<String, EditorTabState>,
+    ) -> Vec<ProblemRow> {
+        let mut rows: Vec<ProblemRow> = tabs
+            .values()
+            .flat_map(|tab| {
+                tab.diagnostics.iter().map(|diagnostic| ProblemRow {
+                    path: tab.path.clone(),
+                    line: diagnostic.range.start.line as usize + 1,
+                    message: diagnostic.message.clone(),
+                    severity: diagnostic.severity,
+                })
+            })
+            .collect();
+        rows.sort_by(|left, right| {
+            editor_util::severity_rank(left.severity)
+                .cmp(&editor_util::severity_rank(right.severity))
+                .then_with(|| left.path.cmp(&right.path))
+                .then_with(|| left.line.cmp(&right.line))
+        });
+        rows
+    }
+
+    /// The Problems tab: every open file's diagnostics, or why there are none.
+    ///
+    /// The copy names the limitation — open files only — because nothing
+    /// aggregates project-wide diagnostics, and promising otherwise would be a
+    /// fabricated completeness. Read-only: focus handling belongs to the
+    /// editor's own problems strip, and a second click path here would be a
+    /// control whose target is off-screen in the panel's own tab.
+    fn problems_panel(&mut self, ui: &mut Ui, colors: &Colors) {
+        let rows = Self::problems_rows(&self.editor.tabs);
+        if rows.is_empty() {
+            hint(ui, "No diagnostics reported for open files.", colors);
+            return;
+        }
+        ScrollArea::vertical()
+            .id_salt("bottom-problems")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                for row in &rows {
+                    let (color, _) = crate::ui_editor::severity_style(row.severity, colors);
+                    ui.label(
+                        RichText::new(format!("{}:{} · {}", row.path, row.line, row.message))
+                            .small()
+                            .color(color),
+                    );
+                }
+            });
     }
 
     /// Draws the top bar from the shared component.
@@ -327,16 +543,19 @@ impl ClientApp {
             "LEFT" => self.left_open = !self.left_open,
             // At Compact the right panel is collapsed to its strip, so the
             // toggle drives the overlay; `right_open` stays untouched so a
-            // return to Desktop restores the user's own choice (D-29).
+            // return to Desktop restores the user's own choice (D-29). The
+            // Desktop toggle is a persisted preference, so it writes through.
             "RIGHT" => {
                 if layout == LayoutClass::Desktop {
                     self.right_open = !self.right_open;
+                    self.persist_open_flags(layout);
                 } else {
                     self.context_overlay_open = !self.context_overlay_open;
                 }
             }
             "TERM" => {
                 self.terminal.open = !self.terminal.open;
+                self.persist_open_flags(layout);
                 if self.terminal.open
                     && self.terminal.terminals.is_empty()
                     && let Some(project) = self.selected_project
@@ -1653,6 +1872,41 @@ fn short_id(id: &str) -> String {
     id.chars().take(8).collect()
 }
 
+/// One aggregated diagnostic row for the bottom panel's Problems tab.
+pub struct ProblemRow {
+    /// Project-relative path of the file the diagnostic belongs to.
+    pub path: String,
+    /// 1-based line, as a reader counts it.
+    pub line: usize,
+    /// The diagnostic's message.
+    pub message: String,
+    /// Severity, for colour and ordering.
+    pub severity: EditorSeverity,
+}
+
+/// The right context panel's id salt: the panel's name plus the device class.
+///
+/// `PanelState` is stored under `parent_ui.scope_id().with_salt(id_salt)`
+/// (`egui-0.37.0/src/containers/panel.rs:974-976`), so one id for every class
+/// would let a width dragged at Desktop decide what Compact opens at. The class
+/// is the salt; there is no second storage mechanism (SESSION-08).
+pub(crate) fn right_panel_salt(class: LayoutClass) -> (&'static str, LayoutClass) {
+    ("smutje-right", class)
+}
+
+/// The terminal panel's id salt: name, device class, and the role whose
+/// default height applies.
+///
+/// §2.3 gives the session's terminal 168 px and the editor's 230 px, so the role
+/// belongs in the salt as well as the class — otherwise the two roles would
+/// share one remembered height (research Pitfall 10).
+pub(crate) fn terminal_panel_salt(
+    class: LayoutClass,
+    role: theme::TerminalRole,
+) -> (&'static str, LayoutClass, theme::TerminalRole) {
+    ("smutje-terminal-panel", class, role)
+}
+
 fn nonempty(value: &str) -> Option<String> {
     let trimmed = value.trim();
     (!trimmed.is_empty()).then(|| trimmed.to_owned())
@@ -1661,11 +1915,13 @@ fn nonempty(value: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use chrono::Utc;
-    use smutje_protocol::{Message, MessageId, MessageRole, Part, PartId};
+    use smutje_protocol::{
+        EditorDiagnostic, Message, MessageId, MessageRole, Part, PartId, TextPosition, TextRange,
+    };
 
     use super::*;
     use crate::{
-        state::Dialog,
+        state::{Dialog, EditorTabState},
         ui::{fixtures, test_harness::Harness},
     };
 
@@ -2122,5 +2378,251 @@ mod tests {
                 capture.texts
             );
         }
+    }
+
+    /// SESSION-08: a panel's identity carries the device class, and the
+    /// terminal's also carries its role.
+    ///
+    /// `Id::unique` rather than the deprecated `Id::new`: the gate compiles this
+    /// module with `-D warnings`, and it hashes with fixed seeds, so the
+    /// comparison is stable across runs. The same-arguments assertions are what
+    /// stop a counter (or any non-deterministic source) standing in for a salt.
+    #[test]
+    fn the_panel_salts_differ_per_class_and_role() {
+        let desktop = egui::Id::unique(right_panel_salt(LayoutClass::Desktop));
+        let compact = egui::Id::unique(right_panel_salt(LayoutClass::Compact));
+        assert_eq!(
+            desktop,
+            egui::Id::unique(right_panel_salt(LayoutClass::Desktop)),
+            "the right panel's salt must be stable for one class"
+        );
+        assert_ne!(
+            desktop, compact,
+            "the right panel's id must carry the device class, or one class's \
+             drag would decide another's size"
+        );
+
+        let session = egui::Id::unique(terminal_panel_salt(
+            LayoutClass::Desktop,
+            theme::TerminalRole::Session,
+        ));
+        let editor = egui::Id::unique(terminal_panel_salt(
+            LayoutClass::Desktop,
+            theme::TerminalRole::Editor,
+        ));
+        assert_eq!(
+            session,
+            egui::Id::unique(terminal_panel_salt(
+                LayoutClass::Desktop,
+                theme::TerminalRole::Session,
+            )),
+            "the terminal panel's salt must be stable for one class and role"
+        );
+        assert_ne!(
+            session, editor,
+            "the terminal panel's id must carry the role, or the editor's 230 px \
+             would be rememberable as the session's height"
+        );
+        assert_ne!(
+            session,
+            egui::Id::unique(terminal_panel_salt(
+                LayoutClass::Compact,
+                theme::TerminalRole::Session,
+            )),
+            "the terminal panel's id must carry the device class too"
+        );
+    }
+
+    /// The eviction runs exactly once: a `PanelState` inserted after the first
+    /// frame survives the second.
+    ///
+    /// Asserting `panels_seeded` alone would prove only that a flag was set, so
+    /// this reaches the same context data the eviction clears: a state written
+    /// under a salted id after the first pass is still there after the second.
+    #[test]
+    fn a_second_frame_does_not_reseed() {
+        let mut app = fixtures::empty().app();
+        let ctx = egui::Context::default();
+        let probe = std::cell::Cell::new(None);
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            app.evict_panel_states(ui);
+            app.panels_seeded = true;
+            let id = ui.scope_id().with(terminal_panel_salt(
+                LayoutClass::Desktop,
+                theme::TerminalRole::Editor,
+            ));
+            ui.ctx().data_mut(|data| {
+                data.insert_persisted(
+                    id,
+                    egui::PanelState {
+                        outer_rect: egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(10.0, 10.0),
+                        ),
+                    },
+                );
+            });
+            probe.set(Some(id));
+        });
+        output.textures_delta.clear();
+        let id = probe.get().expect("the first pass ran");
+
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            if !app.panels_seeded {
+                app.evict_panel_states(ui);
+                app.panels_seeded = true;
+            }
+        });
+        output.textures_delta.clear();
+
+        let kept = ctx.data_mut(|data| data.get_persisted::<egui::PanelState>(id));
+        assert!(
+            kept.is_some(),
+            "the second frame evicted a PanelState — the seeding path must run \
+             once, or a drag later in the run would be undone on the next frame"
+        );
+    }
+
+    /// SESSION-08: a collapse is a per-class preference, not a constant.
+    ///
+    /// The toggle goes through the shipped control path
+    /// (`run_top_bar_button`), so this fails if the write-through is dropped
+    /// from the button rather than only from a helper. The Compact assertion is
+    /// the half that proves the write is keyed on the class in force.
+    #[test]
+    fn collapsing_the_terminal_is_remembered_per_class() {
+        let mut app = fixtures::empty().app();
+        let ctx = egui::Context::default();
+        let index = app
+            .top_bar_buttons(LayoutClass::Desktop)
+            .iter()
+            .position(|button| button.label == "TERM")
+            .expect("the desktop bar offers TERM");
+
+        app.run_top_bar_button(&ctx, index, LayoutClass::Desktop);
+
+        assert!(app.terminal.open, "the TERM toggle must open the panel");
+        assert!(
+            app.persisted.panels(LayoutClass::Desktop).terminal_open,
+            "the toggle must write through to the class in force"
+        );
+        assert!(
+            !app.persisted.panels(LayoutClass::Compact).terminal_open,
+            "a Desktop toggle must not touch Compact's preference"
+        );
+        assert!(
+            app.dirty_persist,
+            "the write-through must mark the blob dirty, or it never reaches disk"
+        );
+    }
+
+    /// The first frame takes both open flags from `Persisted`.
+    ///
+    /// A frame test cannot see this without a restart (it renders one app), so
+    /// the assertion is on the state the first `frame_ui` leaves behind: the
+    /// blob says collapsed, and the shell that seeded from it does too.
+    #[test]
+    fn the_initial_state_reads_the_blob() {
+        let mut app = fixtures::empty().app();
+        app.persisted.panels.desktop.right_open = false;
+        app.persisted.panels.desktop.terminal_open = true;
+        assert!(app.right_open, "the shipped default starts open");
+        assert!(!app.terminal.open, "the shipped default starts closed");
+
+        let ctx = egui::Context::default();
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1440.0, 900.0),
+                )),
+                ..Default::default()
+            },
+            |ui| app.frame_ui(ui),
+        );
+        output.textures_delta.clear();
+
+        assert!(
+            app.panels_seeded,
+            "1440×900 is Desktop, so the seeding path must have run"
+        );
+        assert!(
+            !app.right_open,
+            "the first frame must take the context panel's state from Persisted"
+        );
+        assert!(
+            app.terminal.open,
+            "the first frame must take the terminal's state from Persisted"
+        );
+    }
+
+    /// One diagnostic, so the aggregation tests read as data rather than
+    /// constructor noise.
+    fn diagnostic(
+        path: &str,
+        line: u32,
+        severity: smutje_protocol::EditorSeverity,
+        message: &str,
+    ) -> EditorDiagnostic {
+        EditorDiagnostic {
+            path: path.to_owned(),
+            range: TextRange {
+                start: TextPosition { line, character: 0 },
+                end: TextPosition { line, character: 4 },
+            },
+            severity,
+            message: message.to_owned(),
+            source: None,
+            code: None,
+        }
+    }
+
+    /// SESSION-08: the Problems list covers every open tab and orders errors
+    /// ahead of warnings.
+    ///
+    /// Two files with different severities: the ordering assertion is what
+    /// fails if the aggregation forgets `severity_rank` and returns the
+    /// HashMap's arbitrary order.
+    #[test]
+    fn problems_rows_aggregate_open_tabs() {
+        let mut tabs = std::collections::HashMap::new();
+        let mut warning_tab = EditorTabState::new("src/b.rs".to_owned(), String::new());
+        warning_tab.diagnostics.push(diagnostic(
+            "src/b.rs",
+            4,
+            EditorSeverity::Warning,
+            "unused import",
+        ));
+        let mut error_tab = EditorTabState::new("src/a.rs".to_owned(), String::new());
+        error_tab.diagnostics.push(diagnostic(
+            "src/a.rs",
+            11,
+            EditorSeverity::Error,
+            "mismatched types",
+        ));
+        tabs.insert("src/b.rs".to_owned(), warning_tab);
+        tabs.insert("src/a.rs".to_owned(), error_tab);
+
+        let rows = ClientApp::problems_rows(&tabs);
+
+        assert_eq!(rows.len(), 2, "every open tab's diagnostics must be listed");
+        assert_eq!(
+            rows[0].path, "src/a.rs",
+            "an error must sort ahead of a warning"
+        );
+        assert_eq!(rows[0].severity, EditorSeverity::Error);
+        assert_eq!(rows[0].line, 12, "the list is 1-based, as a reader counts");
+        assert_eq!(rows[0].message, "mismatched types");
+        assert_eq!(rows[1].path, "src/b.rs");
+    }
+
+    /// No open tabs means an empty list, not a fabricated row.
+    #[test]
+    fn an_empty_tab_set_has_no_rows() {
+        let tabs = std::collections::HashMap::new();
+        assert!(
+            ClientApp::problems_rows(&tabs).is_empty(),
+            "a client with no open tabs has no diagnostics to report"
+        );
     }
 }

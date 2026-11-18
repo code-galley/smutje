@@ -17,15 +17,18 @@
 //! contains no Compact size; plan 03's 899×900 and 800 px cases are the Compact
 //! coverage.
 
-use smutje_protocol::{EventPayload, PermissionDecision, SessionStatus};
+use smutje_protocol::{
+    EditorDiagnostic, EditorSeverity, EventPayload, PermissionDecision, SessionStatus,
+    TextPosition, TextRange,
+};
 
 use crate::{
     router::{LayoutClass, Screen},
-    state::MobileTab,
+    state::{BottomTab, EditorTabState, MobileTab},
     theme::ThemeChoice,
     ui::{
         fixtures::{self, Fixture},
-        test_harness::Harness,
+        test_harness::{self, Harness},
     },
 };
 
@@ -588,8 +591,7 @@ fn the_permission_answer_settles_the_card() {
     );
 }
 
-/// Two mounted session views must not share focus, scroll offset, or composer.
-///
+/// Two mounted session views must not share focus, scroll offset, or composer.///
 /// The frame harness disables egui's id-clash warning (`test_harness.rs`), so a
 /// missing salt fails **silently** and only a cross-instance assertion can see
 /// it. Both halves therefore compare the two apps against each other, never one
@@ -701,4 +703,274 @@ fn two_mounted_session_views_keep_focus_and_scroll_apart() {
             capture.texts
         );
     }
+}
+
+/// A mid-stream session whose terminal geometry is `(desktop, compact)`, open
+/// in **both** classes.
+///
+/// Both open flags are set because a closed terminal is not mounted at all, and
+/// two composers would then agree trivially — the comparison has to run in a
+/// layout where the panel exists (SESSION-08).
+fn app_with_terminal_heights(desktop: f32, compact: f32) -> crate::app::ClientApp {
+    let mut app = fixtures::mid_stream().app();
+    app.router.go(Screen::Session);
+    app.persisted.panels.desktop.terminal = desktop;
+    app.persisted.panels.compact.terminal = compact;
+    app.persisted.panels.desktop.terminal_open = true;
+    app.persisted.panels.compact.terminal_open = true;
+    // The first frame takes this from `Persisted` once the seeding path exists;
+    // setting it here keeps the fixture correct on its own, so the size test
+    // exercises the geometry and not the open flag.
+    app.terminal.open = true;
+    app
+}
+
+/// The y of the bottom panel's resize handle, i.e. the terminal's top edge.
+///
+/// `Capture::rect_of` keeps the *topmost* match, and the left and right panels
+/// are resizable too, so their splitters (which start near the top bar) would
+/// win. The bottom panel's edge is the *maximum* y among the splitters'
+/// centres. Reading it from AccessKit is exact: the handle egui registers is
+/// the rect a drag actually has to hit.
+fn bottom_panel_edge(capture: &test_harness::Capture) -> Option<f32> {
+    let tree = capture.tree.as_ref()?;
+    tree.nodes
+        .iter()
+        .filter(|(_, node)| node.role() == egui::Role::Splitter)
+        .filter_map(|(_, node)| node.bounds())
+        .map(|bounds| bounds.y0 as f32 + (bounds.y1 - bounds.y0) as f32 * 0.5)
+        .max_by(f32::total_cmp)
+}
+
+/// SESSION-08: the terminal opens at the size `Persisted` holds for the class
+/// in force.
+///
+/// Two persisted sizes that differ by a known amount, compared through one
+/// measured control, are the only shape that tells `default_size(prefs.terminal)`
+/// from a hardcoded constant: a constant (or a read that ignored `Persisted`)
+/// makes the two composers agree, and the 40 px assertion then fails. The
+/// Compact pair is what proves the read is **per class** rather than global —
+/// the desktop field changed and the compact field did not, so a composer
+/// difference there would mean one class's value leaked into another's.
+#[test]
+fn the_terminal_panel_opens_at_the_persisted_size() {
+    let desktop = egui::vec2(1440.0, 900.0);
+    let theme = ThemeChoice::Dark;
+
+    let mut short = app_with_terminal_heights(200.0, 260.0);
+    let short = Harness::render_with(desktop, theme, |ui| short.frame_ui(ui));
+    short.assert_drew("terminal at 200 px", 1, &["No terminals yet."]);
+    let mut tall = app_with_terminal_heights(240.0, 260.0);
+    let tall = Harness::render_with(desktop, theme, |ui| tall.frame_ui(ui));
+    tall.assert_drew("terminal at 240 px", 1, &["No terminals yet."]);
+
+    let top = |capture: &test_harness::Capture, which: &str| {
+        capture
+            .rect_of("Message")
+            .unwrap_or_else(|| panic!("{which}: the composer's TextInput is not in the frame"))
+            .min
+            .y
+    };
+    let short_top = top(&short, "terminal at 200 px");
+    let tall_top = top(&tall, "terminal at 240 px");
+    let moved = short_top - tall_top;
+    assert!(
+        (moved - 40.0).abs() <= 6.0,
+        "a 40 px taller terminal must push the composer up by 40 px, but it moved {moved:.1} px \
+         ({short_top:.1} -> {tall_top:.1}); a hardcoded default_size or a read that ignored \
+         Persisted moves it by 0"
+    );
+
+    // The same two blobs at Compact: only the desktop field differs, so this
+    // pair must NOT differ — that is what proves the read is per class.
+    let compact = egui::vec2(899.0, 900.0);
+    let mut short = app_with_terminal_heights(200.0, 260.0);
+    let short = Harness::render_with(compact, theme, |ui| short.frame_ui(ui));
+    let mut tall = app_with_terminal_heights(240.0, 260.0);
+    let tall = Harness::render_with(compact, theme, |ui| tall.frame_ui(ui));
+    let short_top = top(&short, "compact terminal");
+    let tall_top = top(&tall, "compact terminal");
+    assert!(
+        (short_top - tall_top).abs() < 0.5,
+        "the desktop terminal height leaked into Compact: the composer moved \
+         {:.1} px although the compact field was 260 in both blobs",
+        short_top - tall_top
+    );
+}
+
+/// SESSION-08/T-04-21: a real drag is what changes the saved size, and the
+/// next launch opens at it.
+///
+/// Plan 02's probe proved `Harness::drag` moves the shipped right-panel
+/// splitter, so the write-back can be driven through a real pointer gesture.
+/// Reopening is a **fresh** app built from the dragged blob: a fresh
+/// `PanelState` cache is what a relaunch actually has, and it is the only way
+/// to see that `Persisted` — not the memory entry — carried the size.
+#[test]
+fn a_dragged_size_is_persisted_and_reopened() {
+    let size = egui::vec2(1440.0, 900.0);
+    let theme = ThemeChoice::Dark;
+    let mut app = app_with_terminal_heights(168.0, 260.0);
+    let mut harness = Harness::new(size, theme);
+
+    let before = harness.settle(|ui| app.frame_ui(ui));
+    let before_composer = before
+        .rect_of("Message")
+        .expect("the composer's TextInput is not in the frame")
+        .min
+        .y;
+    let edge = bottom_panel_edge(&before).unwrap_or_else(|| {
+        panic!(
+            "the terminal panel registered no resize handle: {:?}",
+            before.texts
+        )
+    });
+
+    // Upwards grows a bottom panel.
+    let from = egui::pos2(size.x * 0.5, edge);
+    let to = from - egui::vec2(0.0, 50.0);
+    harness.drag(from, to, |ui| app.frame_ui(ui));
+
+    let dragged = app.persisted.panels(LayoutClass::Desktop).terminal;
+    assert!(
+        (dragged - 218.0).abs() <= 8.0,
+        "dragging the terminal's top edge up 50 px from 168 must persist about \
+         218, not {dragged:.1} — the write-back is gated on a real drag"
+    );
+    assert!(
+        app.dirty_persist,
+        "the write-back must mark the blob dirty, or persist_if_dirty never reaches disk"
+    );
+
+    // Relaunch: a fresh app, the dragged blob, no PanelState cache. The open
+    // flag comes from the blob too, via the first-frame seeding path.
+    let mut relaunched = fixtures::mid_stream().app();
+    relaunched.router.go(Screen::Session);
+    relaunched.persisted = app.persisted.clone();
+    let capture = Harness::render_with(size, theme, |ui| relaunched.frame_ui(ui));
+    let reopened_composer = capture
+        .rect_of("Message")
+        .expect("the composer's TextInput is not in the frame")
+        .min
+        .y;
+    assert!(
+        reopened_composer <= before_composer - 30.0,
+        "the relaunched shell opened at the old height: the composer is at \
+         {reopened_composer:.1} px, was {before_composer:.1} px before a 50 px drag"
+    );
+}
+
+/// SESSION-08: a collapsed context panel is not mounted at Desktop, and an open
+/// one is.
+///
+/// The negative half asserts the absence of the panel's **tab strip** (`FILES`),
+/// not of a body string: a culled body would pass a body assertion and still
+/// leave the panel mounted. Both apps take their flag from `Persisted`, so this
+/// also proves the first-frame read reaches the mount decision.
+#[test]
+fn a_collapsed_panel_is_not_mounted() {
+    let size = egui::vec2(1440.0, 900.0);
+    let theme = ThemeChoice::Dark;
+
+    let mut open = fixtures::mid_stream().app();
+    open.router.go(Screen::Session);
+    open.persisted.panels.desktop.right_open = true;
+    let open = Harness::render_with(size, theme, |ui| open.frame_ui(ui));
+    open.assert_drew("context panel open at Desktop", 1, &["FILES"]);
+
+    let mut collapsed = fixtures::mid_stream().app();
+    collapsed.router.go(Screen::Session);
+    collapsed.persisted.panels.desktop.right_open = false;
+    let collapsed = Harness::render_with(size, theme, |ui| collapsed.frame_ui(ui));
+    assert!(
+        !collapsed.texts.iter().any(|text| text.contains("FILES")),
+        "a collapsed context panel must not be mounted at Desktop: {:?}",
+        collapsed.texts
+    );
+}
+
+/// The bottom panel offers exactly Terminal and Problems, and the body follows
+/// the chip.
+///
+/// The negative half is what stops the chip strip being always-on chrome: with
+/// `Terminal` selected the Problems empty state must not paint. A `selectable_
+/// label` click is what switches them, so the same tab enum drives both.
+#[test]
+fn the_bottom_panel_offers_terminal_and_problems() {
+    let size = egui::vec2(1440.0, 900.0);
+    let theme = ThemeChoice::Dark;
+
+    let mut problems = app_with_terminal_heights(168.0, 260.0);
+    problems.bottom_tab = BottomTab::Problems;
+    let problems = Harness::render_with(size, theme, |ui| problems.frame_ui(ui));
+    problems.assert_drew(
+        "bottom panel: Problems",
+        1,
+        &[
+            "Terminal",
+            "Problems",
+            "No diagnostics reported for open files.",
+        ],
+    );
+
+    let mut terminal = app_with_terminal_heights(168.0, 260.0);
+    terminal.bottom_tab = BottomTab::Terminal;
+    let terminal = Harness::render_with(size, theme, |ui| terminal.frame_ui(ui));
+    terminal.assert_drew(
+        "bottom panel: Terminal",
+        1,
+        &["Terminal", "No terminals yet."],
+    );
+    assert!(
+        !terminal
+            .texts
+            .iter()
+            .any(|text| text.contains("No diagnostics")),
+        "the Problems empty state must not paint while Terminal is selected: {:?}",
+        terminal.texts
+    );
+}
+
+/// The Problems list is wired to the open tabs' diagnostics, not to a fixture.
+///
+/// This is the only test that proves the row's path, 1-based line and message
+/// come out of `EditorTabState.diagnostics` and reach the frame.
+#[test]
+fn the_problems_list_is_wired_to_the_open_tabs() {
+    let size = egui::vec2(1440.0, 900.0);
+    let theme = ThemeChoice::Dark;
+
+    let mut app = app_with_terminal_heights(168.0, 260.0);
+    app.bottom_tab = BottomTab::Problems;
+    let mut tab = EditorTabState::new(
+        "crates/sync/src/push.rs".to_owned(),
+        "fn push() {}".to_owned(),
+    );
+    tab.diagnostics.push(EditorDiagnostic {
+        path: "crates/sync/src/push.rs".to_owned(),
+        range: TextRange {
+            start: TextPosition {
+                line: 11,
+                character: 0,
+            },
+            end: TextPosition {
+                line: 11,
+                character: 6,
+            },
+        },
+        severity: EditorSeverity::Error,
+        message: "mismatched types".to_owned(),
+        source: None,
+        code: None,
+    });
+    app.editor
+        .tabs
+        .insert("crates/sync/src/push.rs".to_owned(), tab);
+
+    let capture = Harness::render_with(size, theme, |ui| app.frame_ui(ui));
+    capture.assert_drew(
+        "bottom panel: one diagnostic",
+        1,
+        &["crates/sync/src/push.rs:12 · mismatched types"],
+    );
 }

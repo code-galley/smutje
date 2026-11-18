@@ -1791,7 +1791,9 @@ fn line_of_char(text: &str, char_offset: usize) -> usize {
         .count()
 }
 
-fn severity_style(severity: EditorSeverity, colors: &Colors) -> (Color32, &'static str) {
+/// The one severity-to-colour table. The editor gutter and the bottom panel's
+/// Problems list both read it, so a second copy cannot drift from this one.
+pub(crate) fn severity_style(severity: EditorSeverity, colors: &Colors) -> (Color32, &'static str) {
     match severity {
         EditorSeverity::Error => (colors.danger, "×"),
         EditorSeverity::Warning => (colors.warning, "!"),
