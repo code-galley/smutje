@@ -587,3 +587,118 @@ fn the_permission_answer_settles_the_card() {
         capture.texts
     );
 }
+
+/// Two mounted session views must not share focus, scroll offset, or composer.
+///
+/// The frame harness disables egui's id-clash warning (`test_harness.rs`), so a
+/// missing salt fails **silently** and only a cross-instance assertion can see
+/// it. Both halves therefore compare the two apps against each other, never one
+/// against a constant.
+#[test]
+fn two_mounted_session_views_keep_focus_and_scroll_apart() {
+    use crate::app::FocusTarget;
+    use crate::ui::composer::composer_id;
+
+    let size = egui::vec2(1440.0, 900.0);
+
+    // ---- focus: a request to A lands on A's composer and not on B's.
+    let (mut a, mut b) = fixtures::two_session_apps();
+    let a_id = a.selected_session.expect("A selects a session");
+    let b_id = b.selected_session.expect("B selects a session");
+    a.request_focus(FocusTarget::SessionComposer);
+    let capture = Harness::render_with(size, ThemeChoice::Dark, |ui| {
+        ui.columns(2, |columns| {
+            a.session_view(&mut columns[0]);
+            b.session_view(&mut columns[1]);
+        });
+    });
+    let tree = capture
+        .tree
+        .as_ref()
+        .expect("the capture must carry an AccessKit tree");
+    assert_eq!(
+        tree.focus,
+        composer_id(Some(a_id)).accesskit_id(),
+        "the focus request must land on A's composer, not merely on a control \
+         whose label is \"Message\" — both mounted composers declare that label"
+    );
+    assert_ne!(
+        tree.focus,
+        composer_id(Some(b_id)).accesskit_id(),
+        "B's composer holds the focus A asked for: the two composers share an id"
+    );
+
+    // ---- scroll: the wheel moves the view it was sent to and leaves the other
+    // where it was. B starts pinned to the bottom (`stick_to_bottom`), so its
+    // "untouched" value is the one measured before the wheel, not zero.
+    let (mut a, mut b) = fixtures::two_session_apps_from(&fixtures::long_transcript());
+    let mut harness = Harness::new(size, ThemeChoice::Dark);
+    {
+        let mut draw = |ui: &mut egui::Ui| {
+            ui.columns(2, |columns| {
+                a.session_view(&mut columns[0]);
+                b.session_view(&mut columns[1]);
+            });
+        };
+        harness.settle(&mut draw);
+    }
+    let a_before = a.transcript.offset;
+    let b_before = b.transcript.offset;
+    assert!(
+        a_before > 0.0,
+        "the long transcript must overflow its viewport, or the wheel has \
+         nowhere to go: A's offset is {a_before}"
+    );
+
+    // Positive y: `MouseWheel.delta` is content motion, so this scrolls toward
+    // earlier content — away from the bottom the view starts pinned to.
+    {
+        let mut draw = |ui: &mut egui::Ui| {
+            ui.columns(2, |columns| {
+                a.session_view(&mut columns[0]);
+                b.session_view(&mut columns[1]);
+            });
+        };
+        harness.wheel(
+            egui::pos2(size.x * 0.25, size.y * 0.6),
+            egui::vec2(0.0, 240.0),
+            &mut draw,
+        );
+    }
+
+    assert!(
+        a.transcript.offset < a_before,
+        "the wheel over A's column did not move A: before {a_before}, after {}",
+        a.transcript.offset
+    );
+    assert!(
+        a.transcript.offset > 0.0,
+        "the wheel moved A all the way to the top — the test cannot tell a \
+         scroll from a collision at that offset"
+    );
+    assert_eq!(
+        b.transcript.offset, b_before,
+        "B moved although the wheel was sent to A: the two transcripts share \
+         their scroll offset"
+    );
+
+    // ---- drafts: each view paints its own buffer. The capture de-duplicates
+    // its texts, so presence is the strongest claim a set can support; the
+    // per-session draft round trip is proved in `app.rs`.
+    let (mut a, mut b) = fixtures::two_session_apps();
+    a.composer = "half a thought from A".to_owned();
+    b.composer = "half a thought from B".to_owned();
+    let capture = Harness::render_with(size, ThemeChoice::Dark, |ui| {
+        ui.columns(2, |columns| {
+            a.session_view(&mut columns[0]);
+            b.session_view(&mut columns[1]);
+        });
+    });
+    for text in ["half a thought from A", "half a thought from B"] {
+        assert!(
+            capture.texts.iter().any(|painted| painted == text),
+            "a mounted composer did not paint its own draft {text:?}: {:?}",
+            capture.texts
+        );
+    }
+}

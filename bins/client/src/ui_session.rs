@@ -5,7 +5,7 @@ use egui::{CollapsingHeader, Frame, Label, Panel, RichText, ScrollArea, Ui};
 use smutje_protocol::{MessageId, MessageRole, SessionStatus};
 
 use crate::{
-    app::ClientApp,
+    app::{ClientApp, FocusTarget},
     chat_stream::{MessageRef, Presentation, StreamItem, ToolRef, ToolResultRef},
     reducer::short_time,
     task, theme,
@@ -70,7 +70,10 @@ impl ClientApp {
                     self.pending_send_text = None;
                     if self.selected_session == Some(session_id) {
                         self.session.apply(response.event.payload);
-                        self.focus_composer = true;
+                        // A post that landed leaves the caret in the composer,
+                        // so the user can keep typing — the affordance the old
+                        // bool provided, now a named request.
+                        self.request_focus(FocusTarget::SessionComposer);
                     }
                 }
                 Err(error) => {
@@ -477,8 +480,13 @@ impl ClientApp {
         };
 
         let mut buffer = std::mem::take(&mut self.composer);
+        // Consume the app's one-shot request here, where the widget that will
+        // act on it is about to draw: a Focus button on another screen cannot
+        // move this caret.
+        let focus = self.take_focus(FocusTarget::SessionComposer);
         let action = crate::ui::composer::Composer::new(&mut buffer, &agent, &model)
             .session(self.selected_session)
+            .focus(focus)
             .suggestions(&candidates)
             .slash(crate::ui_main::slash_commands())
             .queued(&queued)
@@ -497,12 +505,9 @@ impl ClientApp {
             });
         }
 
-        // `handle_shortcuts` still sets this for the global Cmd/Ctrl+Enter
-        // until plan 05 deletes that path; it funnels into the same decision.
-        if self.send_requested {
-            self.send_requested = false;
-            self.submit_composer();
-        }
+        // `handle_shortcuts` no longer sets a send flag: the submit decision is
+        // composer-scoped, made by `ui::composer::classify` before the widget
+        // draws, and reported through `action.send` below.
 
         if action.send {
             // A `/name` this client owns runs here; anything else is text the
@@ -520,7 +525,7 @@ impl ClientApp {
         ui.add_space(space::P4);
         ui.horizontal(|ui| {
             if ui.button("Focus").clicked() {
-                self.focus_composer = true;
+                self.request_focus(FocusTarget::SessionComposer);
             }
             if self.send_pending.is_some() {
                 ui.spinner();

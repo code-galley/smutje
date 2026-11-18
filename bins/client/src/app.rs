@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 
 use eframe::CreationContext;
-use egui::{Context, Key, KeyboardShortcut, Modifiers};
+use egui::{Context, Key, Modifiers};
 use poll_promise::Promise;
 use smutje_protocol::{
     HealthResponse, MeResponse, Message, PermissionDecision, PostMessageResponse,
@@ -32,6 +32,41 @@ use crate::{
 /// started no turn (a project with no model configured still accepts the POST)
 /// becomes eligible again instead of being queued for the life of the session.
 pub const TURN_START_GRACE_SECS: f64 = 5.0;
+
+/// The widget a screen is asking to take keyboard focus.
+///
+/// A target, not a bool: a bool cannot say *which* mounted view it means, so
+/// with two session screens the last writer wins and both composers may take
+/// focus in the same frame (T-04-15). Each mounted view consumes only its own
+/// request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FocusTarget {
+    /// The open session's message composer.
+    SessionComposer,
+    /// The mention field, for an insert that must hand focus back.
+    ///
+    /// No screen produces it yet — the completion popup keeps its own focus —
+    /// but it names the second target this enum exists to distinguish, so a
+    /// consumer matches a list rather than a single-purpose flag.
+    #[allow(
+        dead_code,
+        reason = "named now so a mention insert and Phase 5's chat composer have a target to ask for"
+    )]
+    SessionMention,
+}
+
+/// One pending request for keyboard focus.
+///
+/// One-shot by construction: [`ClientApp::take_focus`] clears the slot when the
+/// matching target consumes it, so a screen that forgets cannot make it fire
+/// twice. `token` distinguishes successive requests for the same target.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FocusRequest {
+    /// The widget being asked for.
+    pub target: FocusTarget,
+    /// The value of [`ClientApp::focus_token`] when this request was issued.
+    pub token: u64,
+}
 
 /// What a submit does with the text in the composer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -214,10 +249,13 @@ pub struct ClientApp {
     pub editor: crate::state::EditorState,
     /// Terminal panel state.
     pub terminal: crate::state::TerminalState,
-    /// Request keyboard focus for the composer next frame.
-    pub focus_composer: bool,
-    /// Set by the send shortcut.
-    pub send_requested: bool,
+    /// The one-shot request asking a screen to take keyboard focus.
+    ///
+    /// `None` unless some control asked for it; [`ClientApp::take_focus`] is
+    /// the only reader, and it clears what it consumes.
+    pub focus: Option<FocusRequest>,
+    /// The token the next [`FocusRequest`] carries; bumped per request.
+    pub focus_token: u64,
     /// Text currently in flight, restored if sending fails.
     pub pending_send_text: Option<String>,
     /// Whether the text in flight came from the queue rather than the draft.
@@ -356,8 +394,8 @@ impl ClientApp {
             composers: HashMap::new(),
             editor: crate::state::EditorState::new(),
             terminal: crate::state::TerminalState::new(),
-            focus_composer: false,
-            send_requested: false,
+            focus: None,
+            focus_token: 0,
             pending_send_text: None,
             pending_send_from_queue: false,
             seen_checkpoint: None,
@@ -577,6 +615,39 @@ impl ClientApp {
         );
     }
 
+    /// Asks `target` to take keyboard focus on the frame it next draws.
+    ///
+    /// The request is stored, not acted on: the screen that owns the widget
+    /// consumes it with [`ClientApp::take_focus`], so a control on one screen
+    /// cannot move the caret on another.
+    pub fn request_focus(&mut self, target: FocusTarget) {
+        self.focus_token = self.focus_token.wrapping_add(1);
+        self.focus = Some(FocusRequest {
+            target,
+            token: self.focus_token,
+        });
+    }
+
+    /// Consumes a pending request for `target`, reporting whether one was here.
+    ///
+    /// One-shot: consuming clears the slot, so a screen that draws twice cannot
+    /// pull the same request twice.
+    pub fn take_focus(&mut self, target: FocusTarget) -> bool {
+        let Some(request) = self.focus else {
+            return false;
+        };
+        if request.target != target {
+            return false;
+        }
+        // The token is what tells one request from the next: it is issued by
+        // `request_focus` and can never exceed the counter that issued it, so a
+        // consumer that somehow reads a stale request still cannot act on a
+        // newer one.
+        debug_assert!(request.token <= self.focus_token);
+        self.focus = None;
+        true
+    }
+
     /// The one place that decides send versus queue for the active composer.
     ///
     /// Every keyboard and button path funnels here, so the decision exists once
@@ -654,7 +725,10 @@ impl ClientApp {
             self.pending_send_from_queue = from_queue;
             if !from_queue {
                 self.composer.clear();
-                self.focus_composer = true;
+                // A queued send has nothing to refocus — the buffer is already
+                // empty and the user is looking at the queue — so only a draft
+                // send asks for the caret back.
+                self.request_focus(FocusTarget::SessionComposer);
             }
         }
         self.send_pending = promise;
@@ -762,9 +836,7 @@ impl ClientApp {
         }
 
         let palette = !self.editor_text_focused(ctx)
-            && ctx.input_mut(|input| {
-                input.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, Key::K))
-            });
+            && ctx.input_mut(|input| input.consume_key(Modifiers::COMMAND, Key::K));
         if palette {
             if self.palette.open {
                 self.palette.open = false;
@@ -793,13 +865,9 @@ impl ClientApp {
             }
         }
 
-        let send = ctx.input_mut(|input| {
-            input.consume_key(Modifiers::COMMAND, Key::Enter)
-                || input.consume_key(Modifiers::CTRL, Key::Enter)
-        });
-        if send && self.selected_session.is_some() && !self.composer.trim().is_empty() {
-            self.send_requested = true;
-        }
+        // The submit shortcut is composer-scoped: `ui::composer::classify` owns
+        // Enter and runs only while the composer draws. A global consume here
+        // would also send while the user is typing in the editor.
     }
 
     /// Polls every outstanding promise and the live socket.

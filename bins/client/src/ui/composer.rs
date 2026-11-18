@@ -45,6 +45,11 @@ pub struct Composer<'a> {
     enabled: bool,
     /// The session this composer writes to; the only input to its id.
     session: Option<SessionId>,
+    /// Take keyboard focus on this frame.
+    ///
+    /// The caller consumes the app's one-shot request and hands the answer
+    /// here, so the widget never learns about `ClientApp`.
+    focus: bool,
     /// Mention candidates: the project paths this client has loaded.
     suggestions: &'a [String],
     /// The client-local `/` commands.
@@ -63,6 +68,7 @@ impl<'a> Composer<'a> {
             prompt_style: false,
             enabled: true,
             session: None,
+            focus: false,
             suggestions: &[],
             slash: &[],
         }
@@ -102,6 +108,16 @@ impl<'a> Composer<'a> {
         self
     }
 
+    /// Take keyboard focus on this frame.
+    ///
+    /// The caller consumes the app's one-shot focus request and hands the
+    /// answer here, so the widget does not know about `ClientApp`.
+    #[must_use]
+    pub const fn focus(mut self, focus: bool) -> Self {
+        self.focus = focus;
+        self
+    }
+
     /// The `@` mention candidates.
     ///
     /// Empty by default, so the gallery and every caller that has no loaded
@@ -131,6 +147,7 @@ impl<'a> Composer<'a> {
             prompt_style,
             enabled,
             session,
+            focus,
             suggestions,
             slash,
         } = self;
@@ -202,6 +219,12 @@ impl<'a> Composer<'a> {
                             |query| suggestions_for(query, suggestions, slash),
                         );
                     mention_open = out.is_open;
+                    // The caller has already consumed the app's one-shot focus
+                    // request; handing the answer in keeps this widget ignorant
+                    // of `ClientApp` and of which screen mounted it.
+                    if focus {
+                        out.text_edit.response.request_focus();
+                    }
                     out.text_edit.response.widget_info(|| {
                         egui::WidgetInfo::labeled(egui::Role::TextInput, enabled, "Message")
                     });
@@ -827,6 +850,37 @@ mod tests {
         total.send |= frame.send;
         total.pick_model |= frame.pick_model;
         total.pick_agent |= frame.pick_agent;
+    }
+
+    /// Cmd/Ctrl+Enter submits from the focused composer and inserts nothing.
+    ///
+    /// This is the composer-scoped replacement for the deleted app-level arm.
+    /// `Modifiers::COMMAND` is egui's logical "command" modifier: on non-macOS
+    /// `egui-winit` sets `command = ctrl`, so one event covers both platforms —
+    /// which is why `classify`'s `command || ctrl` clause is enough here.
+    #[test]
+    fn command_enter_submits_from_the_composer() {
+        let mut harness = Harness::new(SIZE, ThemeChoice::Dark);
+        let mut text = String::new();
+        let mut action = ComposerAction::default();
+        let mut draw = |ui: &mut egui::Ui| {
+            let colors = crate::theme::colors(ui.ctx());
+            let frame = Composer::new(&mut text, "build", "model").show(ui, &colors);
+            report(&mut action, frame);
+        };
+
+        focus_field(&mut harness, &mut draw);
+        harness.type_text("ship it", &mut draw);
+        harness.press_with(egui::Key::Enter, egui::Modifiers::COMMAND, &mut draw);
+
+        assert!(
+            action.send,
+            "Cmd/Ctrl+Enter in the focused composer must submit"
+        );
+        assert_eq!(
+            text, "ship it",
+            "the consumed key must not also insert a newline"
+        );
     }
 
     #[test]

@@ -10,7 +10,7 @@ use smutje_protocol::{
 use smutje_terminal::{CellStyle, TerminalScreen, decode_base64};
 
 use crate::{
-    app::ClientApp,
+    app::{ClientApp, FocusTarget},
     editor_util,
     state::{MobileTab, TerminalLinkState, TerminalTabState},
     task, theme,
@@ -301,7 +301,7 @@ impl ClientApp {
             self.composer.push_str("\n\n");
         }
         self.composer.push_str(&output);
-        self.focus_composer = true;
+        self.request_focus(FocusTarget::SessionComposer);
         self.mobile_tab = MobileTab::Chat;
     }
 
