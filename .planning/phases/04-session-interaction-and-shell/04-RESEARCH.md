@@ -865,22 +865,27 @@ EventPayload::PermissionResolved { request_id, decision, decided_by } => {
 
 **Every assumption above is a decision the milestone has not yet taken.** `A3` is the one that changes what a success criterion can mean, and `A1`/`A2` change the shape of two plans. Route them through a `checkpoint:human-verify` task before the plans lock, and write each outcome into `docs/decisions.md`.
 
-## Open Questions
+## Open Questions (RESOLVED)
+
+> Resolved at plan time. Each answer is the one the plans implement; the plan number is where it lands.
 
 1. **Does the phase pre-load subdirectories so `@` is useful on a fresh session?**
    - What we know: only `files.root` is fetched on project select; deeper paths require expanding a directory (`state.rs:305-330`).
    - What's unclear: whether one extra recursive fetch is acceptable scope (it is a client-side loop over `GET /tree`, N requests).
    - Recommendation: ship without it, and make the empty state name the limitation; add pre-loading only if the manual pass finds `@` unusable.
+   - **RESOLVED (plan 03):** no pre-loading. The candidate set is `editor_util::mention_paths` — the loaded tree plus the paths the session has touched — and the unmatched-`@` copy says "no **loaded** file matches", so the limitation is stated rather than papered over.
 
 2. **Does the editor's "send output to the agent" path need the queue too?**
    - What we know: `ui_terminal.rs:296-305` and `ui_editor.rs:750-760` write straight into `self.composer` and request focus, so they interact with the draft/queue split.
    - What's unclear: whether these should force a Send or leave the text as a draft.
    - Recommendation: write the draft, never auto-send — an action that silently spends a turn is worse than one extra keystroke.
+   - **RESOLVED (plans 04 and 05):** it writes the draft and calls `request_focus(FocusTarget::SessionComposer)`; nothing auto-sends, so the queue is never involved on that path.
 
 3. **Problems tab content scope.**
    - What we know: diagnostics exist per open editor tab (`state.rs:520`, aggregated from the LSP routes), nothing aggregates them.
    - What's unclear: whether the tab lists only open tabs' diagnostics (honest but partial) or needs a project-wide source that does not exist.
    - Recommendation: open tabs only, with "No diagnostics reported for open files." as the empty state, and no Debug tab.
+   - **RESOLVED (plan 07):** open tabs only, `problems_rows(&EditorState)` as the aggregation, the empty-state sentence naming open files, and no Debug tab — recorded in `docs/decisions.md` by plan 09.
 
 ## Environment Availability
 
