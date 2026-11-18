@@ -251,50 +251,257 @@ fn the_matrix_covers_every_screen() {
     }
 }
 
-/// D-36's five session states each draw at desktop width.
+/// One session state in SESSION-09's matrix: the fixture it renders, the
+/// strings only that state paints, the strings it must not paint, and whether
+/// its minimum is one below the title-only floor.
 ///
-/// `empty` has no session open, `mid_stream` has a turn in flight,
-/// `permission_pending` is blocked on a prompt, `compacted` carries a compaction
-/// marker at its anchored position, and `orphan_result` carries a result whose
-/// call is absent. Each signature is visible text that only that state paints;
-/// the two new states prove the marker is a row and an orphan is a row, rather
-/// than a banner and a hidden result.
-///
-/// The empty state's minimum is one below the title-only floor, not two above
-/// it: the title-only `AgentChat` frame paints both a crumb (`Agent chat`) and
-/// a body (`AGENT CHAT`), while the session route paints no title crumb and
-/// exactly two body strings (`SESSION`, `No session is open.`). A route that
-/// stopped drawing falls to the bare shell and still fails this minimum.
-#[test]
-fn the_running_session_states_all_draw() {
-    let size = egui::vec2(1440.0, 900.0);
-    let theme = ThemeChoice::Dark;
-    let shell_floor = floor(size, theme);
+/// `absent` is what makes a negative assertion possible in the same iteration
+/// as the positive one — the settled permission card's old "waiting" lie is the
+/// case it exists for.
+struct SessionState {
+    fixture: fn() -> Fixture,
+    signatures: &'static [&'static str],
+    absent: &'static [&'static str],
+    below_floor: bool,
+    /// Scroll toward earlier content before asserting at phone width.
+    ///
+    /// Only the compaction marker needs this: it sits *between* the user
+    /// message and the agent's reply (a Phase-3 assertion), and at 390×844 the
+    /// pinned-bottom transcript starts two thirds of the way into that reply,
+    /// so the marker is legitimately culled by the newest output. Scrolling
+    /// toward the top is the only way to see that the state still draws its
+    /// marker; the desktop cases never scroll.
+    phone_scroll: bool,
+}
 
-    for (fixture, signature, min) in [
-        (fixtures::empty(), "No session is open.", shell_floor - 1),
-        (
-            fixtures::mid_stream(),
-            "Add retries to the push path.",
-            shell_floor + 2,
-        ),
-        (
-            fixtures::permission_pending(),
-            "Run the test suite?",
-            shell_floor + 2,
-        ),
-        (fixtures::compacted(), "CONTEXT COMPACTED", shell_floor + 2),
-        (
-            fixtures::orphan_result(),
-            "RESULT WITHOUT A CALL",
-            shell_floor + 2,
-        ),
+/// The seven session states this phase closes over (SESSION-09, D-36).
+///
+/// Every signature is a string **only** that state paints, so the shared shell's
+/// chrome can never satisfy the assertion. Six are inside the transcript's
+/// visible region at the short viewport — the area opens pinned to the bottom
+/// (SESSION-07), so a row above the newest output is legitimately culled, and
+/// these are the rows that sit at or below it. The seventh, `compacted`, cannot
+/// be: its marker belongs *between* two messages, above the newest output, so
+/// its phone case scrolls toward the top first ([`SessionState::phone_scroll`]).
+///
+/// `permission_resolved` carries the phase's one negative: criterion 1's card
+/// must print the decision and, when the event carries no decider, the honest
+/// absence — never the old "waiting" copy that said an answered prompt was
+/// still blocked. `queued_message` names its author; `compacted` and
+/// `orphan_result` prove their marker and their orphan are rows.
+///
+/// `empty` is the only state whose minimum is `floor - 1`: the session route
+/// paints no title crumb while the title-only `AgentChat` frame paints both a
+/// crumb and a body, so the empty screen cannot beat the floor it helps define.
+/// Every other state must clear `floor + 2` — its own body plus a second line
+/// that state alone paints.
+const SESSION_STATES: [SessionState; 7] = [
+    SessionState {
+        fixture: fixtures::empty,
+        signatures: &["No session is open."],
+        absent: &[],
+        below_floor: true,
+        phone_scroll: false,
+    },
+    SessionState {
+        fixture: fixtures::mid_stream,
+        // The opening turn is culled at 390×844 (SESSION-07 pins the view to
+        // the bottom, so the oldest row legitimately scrolls out); the plan's
+        // assertion is on the newest output instead, which is the row a
+        // non-drawing state would actually lose.
+        signatures: &["Plan: retry thrice, then fail."],
+        absent: &[],
+        below_floor: false,
+        phone_scroll: false,
+    },
+    SessionState {
+        fixture: fixtures::permission_pending,
+        signatures: &["Run the test suite?"],
+        absent: &[],
+        below_floor: false,
+        phone_scroll: false,
+    },
+    SessionState {
+        fixture: fixtures::permission_resolved,
+        signatures: &["For this session by Ana"],
+        // Criterion 1's negative: an answered prompt is not "waiting".
+        absent: &["waiting"],
+        below_floor: false,
+        phone_scroll: false,
+    },
+    SessionState {
+        fixture: fixtures::queued_message,
+        signatures: &["Queued from Jonas"],
+        absent: &[],
+        below_floor: false,
+        phone_scroll: false,
+    },
+    SessionState {
+        fixture: fixtures::compacted,
+        signatures: &["CONTEXT COMPACTED"],
+        absent: &[],
+        below_floor: false,
+        // Between the user message and the reply, and therefore above the
+        // window a 390×844 transcript opens on; see the field's doc comment.
+        phone_scroll: true,
+    },
+    SessionState {
+        fixture: fixtures::orphan_result,
+        signatures: &["RESULT WITHOUT A CALL"],
+        absent: &[],
+        below_floor: false,
+        phone_scroll: false,
+    },
+];
+
+/// SESSION-09 / T-04-28: all seven session states draw at both ends of the
+/// width range, in both themes.
+///
+/// Twenty-eight cases: seven states × two sizes × two themes. The states added
+/// by this phase's plans — a settled permission card (plan 01) and a queued
+/// message (plan 04) — join the two Phase-3 states that had only ever run at
+/// desktop width (`compacted`, `orphan_result`). This is the only test that can
+/// catch a state which draws correctly at 1440 and falls apart at 390.
+///
+/// The minimum stays derived, never a hardcoded count: `floor(size, theme)`
+/// measures the title-only frame in the same pass, so a label change moves the
+/// floor with it and a state that silently stops drawing drops below. Measured
+/// distinct-text counts at the time of writing, as a **record** (the derived
+/// rule is the assertion):
+///
+/// ```text
+/// state                1440×900 Desktop        390×844 Phone
+/// empty                Dark 33   Light 33      Dark 14   Light 14
+/// mid_stream           Dark 61   Light 61      Dark 37   Light 37
+/// permission_pending   Dark 65   Light 65      Dark 35   Light 35
+/// permission_resolved  Dark 64   Light 64      Dark 34   Light 34
+/// queued_message       Dark 62   Light 62      Dark 37   Light 37
+/// compacted            Dark 65   Light 65      Dark 39   Light 39
+/// orphan_result        Dark 65   Light 65      Dark 35   Light 35
+/// ```
+///
+/// The title-only floor is 34 at 1440×900 and 15 at 390×844, so `empty` sits
+/// exactly on `floor` − 1 in both places (it paints no title crumb) and the
+/// other six clear `floor` + 2 by at least 17 at phone width. The phone counts
+/// are the pinned-bottom window; `compacted`'s is after the 400 pt scroll that
+/// surfaces its marker. None of these is asserted — a label change must move
+/// the derived floor, not fail a hardcoded count.
+#[test]
+fn the_session_states_draw_at_desktop_and_phone_width() {
+    for (width, height) in [(1440.0, 900.0), (390.0, 844.0)] {
+        let size = egui::vec2(width, height);
+        let class = LayoutClass::from_width(width);
+        for theme in [ThemeChoice::Dark, ThemeChoice::Light] {
+            // Once per (size, theme): the title-only route is the frame every
+            // session state must clear.
+            let shell_floor = floor(size, theme);
+            for state in &SESSION_STATES {
+                let fixture = (state.fixture)();
+                let case_name = format!(
+                    "{} Session {width}×{height} {class:?} {theme:?}",
+                    fixture.name
+                );
+                let min = if state.below_floor {
+                    shell_floor - 1
+                } else {
+                    shell_floor + 2
+                };
+                let capture = render_session(&fixture, size, theme, state.phone_scroll);
+                capture.assert_drew(&case_name, min, state.signatures);
+                for absent in state.absent {
+                    assert!(
+                        !capture.texts.iter().any(|text| text.contains(absent)),
+                        "{case_name}: the state must paint no {absent:?}: {:?}",
+                        capture.texts
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// Renders `fixture`'s session screen, optionally scrolling toward earlier
+/// content first.
+///
+/// `Harness::render` is the no-scroll case; the scroll exists for the one state
+/// whose signature sits above the window a short viewport opens on (see
+/// [`SessionState::phone_scroll`]). The settle pass is required before the
+/// wheel: a scroll area only consumes a delta for a rect it has already laid
+/// out, so the gesture sent on a fresh harness's first pass is dropped
+/// (`Harness::wheel`'s own contract).
+fn render_session(
+    fixture: &Fixture,
+    size: egui::Vec2,
+    theme: ThemeChoice,
+    scroll: bool,
+) -> Capture {
+    if !scroll {
+        return Harness::render(fixture, Screen::Session, size, theme);
+    }
+
+    let mut app = fixture.app();
+    app.router.go(Screen::Session);
+    let mut harness = Harness::new(size, theme);
+    harness.settle(|ui| app.frame_ui(ui));
+    harness.wheel(
+        egui::pos2(size.x * 0.5, size.y * 0.4),
+        egui::vec2(0.0, 400.0),
+        |ui| app.frame_ui(ui),
+    )
+}
+
+/// The session table names seven states, each exactly once, each with a
+/// signature.
+///
+/// The same guard shape as [`the_matrix_covers_every_screen`], for the states
+/// instead of the routes: without it a later edit could delete a state from
+/// `SESSION_STATES` and the 28-case loop would still pass on six. `empty` is
+/// allowed a second entry because it is the one fixture two different states
+/// may legitimately share; no other fixture may repeat, or the table would be
+/// painting the same screen twice under two names.
+#[test]
+fn the_table_covers_every_session_state() {
+    assert_eq!(
+        SESSION_STATES.len(),
+        7,
+        "SESSION-09 names seven session states: empty, mid_stream, \
+         permission_pending, permission_resolved (plan 01), queued_message \
+         (plan 04), compacted, orphan_result"
+    );
+
+    let mut names: Vec<&str> = Vec::new();
+    for state in &SESSION_STATES {
+        let fixture = (state.fixture)();
+        assert!(
+            !state.signatures.is_empty(),
+            "{} must declare at least one signature string, or its case is \
+             unfalsifiable (T-04-28)",
+            fixture.name
+        );
+        names.push(fixture.name);
+    }
+
+    for name in &names {
+        let repeats = names.iter().filter(|other| *other == name).count();
+        assert!(
+            repeats == 1 || *name == "empty",
+            "{name} appears {repeats} times in SESSION_STATES, expected exactly \
+             once (only `empty` may repeat): {names:?}"
+        );
+    }
+
+    for required in [
+        "permission_resolved",
+        "queued_message",
+        "permission_pending",
+        "mid_stream",
+        "compacted",
+        "orphan_result",
+        "empty",
     ] {
-        let case_name = format!("{} Session 1440×900 Desktop {theme:?}", fixture.name);
-        Harness::render(&fixture, Screen::Session, size, theme).assert_drew(
-            &case_name,
-            min,
-            &[signature],
+        assert!(
+            names.contains(&required),
+            "the phase-4 session table must keep {required:?}: {names:?}"
         );
     }
 }
