@@ -172,6 +172,77 @@ pub fn rank_files(pattern: &str, candidates: &[String]) -> Vec<String> {
         .collect()
 }
 
+/// Every file path the client has loaded for the project, sorted and deduped.
+///
+/// One walk serves both callers: the editor's file finder and the composer's
+/// `@` mention list. The tree is loaded lazily, so this is what the client
+/// *has*, not what the repository holds — the mention copy says so.
+#[must_use]
+pub fn project_paths(files: &crate::state::FilesState) -> Vec<String> {
+    fn walk(
+        entries: &[smutje_protocol::FileEntry],
+        dirs: &std::collections::HashMap<String, smutje_protocol::FileTree>,
+        out: &mut Vec<String>,
+    ) {
+        for entry in entries {
+            if entry.is_dir {
+                if let Some(tree) = dirs.get(&entry.path) {
+                    walk(&tree.entries, dirs, out);
+                }
+            } else {
+                out.push(entry.path.clone());
+            }
+        }
+    }
+    let mut paths = Vec::new();
+    if let Some(root) = &files.root {
+        walk(&root.entries, &files.dirs, &mut paths);
+    }
+    paths.sort();
+    paths.dedup();
+    paths
+}
+
+/// The `@` mention candidates for a session.
+///
+/// The loaded project tree plus the paths this session has actually touched: a
+/// file the agent just edited is mentionable even when its directory was never
+/// expanded in the tree. Both inputs are plain [`FilesState`](crate::state::FilesState)
+/// and [`SessionState`](crate::reducer::SessionState) data, so this needs no
+/// window and no frame.
+///
+/// The screen that feeds the composer is wired in the next plan of this phase;
+/// until then the binary target has no caller, and the crate builds with
+/// `-D warnings`.
+#[must_use]
+#[allow(dead_code)]
+pub fn mention_paths(
+    files: &crate::state::FilesState,
+    session: &crate::reducer::SessionState,
+) -> Vec<String> {
+    let mut paths = project_paths(files);
+
+    // A live diff means the agent has written the file this turn.
+    paths.extend(session.live_diffs.keys().cloned());
+
+    // The edit family names its target as `input.path`; a file the agent read
+    // or wrote is a file the viewer is likely to mention next.
+    for message in &session.messages {
+        for part in &message.parts {
+            if let smutje_protocol::Part::ToolCall { tool, input, .. } = part
+                && matches!(tool.as_str(), "read" | "edit" | "write")
+                && let Some(path) = input.get("path").and_then(serde_json::Value::as_str)
+            {
+                paths.push(path.to_owned());
+            }
+        }
+    }
+
+    paths.sort();
+    paths.dedup();
+    paths
+}
+
 /// Key bytes sent to the terminal for non-text keys.
 #[must_use]
 pub fn terminal_key_bytes(key: egui::Key, modifiers: egui::Modifiers) -> Option<Vec<u8>> {
@@ -328,6 +399,105 @@ mod tests {
         let ranked = rank_files("buf", &candidates);
         assert_eq!(ranked.first().map(String::as_str), Some("buffer.rs"));
         assert!(rank_files("zzz", &candidates).is_empty());
+    }
+
+    /// A `FileEntry` for a path whose last component is its name.
+    fn entry(path: &str, is_dir: bool) -> smutje_protocol::FileEntry {
+        smutje_protocol::FileEntry {
+            path: path.to_owned(),
+            name: path.rsplit('/').next().unwrap_or(path).to_owned(),
+            is_dir,
+            size: 0,
+        }
+    }
+
+    /// A file tree with `README.md` at the root and one loaded directory.
+    fn loaded_files() -> crate::state::FilesState {
+        let mut dirs = std::collections::HashMap::new();
+        dirs.insert(
+            "src".to_owned(),
+            smutje_protocol::FileTree {
+                path: "src".to_owned(),
+                entries: vec![entry("src/main.rs", false)],
+            },
+        );
+        crate::state::FilesState {
+            root: Some(smutje_protocol::FileTree {
+                path: String::new(),
+                entries: vec![entry("src", true), entry("README.md", false)],
+            }),
+            dirs,
+            ..crate::state::FilesState::default()
+        }
+    }
+
+    #[test]
+    fn project_paths_walks_the_loaded_tree_once() {
+        assert_eq!(
+            project_paths(&loaded_files()),
+            vec!["README.md".to_owned(), "src/main.rs".to_owned()]
+        );
+        assert!(
+            project_paths(&crate::state::FilesState::default()).is_empty(),
+            "an unloaded tree has no paths, and must not panic"
+        );
+    }
+
+    #[test]
+    fn mention_paths_adds_what_the_session_touched() {
+        let mut session = crate::reducer::SessionState::default();
+        session.live_diffs.insert(
+            "docs/decisions.md".to_owned(),
+            crate::reducer::LiveDiff {
+                path: "docs/decisions.md".to_owned(),
+                patch: String::new(),
+                additions: 1,
+                deletions: 0,
+            },
+        );
+        session.messages.push(smutje_protocol::Message {
+            id: smutje_protocol::MessageId::from_uuid(uuid::Uuid::from_u128(1)),
+            session_id: smutje_protocol::SessionId::from_uuid(uuid::Uuid::from_u128(2)),
+            role: smutje_protocol::MessageRole::Assistant,
+            parts: vec![
+                // Already in the loaded tree: it must not appear twice.
+                smutje_protocol::Part::ToolCall {
+                    id: smutje_protocol::PartId::from_uuid(uuid::Uuid::from_u128(3)),
+                    call_id: "call-1".to_owned(),
+                    tool: "read".to_owned(),
+                    input: serde_json::json!({ "path": "src/main.rs" }),
+                },
+                // Never loaded: the agent wrote it, so it is mentionable.
+                smutje_protocol::Part::ToolCall {
+                    id: smutje_protocol::PartId::from_uuid(uuid::Uuid::from_u128(4)),
+                    call_id: "call-2".to_owned(),
+                    tool: "write".to_owned(),
+                    input: serde_json::json!({ "path": "crates/sync/src/push.rs" }),
+                },
+                // A tool outside the edit family contributes nothing.
+                smutje_protocol::Part::ToolCall {
+                    id: smutje_protocol::PartId::from_uuid(uuid::Uuid::from_u128(5)),
+                    call_id: "call-3".to_owned(),
+                    tool: "bash".to_owned(),
+                    input: serde_json::json!({ "path": "should-not-appear.rs" }),
+                },
+            ],
+            author: None,
+            created_at: chrono::Utc::now(),
+        });
+
+        let paths = mention_paths(&loaded_files(), &session);
+        assert_eq!(
+            paths,
+            vec![
+                "README.md".to_owned(),
+                "crates/sync/src/push.rs".to_owned(),
+                "docs/decisions.md".to_owned(),
+                "src/main.rs".to_owned(),
+            ],
+            "the merged list is sorted and de-duplicated"
+        );
+        assert!(!paths.iter().any(|path| path == "should-not-appear.rs"));
     }
 
     #[test]
