@@ -135,10 +135,17 @@ impl<'a> Avatar<'a> {
     }
 
     /// Paints the badge and returns its response for hover and click.
+    ///
+    /// The node is a `Label`, not a `Button`: a badge has no click action, so
+    /// declaring it a button put a 24–28 px "control" on the phone session
+    /// screen that a thumb was never meant to hit (SESSION-09's walk reported
+    /// it). `Role::Label` keeps the accessible name — a screen reader still
+    /// announces who the badge is — and `Sense::hover` keeps the hover text the
+    /// presence stack attaches.
     pub fn show(self, ui: &mut Ui, colors: &Colors) -> Response {
         let (rect, response) =
-            ui.allocate_exact_size(vec2(self.diameter, self.diameter), egui::Sense::click());
-        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, self.label));
+            ui.allocate_exact_size(vec2(self.diameter, self.diameter), egui::Sense::hover());
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, self.label));
         let painter = ui.painter();
         painter.circle_filled(rect.center(), self.diameter / 2.0, self.fill);
         painter.circle_stroke(
@@ -323,6 +330,23 @@ fn pill_body(ui: &mut Ui, tone: StatusTone, text: &str, colors: &Colors) -> Resp
             });
         })
         .response
+}
+
+/// The minimum size a thumb-reachable control gets at this width.
+///
+/// `docs/ui-design.md` §2.3's 44 px phone target, or `Vec2::ZERO` above the
+/// 600 px boundary, where a control keeps the size its class gives it. It is
+/// the companion of the `interact_size` step in [`crate::theme::apply`]: that
+/// one covers the stock widgets, this one covers the controls the phone walk
+/// finds below the floor — a `.small_button`, a hand-painted rect, a scrolled
+/// overlay (SESSION-09).
+#[must_use]
+pub fn touch_min_size(ui: &Ui) -> egui::Vec2 {
+    if theme::is_phone_width(ui.ctx()) {
+        vec2(size::TOUCH_TARGET, size::TOUCH_TARGET)
+    } else {
+        egui::Vec2::ZERO
+    }
 }
 
 /// A keyboard hint such as `Ctrl K`.

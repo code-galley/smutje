@@ -10,6 +10,7 @@ use crate::{
     reducer::short_time,
     task, theme,
     theme::Colors,
+    theme::size,
     theme::space,
     ui::{
         permission_prompt::PermissionPrompt,
@@ -219,15 +220,36 @@ impl ClientApp {
                     );
                 }
                 if narrow {
-                    if ui.small_button("↻").on_hover_text("Reconnect").clicked() {
+                    // SESSION-09/T-04-27: the small class gives a button no
+                    // minimum, so a thumb cannot reliably hit it, and a glyph
+                    // is not an accessible name. Both are fixed here, at the
+                    // two controls the phone header carries.
+                    let reconnect = ui
+                        .add(
+                            egui::Button::new("↻")
+                                .small()
+                                .min_size(primitives::touch_min_size(ui)),
+                        )
+                        .on_hover_text("Reconnect");
+                    reconnect.widget_info(|| {
+                        egui::WidgetInfo::labeled(egui::Role::Button, true, "Reconnect")
+                    });
+                    if reconnect.clicked() {
                         let ctx = ui.ctx().clone();
                         self.live
                             .reconnect(&ctx, &self.api.base, &self.api.token, self.now);
                     }
-                    if ui
-                        .small_button("↻")
-                        .on_hover_text("Reload messages")
-                        .clicked()
+                    let reload = ui
+                        .add(
+                            egui::Button::new("↻")
+                                .small()
+                                .min_size(primitives::touch_min_size(ui)),
+                        )
+                        .on_hover_text("Reload messages");
+                    reload.widget_info(|| {
+                        egui::WidgetInfo::labeled(egui::Role::Button, true, "Reload messages")
+                    });
+                    if reload.clicked()
                         && let Some(session) = self.selected_session
                     {
                         self.load_messages(session);
@@ -345,13 +367,23 @@ impl ClientApp {
         if !at_bottom {
             // An overlay, not a row: it must not scroll away with the content
             // it offers to leave. A real `Button`, so AccessKit carries a role
-            // and a label.
+            // and a label. At phone width it is one touch target tall and its
+            // top moves up by the extra height, so the 12 px gap above the
+            // composer is unchanged (SESSION-09). This is the one control whose
+            // position is computed by hand, so task 3's overlap assertion is
+            // what catches an arithmetic slip here.
+            let height = if theme::is_phone_width(ui.ctx()) {
+                size::TOUCH_TARGET
+            } else {
+                28.0
+            };
+            let gap = 12.0;
             let rect = egui::Rect::from_min_size(
                 egui::pos2(
                     out.inner_rect.right() - 132.0,
-                    out.inner_rect.bottom() - 40.0,
+                    out.inner_rect.bottom() - (height + gap),
                 ),
-                egui::vec2(120.0, 28.0),
+                egui::vec2(120.0, height),
             );
             if ui
                 .put(

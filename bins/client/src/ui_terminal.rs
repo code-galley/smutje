@@ -339,11 +339,29 @@ impl ClientApp {
                 {
                     activate = Some(info.id);
                 }
-                if ui.small_button("×").clicked() {
+                let close_button = ui.add(
+                    egui::Button::new("×")
+                        .small()
+                        .min_size(primitives::touch_min_size(ui)),
+                );
+                close_button.widget_info(|| {
+                    egui::WidgetInfo::labeled(egui::Role::Button, true, "Close terminal")
+                });
+                if close_button.clicked() {
                     close = Some(info.id);
                 }
             }
-            if ui.small_button("+").on_hover_text("New terminal").clicked() {
+            let new_terminal = ui
+                .add(
+                    egui::Button::new("+")
+                        .small()
+                        .min_size(primitives::touch_min_size(ui)),
+                )
+                .on_hover_text("New terminal");
+            new_terminal.widget_info(|| {
+                egui::WidgetInfo::labeled(egui::Role::Button, true, "New terminal")
+            });
+            if new_terminal.clicked() {
                 create = true;
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

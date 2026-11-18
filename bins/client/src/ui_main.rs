@@ -1543,7 +1543,17 @@ impl ClientApp {
                                             .fill(egui::Color32::TRANSPARENT)
                                             .frame(false)
                                     };
-                                    let response = ui.add_sized([ui.available_width(), 28.0], row);
+                                    // The palette is reachable from the session screen's top bar
+                                    // at phone width too, so its rows take the same §2.3 touch
+                                    // target instead of staying the one 28 px row in the app
+                                    // (SESSION-09).
+                                    let row_height = if theme::is_phone_width(ctx) {
+                                        size::TOUCH_TARGET
+                                    } else {
+                                        28.0
+                                    };
+                                    let response =
+                                        ui.add_sized([ui.available_width(), row_height], row);
                                     ui.label(
                                         RichText::new(&action.hint)
                                             .small()
