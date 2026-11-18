@@ -157,7 +157,7 @@ Plans:
   3. The context panel (Files / Diff / jj log / Todo) and the bottom panel (Terminal / Problems) resize, collapse, and come back at the same size after a restart on the same device class.
   4. The session screen draws in both themes at 1440×900 and at 390×844 with the composer above the status bar, and empty, mid-stream and permission-pending states all render legibly.
   5. At phone width every hit target still meets the minimum touch size and nothing overlaps the composer.
-**Plans**: 8/9 plans executed
+**Plans**: 9/9 plans executed
 Plans:
 **Wave 1**
 - [x] 04-01-PLAN.md — A permission answered inline settles its card: the fold, the component's four status arms, and one frame test that clicks and then finds no button
@@ -182,7 +182,7 @@ Plans:
 - [x] 04-08-PLAN.md — The 44 px phone floor from one theme step, every control that bypasses it, and the walk that proves it
 
 **Wave 8** *(blocked on Wave 7 completion)*
-- [ ] 04-09-PLAN.md — The seven-state session matrix at both sizes, the phase's nine decisions, and the gate
+- [x] 04-09-PLAN.md — The seven-state session matrix at both sizes, the phase's nine decisions, and the gate
 **UI hint**: yes
 **Notes**: Correct the terminal height to the design's 168 (session) / 230 (editor) from today's 280 and record it. Ids must be salted by screen from this phase on — two mounted chat screens must not share a scroll offset or a composer focus. `FocusRequest { target, token }` replaces the single `focus_composer` bool; the global Cmd/Ctrl+Enter path becomes composer-scoped.
 
@@ -271,7 +271,7 @@ Phases execute in numeric order: 1 → 2 → 3 → 4 → 5 → 6 → 7 → 8 →
 | 1. Typography and design tokens | 8/8 | Complete    | 2026-11-17 |
 | 2. Routing, layout class and frame-test harness | 10/10 | Complete    | 2026-11-17 |
 | 3. Session transcript | 8/8 | Complete    | 2026-11-18 |
-| 4. Session interaction and shell | 8/9 | In Progress | - |
+| 4. Session interaction and shell | 9/9 | In Progress | - |
 | 5. Agent chat focus mode | 0/TBD | Not started | - |
 | 6. Settings | 0/TBD | Not started | - |
 | 7. First run | 0/TBD | Not started | - |
