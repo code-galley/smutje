@@ -1459,3 +1459,32 @@ Research Pattern 1. The `task` tool's row resolves to the generic tool card, and
   of it is written here.
 
 
+
+## 2026-11-18 — The settled permission card is bounded by the turn
+
+SESSION-04: an answered prompt settles in place instead of vanishing, and the
+list of settled cards lives in `SessionState` rather than in a toast.
+
+- **The record keeps the prompt.** `ResolvedPermission` carries
+  `{ prompt, decision, decided_by }`. Criterion 1 is about the *resolved
+  prompt* showing who decided, so dropping the prompt would leave the card
+  without its title, tool or reason — a toast would satisfy the letter and lose
+  the screen.
+- **`SyncCheckpoint` clears the list.** The replay order is
+  `… Asked, Resolved, …, SyncCheckpoint`, so at most the current turn's answers
+  survive. Without the clear, reopening a long session would pin every prompt
+  ever answered above the composer and push the input off the screen.
+- **The decider is an honest absence, not a fabricated "you".** The event
+  carries `decided_by`, but `bins/server/src/routes/permissions.rs` drops the
+  `AuthContext` before `broker.resolve`, so today the server always sends
+  `None`. This milestone allows no server work; the status line therefore prints
+  the decision plus "who is not reported" for `(None, Some(decision))` rather
+  than attributing another editor's answer to this user.
+- **The optimistic answer is volatile.** `ClientApp.permission_answers` shows
+  the local decision between the click and the event (a slow round trip must not
+  look like an ignored click). It is never persisted — another editor may have
+  answered first (`any_editor: true`) — and `PermissionResolved` always wins.
+- **The button set is the server's.** `PermissionPrompt::choices` feeds the
+  component from `PermissionPrompt.choices`; compact keeps the first allowing
+  and the first denying entry *from that list*, so a phone prompt cannot offer a
+  grant the server never asked for.

@@ -2,7 +2,7 @@
 //! Session view: streamed messages, tool cards, diffs, permissions, composer.
 
 use egui::{CollapsingHeader, Frame, Label, Panel, RichText, ScrollArea, TextEdit, TextStyle, Ui};
-use smutje_protocol::{MessageId, MessageRole, PermissionDecision, SessionStatus};
+use smutje_protocol::{MessageId, MessageRole, SessionStatus};
 
 use crate::{
     app::ClientApp,
@@ -12,7 +12,8 @@ use crate::{
     theme::Colors,
     theme::space,
     ui::{
-        primitives::{self, danger_button, error_banner, hint, notice_banner, primary_button},
+        permission_prompt::PermissionPrompt,
+        primitives::{self, error_banner, hint, notice_banner, primary_button},
         text,
     },
 };
@@ -107,6 +108,16 @@ impl ClientApp {
                 }
             }
         }
+
+        // Keep the optimistic map no larger than the open prompts: an answer is
+        // dropped as soon as its prompt leaves `permissions` (the event, or the
+        // POST response, is the authority), so a long session cannot grow it.
+        self.permission_answers.retain(|request, _| {
+            self.session
+                .permissions
+                .iter()
+                .any(|prompt| &prompt.request_id == request)
+        });
     }
 
     /// Draws the open session.
@@ -327,9 +338,17 @@ impl ClientApp {
         }
     }
 
+    /// Open prompts, then the ones answered this turn (SESSION-04).
+    ///
+    /// D-41: the prompt is chrome above the composer, outside the scroll area,
+    /// because the one thing a user must answer cannot be something they have
+    /// to hunt for. The settled cards share the slot — they are what the user
+    /// just answered, so they are read in the same place — and the reducer
+    /// clears them when the turn ends, so they cannot pin the composer.
     fn permissions_ui(&mut self, ui: &mut Ui, colors: &Colors) {
         let prompts = self.session.permissions.clone();
-        if prompts.is_empty() {
+        let resolved = self.session.resolved.clone();
+        if prompts.is_empty() && resolved.is_empty() {
             return;
         }
         let Some(session_id) = self.selected_session else {
@@ -337,50 +356,37 @@ impl ClientApp {
         };
 
         for prompt in prompts {
-            let pending = self.permission_pending.contains_key(&prompt.request_id);
-            Frame::new()
-                .fill(colors.bg_raised)
-                .stroke(egui::Stroke::new(1.5, colors.warning))
-                .corner_radius(4)
-                .inner_margin(theme::margin(space::P12))
-                .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        primitives::chip(
-                            ui,
-                            "PERMISSION REQUIRED",
-                            colors.warning,
-                            colors.bg_panel,
-                        );
-                        primitives::chip(ui, &prompt.tool, colors.text, colors.bg_panel);
-                        if pending {
-                            ui.spinner();
-                            hint(ui, "sending answer", colors);
-                        }
-                    });
-                    ui.add_space(space::P4);
-                    ui.add(
-                        Label::new(
-                            RichText::new(&prompt.description)
-                                .monospace()
-                                .color(colors.text),
-                        )
-                        .wrap(),
-                    );
-                    ui.add_space(space::P8);
-                    ui.horizontal_wrapped(|ui| {
-                        for decision in &prompt.choices {
-                            let label = permission_label(*decision);
-                            let button = if decision.is_allow() {
-                                primary_button(label, colors)
-                            } else {
-                                danger_button(label, colors)
-                            };
-                            if ui.add_enabled(!pending, button).clicked() {
-                                self.answer_permission(session_id, &prompt.request_id, *decision);
-                            }
-                        }
-                    });
-                });
+            if let Some(decision) = self.permission_answers.get(&prompt.request_id).copied() {
+                // The click is recorded; show it until the event lands. The
+                // event always wins: once `PermissionResolved` arrives the
+                // prompt leaves `permissions` and the settled card takes over.
+                PermissionPrompt::new(&prompt.description, "")
+                    .tool(&prompt.tool)
+                    .answered(Some("you"), decision)
+                    .show(ui, colors);
+            } else {
+                let picked = PermissionPrompt::new(&prompt.description, "")
+                    .tool(&prompt.tool)
+                    .choices(&prompt.choices)
+                    .show(ui, colors);
+                if let Some(decision) = picked {
+                    self.answer_permission(session_id, &prompt.request_id, decision);
+                }
+            }
+            ui.add_space(space::P8);
+        }
+
+        for settled in resolved {
+            // An event-carried name wins; a present-but-nameless author and an
+            // absent author both read as "who is not reported".
+            let who = settled
+                .decided_by
+                .as_ref()
+                .and_then(|author| author.display_name.as_deref());
+            PermissionPrompt::new(&settled.prompt.description, "")
+                .tool(&settled.prompt.tool)
+                .answered(who, settled.decision)
+                .show(ui, colors);
             ui.add_space(space::P8);
         }
     }
@@ -864,17 +870,6 @@ fn tool_target(tool: &str, input: &serde_json::Value) -> String {
         }
     }
     tool.to_owned()
-}
-
-fn permission_label(decision: PermissionDecision) -> &'static str {
-    match decision {
-        PermissionDecision::AllowOnce => "Allow once",
-        PermissionDecision::AllowSession => "Allow session",
-        PermissionDecision::AllowAlways => "Allow always",
-        PermissionDecision::DenyOnce => "Deny once",
-        PermissionDecision::DenySession => "Deny session",
-        PermissionDecision::DenyAlways => "Deny always",
-    }
 }
 
 fn truncate_text(text: &str, max_chars: usize) -> String {

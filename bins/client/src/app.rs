@@ -7,8 +7,8 @@ use eframe::CreationContext;
 use egui::{Context, Key, KeyboardShortcut, Modifiers};
 use poll_promise::Promise;
 use smutje_protocol::{
-    HealthResponse, MeResponse, Message, PostMessageResponse, ProviderCredentialStatus, Session,
-    SessionId,
+    HealthResponse, MeResponse, Message, PermissionDecision, PostMessageResponse,
+    ProviderCredentialStatus, Session, SessionId,
 };
 
 use crate::{
@@ -87,6 +87,15 @@ pub struct ClientApp {
     pub send_pending: Option<Promise<(SessionId, ApiResult<PostMessageResponse>)>>,
     /// Permission answers in flight, keyed by request id.
     pub permission_pending: HashMap<String, Promise<(String, ApiResult<()>)>>,
+    /// The decision this client picked for a prompt, keyed by request id.
+    ///
+    /// **Volatile, in-memory only.** It is the optimistic answer shown between
+    /// the click and the `PermissionResolved` event, so a slow round trip does
+    /// not look like an ignored click. It is never persisted — another editor
+    /// may have answered first (`any_editor: true`) — and it is dropped as soon
+    /// as the prompt leaves [`crate::reducer::SessionState::permissions`]. The
+    /// event always wins: once it lands, the settled card reads the event.
+    pub permission_answers: HashMap<String, PermissionDecision>,
     /// Composer contents.
     pub composer: String,
     /// Editable file tabs and language-service state.
@@ -224,6 +233,7 @@ impl ClientApp {
             messages_pending: None,
             send_pending: None,
             permission_pending: HashMap::new(),
+            permission_answers: HashMap::new(),
             composer: String::new(),
             editor: crate::state::EditorState::new(),
             terminal: crate::state::TerminalState::new(),
@@ -344,6 +354,7 @@ impl ClientApp {
         self.send_pending = None;
         self.pending_send_text = None;
         self.permission_pending.clear();
+        self.permission_answers.clear();
         self.composer.clear();
     }
 
@@ -447,6 +458,7 @@ impl ClientApp {
         let api = self.api.clone();
         let request = request_id.to_owned();
         let pending_request = request.clone();
+        self.permission_answers.insert(request.clone(), decision);
         self.permission_pending.insert(
             request,
             task::spawn(async move {

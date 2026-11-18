@@ -17,6 +17,8 @@
 //! contains no Compact size; plan 03's 899×900 and 800 px cases are the Compact
 //! coverage.
 
+use smutje_protocol::{EventPayload, PermissionDecision, SessionStatus};
+
 use crate::{
     router::{LayoutClass, Screen},
     state::MobileTab,
@@ -442,6 +444,113 @@ fn an_idle_finished_turn_paints_no_activity() {
             lower.contains("streaming") || lower.contains("working")
         }),
         "an idle finished session must paint no activity word: {:?}",
+        capture.texts
+    );
+}
+
+/// SESSION-04's proof at the frame: a click answers the prompt, and the card
+/// settles in place — named decision, honest absence, no button left.
+///
+/// Three phases, because the requirement is a transition rather than a state:
+/// the open card (a real `Button` labelled "Allow once"), the click (recorded in
+/// `permission_answers` *and* posted through `answer_permission`), and the
+/// settled card after the event. The POST promise is `unreachable_promise()`
+/// under the test runtime and `frame_ui` never polls promises, so the map is
+/// still populated when this returns; the test must never await it.
+#[test]
+fn the_permission_answer_settles_the_card() {
+    let size = egui::vec2(1440.0, 900.0);
+    let theme = ThemeChoice::Dark;
+    let case = "permission_pending Session 1440×900 Dark answer";
+
+    let mut app = fixtures::permission_pending().app();
+    app.router.go(Screen::Session);
+    let mut harness = Harness::new(size, theme);
+
+    // Before: the open card offers the server's buttons and names the ask.
+    let capture = harness.settle(|ui| app.frame_ui(ui));
+    let allow = capture.label_center("Allow once").unwrap_or_else(|| {
+        panic!(
+            "{case}: the open prompt offers no Allow once control: {:?}",
+            capture.texts
+        )
+    });
+    assert!(
+        capture
+            .texts
+            .iter()
+            .any(|text| text.contains("Run the test suite?")),
+        "{case}: the open prompt's title is missing: {:?}",
+        capture.texts
+    );
+
+    // The click: `permission_answers` proves the card's own answer path,
+    // `permission_pending` proves `answer_permission` ran.
+    harness.click(allow, |ui| app.frame_ui(ui));
+    assert_eq!(
+        app.permission_answers.get("perm-1"),
+        Some(&PermissionDecision::AllowOnce),
+        "{case}: the click must record the decision locally"
+    );
+    assert!(
+        app.permission_pending.contains_key("perm-1"),
+        "{case}: the click must post the answer"
+    );
+
+    // After: the event always wins. The server also restores the session to
+    // `Active` when it resolves, so the replay carries that too — otherwise the
+    // "waiting for a permission answer" banner would paint over a settled card.
+    app.session.apply(EventPayload::PermissionResolved {
+        request_id: "perm-1".into(),
+        decision: PermissionDecision::AllowOnce,
+        decided_by: None,
+    });
+    if let Some(mut session) = app.session.session.clone() {
+        session.status = SessionStatus::Active;
+        app.session.apply(EventPayload::SessionUpdated { session });
+    }
+
+    let capture = harness.settle(|ui| app.frame_ui(ui));
+    capture.assert_drew(case, 1, &["Allow once · who is not reported"]);
+    assert!(
+        capture
+            .texts
+            .iter()
+            .any(|text| text.contains("Run the test suite?")),
+        "{case}: the settled card must keep the prompt's title: {:?}",
+        capture.texts
+    );
+    let tree = capture
+        .tree
+        .as_ref()
+        .expect("the capture must carry an AccessKit tree");
+    for (id, node) in &tree.nodes {
+        if node.role() == egui::Role::Button
+            && let Some(label) = node.label()
+        {
+            assert!(
+                !label.contains("Allow"),
+                "{case}: the settled card still offers {label:?} ({id:?})"
+            );
+        }
+    }
+
+    // Criterion 1's two shapes, from the fixture built for it: a name when the
+    // event carries one, an honest absence when it does not.
+    let capture = Harness::render(
+        &fixtures::permission_resolved(),
+        Screen::Session,
+        size,
+        theme,
+    );
+    capture.assert_drew(
+        "permission_resolved Session 1440×900 Dark",
+        1,
+        &["For this session by Ana", "Deny once · who is not reported"],
+    );
+    assert!(
+        !capture.texts.iter().any(|text| text.contains("waiting")),
+        "a settled session must paint no waiting copy: {:?}",
         capture.texts
     );
 }

@@ -11,8 +11,9 @@ use std::collections::BTreeMap;
 use chrono::{DateTime, Utc};
 use serde_json::Value;
 use smutje_protocol::{
-    EventId, EventPayload, ExecutorStatus, Message, MessageId, MessageRole, Part, PartId,
-    PermissionPrompt, Session, SessionStatus, SyncCheckpointResponse, TokenUsage,
+    Author, EventId, EventPayload, ExecutorStatus, Message, MessageId, MessageRole, Part, PartId,
+    PermissionDecision, PermissionPrompt, Session, SessionStatus, SyncCheckpointResponse,
+    TokenUsage,
 };
 
 /// One item of the agent's todo list, as rendered in the session sidebar.
@@ -58,6 +59,28 @@ pub struct CompactionMarker {
     pub before: Option<MessageId>,
 }
 
+/// A permission prompt that was answered during the current turn.
+///
+/// The prompt is kept on purpose: the settled card still needs its title, tool
+/// and reason (SESSION-04), so a bare decision would satisfy the letter of the
+/// requirement and lose the screen. The list is bounded by the turn — see the
+/// `SyncCheckpoint` arm — so a replayed long session cannot pin every settled
+/// card above the composer.
+#[derive(Debug, Clone)]
+pub struct ResolvedPermission {
+    /// The prompt that was answered, moved out of [`SessionState::permissions`].
+    pub prompt: PermissionPrompt,
+    /// The decision that won.
+    pub decision: PermissionDecision,
+    /// Who answered, when the event named them.
+    ///
+    /// Today the server always sends `None` (its route drops the `AuthContext`
+    /// before calling `broker.resolve`), so the settled card reports an honest
+    /// absence rather than fabricating a name. A server that fills it needs no
+    /// client change.
+    pub decided_by: Option<Author>,
+}
+
 /// View state for one open session.
 #[derive(Debug, Clone, Default)]
 pub struct SessionState {
@@ -67,6 +90,11 @@ pub struct SessionState {
     pub messages: Vec<Message>,
     /// Permission prompts that are still unanswered.
     pub permissions: Vec<PermissionPrompt>,
+    /// Prompts answered during the current turn, in arrival order.
+    ///
+    /// Populated only by `PermissionResolved`, and only for a prompt that was
+    /// open. Bounded by the turn: cleared in the `SyncCheckpoint` arm.
+    pub resolved: Vec<ResolvedPermission>,
     /// Accumulated usage for this session.
     pub usage: TokenUsage,
     /// Last event id folded into this state, for resuming the stream.
@@ -150,8 +178,30 @@ impl SessionState {
                     .retain(|p| p.request_id != prompt.request_id);
                 self.permissions.push(prompt);
             }
-            EventPayload::PermissionResolved { request_id, .. } => {
-                self.permissions.retain(|p| p.request_id != request_id);
+            EventPayload::PermissionResolved {
+                request_id,
+                decision,
+                decided_by,
+            } => {
+                // Move the prompt rather than merely forgetting it: SESSION-04
+                // says the *resolved prompt* shows the decision, so the settled
+                // card still needs its title, tool and reason. A client that
+                // joined after the answer replays the resolution without ever
+                // seeing the ask; there is no prompt to title a card with, and
+                // inventing one would be a fabricated card. `PermissionAsked`
+                // already dedupes by id, so no `retain` is needed here.
+                if let Some(index) = self
+                    .permissions
+                    .iter()
+                    .position(|prompt| prompt.request_id == request_id)
+                {
+                    let prompt = self.permissions.remove(index);
+                    self.resolved.push(ResolvedPermission {
+                        prompt,
+                        decision,
+                        decided_by,
+                    });
+                }
             }
             EventPayload::ExecutorStatusChanged { status } => {
                 self.executor = Some(status);
@@ -208,6 +258,14 @@ impl SessionState {
                 // The turn is over; whatever the last message looked like, it
                 // is no longer being written.
                 self.streaming = false;
+                // Pitfall 5: the settled prompt list is bounded by the turn. A
+                // replayed long session would otherwise pin every prompt ever
+                // asked above the composer and push the input off the screen.
+                // The replay order is `… Asked, Resolved, …, SyncCheckpoint`,
+                // so at most the current turn's answers survive. Nothing here is
+                // persisted: another editor may have answered first
+                // (`any_editor: true`), so a local record is not an authority.
+                self.resolved.clear();
                 self.last_checkpoint = Some(SyncCheckpointResponse {
                     change,
                     conflicts,
@@ -807,7 +865,7 @@ mod tests {
     }
 
     #[test]
-    fn permissions_are_added_and_removed() {
+    fn a_resolved_prompt_moves_from_open_to_settled() {
         let mut state = state();
         let prompt = PermissionPrompt {
             request_id: "req-1".into(),
@@ -828,6 +886,109 @@ mod tests {
             decided_by: None,
         });
         assert!(state.permissions.is_empty());
+        assert_eq!(
+            state.resolved.len(),
+            1,
+            "an answered prompt must settle rather than vanish"
+        );
+        assert_eq!(
+            state.resolved[0].prompt.request_id, "req-1",
+            "the settled record keeps the prompt it answered"
+        );
+        assert_eq!(state.resolved[0].decision, PermissionDecision::AllowOnce);
+        assert!(state.resolved[0].decided_by.is_none());
+    }
+
+    #[test]
+    fn a_settled_prompt_is_forgotten_when_the_turn_ends() {
+        let mut state = state();
+        state.apply(EventPayload::PermissionAsked {
+            prompt: PermissionPrompt {
+                request_id: "req-1".into(),
+                tool: "bash".into(),
+                description: "run tests".into(),
+                choices: vec![PermissionDecision::AllowOnce, PermissionDecision::DenyOnce],
+                any_editor: true,
+            },
+        });
+        state.apply(EventPayload::PermissionResolved {
+            request_id: "req-1".into(),
+            decision: PermissionDecision::AllowOnce,
+            decided_by: None,
+        });
+        assert_eq!(state.resolved.len(), 1);
+
+        state.apply(EventPayload::SyncCheckpoint {
+            change: SyncChange {
+                change_id: "abc123".into(),
+                commit_id: "def456".into(),
+                description: "Agent turn".into(),
+                author_name: "agent".into(),
+                author_email: "agent@example.com".into(),
+                timestamp: ts(),
+                bookmarks: vec!["main".into()],
+                conflicted: false,
+            },
+            conflicts: Vec::new(),
+            pushed: false,
+        });
+        assert!(
+            state.permissions.is_empty(),
+            "the turn ending must not resurrect an open prompt"
+        );
+        assert!(
+            state.resolved.is_empty(),
+            "a settled card outliving the turn would pin the composer"
+        );
+    }
+
+    #[test]
+    fn a_resolution_without_an_ask_settles_nothing() {
+        let mut state = state();
+        state.apply(EventPayload::PermissionResolved {
+            request_id: "never-asked".into(),
+            decision: PermissionDecision::DenyOnce,
+            decided_by: None,
+        });
+        assert!(
+            state.permissions.is_empty(),
+            "a resolution for an unknown id must not open a prompt"
+        );
+        assert!(
+            state.resolved.is_empty(),
+            "a client that joined after the ask has no prompt to title a card with"
+        );
+    }
+
+    #[test]
+    fn a_named_decider_is_kept() {
+        let mut state = state();
+        state.apply(EventPayload::PermissionAsked {
+            prompt: PermissionPrompt {
+                request_id: "req-1".into(),
+                tool: "bash".into(),
+                description: "run tests".into(),
+                choices: vec![PermissionDecision::AllowOnce, PermissionDecision::DenyOnce],
+                any_editor: true,
+            },
+        });
+        state.apply(EventPayload::PermissionResolved {
+            request_id: "req-1".into(),
+            decision: PermissionDecision::AllowSession,
+            decided_by: Some(Author {
+                user_id: Some(smutje_protocol::UserId::from_uuid(Uuid::from_u128(7))),
+                device_id: None,
+                display_name: Some("Ana".into()),
+            }),
+        });
+        assert_eq!(
+            state.resolved[0]
+                .decided_by
+                .as_ref()
+                .and_then(|author| author.display_name.as_deref()),
+            Some("Ana"),
+            "a decider the event carries must survive the fold"
+        );
     }
 
     #[test]

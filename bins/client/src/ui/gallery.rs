@@ -7,6 +7,7 @@
 //! command palette; it holds no application state of its own.
 
 use egui::{RichText, Ui};
+use smutje_protocol::PermissionDecision;
 
 use crate::theme::{self, Colors, Role, Weight, space};
 use crate::ui::{
@@ -15,7 +16,7 @@ use crate::ui::{
     jj_log_item::{JjLogItem, JjNode},
     message::{self, AgentMessageHeader, UserMessageHeader},
     mode_toggle::{AgentMode, ModeToggle},
-    permission_prompt::{PermissionAnswer, PermissionPrompt},
+    permission_prompt::PermissionPrompt,
     primitives::{self, StatusDot, StatusTone},
     progress_steps::{ProgressSteps, StepState},
     shell_block::{self, ShellBlock},
@@ -495,6 +496,12 @@ impl Gallery {
                 "Smutje wants network access",
                 "crates.io is needed to add the `nautical` crate to Cargo.toml.",
             )
+            .tool("bash")
+            .choices(&[
+                PermissionDecision::AllowOnce,
+                PermissionDecision::AllowSession,
+                PermissionDecision::DenyOnce,
+            ])
             .show(ui, colors);
             ui.add_space(space::P4);
             PermissionPrompt::new(
@@ -502,7 +509,7 @@ impl Gallery {
                 "Freeing disk space before the release build.",
             )
             .compact(true)
-            .answered("Ana", PermissionAnswer::Deny)
+            .answered(Some("Ana"), PermissionDecision::DenyOnce)
             .show(ui, colors);
             ui.add_space(space::P8);
 
