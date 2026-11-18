@@ -13,7 +13,7 @@
 
 use chrono::{Duration, Utc};
 use smutje_protocol::{
-    MeResponse, Message, MessageId, MessageRole, Part, PartId, PermissionDecision,
+    Author, MeResponse, Message, MessageId, MessageRole, Part, PartId, PermissionDecision,
     PermissionPrompt, Project, ProjectId, Session, SessionId, SessionStatus, SyncChange,
     SyncCheckpointResponse, User, UserId,
 };
@@ -51,7 +51,7 @@ const SAMPLE_EDIT_PATCH: &str = "\
 
 use crate::{
     app::ClientApp,
-    reducer::{CompactionMarker, LiveDiff},
+    reducer::{CompactionMarker, LiveDiff, ResolvedPermission},
     state::{Persisted, SettingsCategory},
 };
 
@@ -110,6 +110,21 @@ pub fn permission_pending() -> Fixture {
     Fixture {
         name: "permission_pending",
         seed: seed_permission_pending,
+    }
+}
+
+/// [`permission_pending`] after the answer: one settled card with a decider and
+/// one without.
+///
+/// Both shapes are in one fixture because criterion 1's sentence has two forms
+/// and a frame test that saw only one could pass while the other regressed. The
+/// named card's decision (`AllowSession`) is deliberately **not** in its
+/// prompt's choices — that is the honest shape of another editor answering with
+/// a set this client never saw.
+pub fn permission_resolved() -> Fixture {
+    Fixture {
+        name: "permission_resolved",
+        seed: seed_permission_resolved,
     }
 }
 
@@ -304,6 +319,48 @@ fn seed_permission_pending(app: &mut ClientApp) {
     }
 }
 
+/// Seeds [`seed_permission_pending`] then settles its prompt into two cards.
+///
+/// The session goes back to `Active` because that is what the server does
+/// (`broker.resolve` restores it); leaving it `WaitingForPermission` would make
+/// the screen paint the "waiting for a permission answer that is not in this
+/// stream" banner over a settled card.
+fn seed_permission_resolved(app: &mut ClientApp) {
+    seed_permission_pending(app);
+    app.session.permissions.clear();
+    if let Some(session) = app.session.session.as_mut() {
+        session.status = SessionStatus::Active;
+    }
+    app.session.resolved = vec![
+        ResolvedPermission {
+            prompt: PermissionPrompt {
+                request_id: "perm-1".to_owned(),
+                tool: "bash".to_owned(),
+                description: "Run the test suite?".to_owned(),
+                choices: vec![PermissionDecision::AllowOnce, PermissionDecision::DenyOnce],
+                any_editor: true,
+            },
+            decision: PermissionDecision::AllowSession,
+            decided_by: Some(Author {
+                user_id: Some(UserId::from_uuid(uuid::Uuid::from_u128(1))),
+                device_id: None,
+                display_name: Some("Ana".to_owned()),
+            }),
+        },
+        ResolvedPermission {
+            prompt: PermissionPrompt {
+                request_id: "perm-2".to_owned(),
+                tool: "bash".to_owned(),
+                description: "Delete target/?".to_owned(),
+                choices: vec![PermissionDecision::AllowOnce, PermissionDecision::DenyOnce],
+                any_editor: true,
+            },
+            decision: PermissionDecision::DenyOnce,
+            decided_by: None,
+        },
+    ];
+}
+
 /// Seeds [`seed_mid_stream`] plus a compaction marker anchored to the agent's
 /// reply (message 11), so the marker lands between the user's message and the
 /// reply rather than above everything.
@@ -469,7 +526,7 @@ mod tests {
 
     use super::{
         checkpointed, compacted, diff_card, empty, idle_finished, mid_stream, orphan_result,
-        permission_pending, projects, settings,
+        permission_pending, permission_resolved, projects, settings,
     };
 
     /// Every fixture builds a shell the app believes is signed in, so no screen
@@ -482,6 +539,7 @@ mod tests {
             projects(),
             mid_stream(),
             permission_pending(),
+            permission_resolved(),
             compacted(),
             orphan_result(),
             diff_card(),
@@ -494,6 +552,38 @@ mod tests {
                 fixture.name
             );
         }
+    }
+
+    /// The settled fixture carries both shapes criterion 1 can produce: one card
+    /// with a decider and one without. Without this, a frame assertion on both
+    /// sentences could be satisfied by a single card if the fixture drifted.
+    #[test]
+    fn the_resolved_fixture_carries_a_named_and_an_unnamed_card() {
+        let app = permission_resolved().app();
+        let named = app.session.resolved.iter().any(|settled| {
+            settled
+                .decided_by
+                .as_ref()
+                .and_then(|author| author.display_name.as_deref())
+                .is_some()
+        });
+        let unnamed = app
+            .session
+            .resolved
+            .iter()
+            .any(|settled| settled.decided_by.is_none());
+        assert!(
+            named,
+            "permission_resolved must carry a settled card with a decider"
+        );
+        assert!(
+            unnamed,
+            "permission_resolved must carry a settled card without one"
+        );
+        assert!(
+            app.session.permissions.is_empty(),
+            "a settled fixture must leave no prompt open"
+        );
     }
 
     /// The running fixtures carry both halves a session screen needs: a selected

@@ -67,13 +67,6 @@ pub struct CompactionMarker {
 /// `SyncCheckpoint` arm — so a replayed long session cannot pin every settled
 /// card above the composer.
 #[derive(Debug, Clone)]
-#[cfg_attr(
-    not(test),
-    allow(
-        dead_code,
-        reason = "the session screen reads every field; this task only lands the fold"
-    )
-)]
 pub struct ResolvedPermission {
     /// The prompt that was answered, moved out of [`SessionState::permissions`].
     pub prompt: PermissionPrompt,
