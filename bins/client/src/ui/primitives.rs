@@ -7,7 +7,7 @@
 use egui::{Color32, Rect, Response, RichText, Stroke, Ui, vec2};
 use smutje_protocol::SessionStatus;
 
-use crate::theme::{self, Colors, Role, Weight, radius, space};
+use crate::theme::{self, Colors, Role, Weight, radius, size, space};
 use crate::ui::text::session_status_style;
 
 /// What a status dot reports.
@@ -135,10 +135,17 @@ impl<'a> Avatar<'a> {
     }
 
     /// Paints the badge and returns its response for hover and click.
+    ///
+    /// The node is a `Label`, not a `Button`: a badge has no click action, so
+    /// declaring it a button put a 24–28 px "control" on the phone session
+    /// screen that a thumb was never meant to hit (SESSION-09's walk reported
+    /// it). `Role::Label` keeps the accessible name — a screen reader still
+    /// announces who the badge is — and `Sense::hover` keeps the hover text the
+    /// presence stack attaches.
     pub fn show(self, ui: &mut Ui, colors: &Colors) -> Response {
         let (rect, response) =
-            ui.allocate_exact_size(vec2(self.diameter, self.diameter), egui::Sense::click());
-        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, self.label));
+            ui.allocate_exact_size(vec2(self.diameter, self.diameter), egui::Sense::hover());
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, self.label));
         let painter = ui.painter();
         painter.circle_filled(rect.center(), self.diameter / 2.0, self.fill);
         painter.circle_stroke(
@@ -276,8 +283,39 @@ pub fn chip(ui: &mut Ui, text: &str, fg: Color32, bg: Color32) {
 }
 
 /// A pill with a leading status dot, e.g. the executor chip in the status bar.
+///
+/// A pill is a [`egui::Frame`] that only paints, so
+/// `style.spacing.interact_size` never reaches it and its own rect is about
+/// 20 px tall. At phone width `docs/ui-design.md` §2.3 wants a 44 px touch
+/// target, so the click sense and the accessible node hang on a
+/// `TOUCH_TARGET`-tall band centred on the capsule: the bounds AccessKit
+/// reports are the bounds a thumb has to hit, not the capsule drawn inside
+/// them (SESSION-09). The band is registered with [`Ui::interact`] rather than
+/// by growing the frame's own [`Response`], because a node's bounds come from
+/// the widget rect the context registered — a mutated `Response::rect` would
+/// still report the capsule.
 pub fn pill(ui: &mut Ui, tone: StatusTone, text: &str, colors: &Colors) -> Response {
-    let response = egui::Frame::new()
+    let drawn = pill_body(ui, tone, text, colors);
+    let rect = if theme::is_phone_width(ui.ctx()) {
+        // 44 px centred on the capsule. Measured on the phone shell: the band
+        // sits inside the status bar, and where a 22 px capsule centres in a
+        // 44 px row the rounding is a few points into the row's padding —
+        // never over a neighbouring control.
+        egui::Rect::from_center_size(
+            drawn.rect.center(),
+            vec2(drawn.rect.width(), size::TOUCH_TARGET),
+        )
+    } else {
+        drawn.rect
+    };
+    let response = ui.interact(rect, drawn.id.with("touch-floor"), egui::Sense::click());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, text));
+    response
+}
+
+/// The capsule itself: raised ground, a dot, and the word.
+fn pill_body(ui: &mut Ui, tone: StatusTone, text: &str, colors: &Colors) -> Response {
+    egui::Frame::new()
         .fill(colors.bg_raised)
         .stroke(Stroke::new(1.0, colors.border_strong))
         // A pill is fully rounded; egui clamps the radius to half the height.
@@ -290,9 +328,23 @@ pub fn pill(ui: &mut Ui, tone: StatusTone, text: &str, colors: &Colors) -> Respo
             });
         })
         .response
-        .interact(egui::Sense::click());
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, text));
-    response
+}
+
+/// The minimum size a thumb-reachable control gets at this width.
+///
+/// `docs/ui-design.md` §2.3's 44 px phone target, or `Vec2::ZERO` above the
+/// 600 px boundary, where a control keeps the size its class gives it. It is
+/// the companion of the `interact_size` step in [`crate::theme::apply`]: that
+/// one covers the stock widgets, this one covers the controls the phone walk
+/// finds below the floor — a `.small_button`, a hand-painted rect, a scrolled
+/// overlay (SESSION-09).
+#[must_use]
+pub fn touch_min_size(ui: &Ui) -> egui::Vec2 {
+    if theme::is_phone_width(ui.ctx()) {
+        vec2(size::TOUCH_TARGET, size::TOUCH_TARGET)
+    } else {
+        egui::Vec2::ZERO
+    }
 }
 
 /// A keyboard hint such as `Ctrl K`.

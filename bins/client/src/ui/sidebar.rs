@@ -93,7 +93,16 @@ impl<'a> Sidebar<'a> {
         ui.horizontal(|ui| {
             primitives::section_label(ui, "Projects", colors);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let add = ui.small_button("+").on_hover_text("New project");
+                // SESSION-09: the small class gives no minimum, so at phone
+                // width the "+" is raised to the touch target. Its accessible
+                // name is the word, never the glyph.
+                let add = ui
+                    .add(
+                        egui::Button::new("+")
+                            .small()
+                            .min_size(primitives::touch_min_size(ui)),
+                    )
+                    .on_hover_text("New project");
                 add.widget_info(|| {
                     egui::WidgetInfo::labeled(egui::Role::Button, true, "New project")
                 });
@@ -213,8 +222,15 @@ fn row(
 /// painted around the allocated rect.
 fn dashed_button(ui: &mut Ui, label: &str, enabled: bool, colors: &Colors) -> bool {
     let width = ui.available_width().max(1.0);
+    // §2.3's 36 px dashed row is the desktop's; on the phone it is one touch
+    // target tall so a thumb can hit it (SESSION-09).
+    let height = if theme::is_phone_width(ui.ctx()) {
+        size::TOUCH_TARGET
+    } else {
+        36.0
+    };
     let (rect, response) = ui.allocate_exact_size(
-        vec2(width, 36.0),
+        vec2(width, height),
         if enabled {
             egui::Sense::click()
         } else {
