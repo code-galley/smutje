@@ -34,6 +34,18 @@ impl ClientApp {
         let layout = LayoutClass::from_width(ctx.viewport_rect().width());
         let compact = layout != LayoutClass::Desktop;
 
+        // First frame only. eframe writes the whole egui `Memory` to disk every
+        // 30 s and reloads it, so a `PanelState` from an earlier run — or from
+        // another class, since the class is part of the id — would otherwise
+        // outlive the process. `Panel::outer_size` prefers a stored state over
+        // `default_size` (`panel.rs:1115-1125`), so without this eviction the
+        // `Persisted` geometry would never apply on a machine that had ever
+        // dragged a panel and the field would look dead (research Pitfall 9).
+        if !self.panels_seeded {
+            self.evict_panel_states(ui);
+            self.panels_seeded = true;
+        }
+
         Panel::top("smutje-top")
             .exact_size(size::TOP_BAR)
             .frame(chrome_frame(&colors))
@@ -95,19 +107,40 @@ impl ClientApp {
                 .show(ui, |ui| self.sidebar(ui));
         }
         if !compact && self.right_open {
-            Panel::right("smutje-right")
-                .default_size(size::CONTEXT_PANEL)
+            // The size comes from `Persisted` for the class in force. `Panel`
+            // still keeps its own `PanelState` per run; `Persisted` is the
+            // truth across restarts and the class is part of the id salt, so
+            // one width never decides another class's geometry (SESSION-08).
+            let stored = self.persisted.panels(layout).right;
+            let response = Panel::right(right_panel_salt(layout))
+                .default_size(stored)
                 .size_range(300.0..=760.0)
                 .resizable(true)
                 .frame(side_panel_frame(&colors))
                 .show(ui, |ui| self.context_panel(ui, false));
+            self.write_back_panel_size(
+                &ctx,
+                layout,
+                response.response.rect.width(),
+                stored,
+                |prefs, size| prefs.right = size,
+            );
         }
         // The terminal panel keeps its size and its `TERM` button at Compact:
         // dropping it there would leave the button toggling nothing. Only Phone
         // drops it, because the mobile tab bar already offers `Terminal`.
         if self.terminal.open {
-            Panel::bottom("smutje-terminal-panel")
-                .default_size(280.0)
+            // The role is part of the salt, not of the runtime default: §2.3
+            // gives the session's terminal 168 and the editor's 230, and the
+            // salt is what keeps the two sizes from sharing one `PanelState`.
+            // The default itself is always the `Persisted` value — reading
+            // `theme::terminal_height` here would make the persisted field
+            // unreadable and dead. The editor's terminal arrives with Phase 8;
+            // its salt is already distinct.
+            let role = theme::TerminalRole::Session;
+            let stored = self.persisted.panels(layout).terminal;
+            let response = Panel::bottom(terminal_panel_salt(layout, role))
+                .default_size(stored)
                 .size_range(120.0..=520.0)
                 .resizable(true)
                 .frame(
@@ -116,7 +149,22 @@ impl ClientApp {
                         .stroke(egui::Stroke::new(1.0, colors.border))
                         .inner_margin(theme::margin(space::P8)),
                 )
-                .show(ui, |ui| self.terminal_panel(ui));
+                .show(ui, |ui| {
+                    // A `Panel`'s frame shrinks to its content, so a short body
+                    // collapses a resizable panel to `size_range.min`
+                    // regardless of `default_size`. The terminal fills the
+                    // panel it was given, which is what makes the persisted
+                    // height observable at all.
+                    ui.set_min_height(ui.available_height());
+                    self.terminal_panel(ui);
+                });
+            self.write_back_panel_size(
+                &ctx,
+                layout,
+                response.response.rect.height(),
+                stored,
+                |prefs, size| prefs.terminal = size,
+            );
         }
 
         if compact {
@@ -166,6 +214,55 @@ impl ClientApp {
                 )
                 .show(ui, |ui| self.central(ui));
         }
+    }
+
+    /// Removes every class's and role's cached `PanelState`, once.
+    ///
+    /// Deliberately every class and both roles, not only the one in force: a
+    /// class change later in the run must also start from `Persisted`, and each
+    /// entry costs one map removal. The ids come from the same salt helpers the
+    /// panels mount with, so the eviction cannot miss a panel it means to clear
+    /// (T-04-22).
+    fn evict_panel_states(&mut self, ui: &Ui) {
+        let ctx = ui.ctx().clone();
+        for class in [
+            LayoutClass::Desktop,
+            LayoutClass::Compact,
+            LayoutClass::Phone,
+        ] {
+            let right = ui.scope_id().with(right_panel_salt(class));
+            let _ = ctx.data_mut(|data| data.remove::<egui::PanelState>(right));
+            for role in [theme::TerminalRole::Session, theme::TerminalRole::Editor] {
+                let terminal = ui.scope_id().with(terminal_panel_salt(class, role));
+                let _ = ctx.data_mut(|data| data.remove::<egui::PanelState>(terminal));
+            }
+        }
+    }
+
+    /// Writes an observed panel size into `Persisted`, but only during a drag.
+    ///
+    /// Both gates are load-bearing (T-04-21). `pointer.any_down()` is what keeps
+    /// a clamped frame — a window too small for the panel, or a panel
+    /// mid-animation — from being written back as if the user had chosen it, so
+    /// a narrow window can never silently shrink the saved size. The 0.5 point
+    /// threshold keeps float noise out. `dirty_persist` is what actually reaches
+    /// disk (`persist_if_dirty`), so a write without it would be lost.
+    fn write_back_panel_size(
+        &mut self,
+        ctx: &Context,
+        layout: LayoutClass,
+        observed: f32,
+        stored: f32,
+        store: fn(&mut crate::state::PanelPrefs, f32),
+    ) {
+        if !ctx.input(|input| input.pointer.any_down()) {
+            return;
+        }
+        if (observed - stored).abs() <= 0.5 {
+            return;
+        }
+        store(self.persisted.panels_mut(layout), observed);
+        self.dirty_persist = true;
     }
 
     /// Draws the top bar from the shared component.
@@ -1653,6 +1750,29 @@ fn short_id(id: &str) -> String {
     id.chars().take(8).collect()
 }
 
+/// The right context panel's id salt: the panel's name plus the device class.
+///
+/// `PanelState` is stored under `parent_ui.scope_id().with_salt(id_salt)`
+/// (`egui-0.37.0/src/containers/panel.rs:974-976`), so one id for every class
+/// would let a width dragged at Desktop decide what Compact opens at. The class
+/// is the salt; there is no second storage mechanism (SESSION-08).
+pub(crate) fn right_panel_salt(class: LayoutClass) -> (&'static str, LayoutClass) {
+    ("smutje-right", class)
+}
+
+/// The terminal panel's id salt: name, device class, and the role whose
+/// default height applies.
+///
+/// §2.3 gives the session's terminal 168 px and the editor's 230 px, so the role
+/// belongs in the salt as well as the class — otherwise the two roles would
+/// share one remembered height (research Pitfall 10).
+pub(crate) fn terminal_panel_salt(
+    class: LayoutClass,
+    role: theme::TerminalRole,
+) -> (&'static str, LayoutClass, theme::TerminalRole) {
+    ("smutje-terminal-panel", class, role)
+}
+
 fn nonempty(value: &str) -> Option<String> {
     let trimmed = value.trim();
     (!trimmed.is_empty()).then(|| trimmed.to_owned())
@@ -2122,5 +2242,108 @@ mod tests {
                 capture.texts
             );
         }
+    }
+
+    /// SESSION-08: a panel's identity carries the device class, and the
+    /// terminal's also carries its role.
+    ///
+    /// `Id::unique` rather than the deprecated `Id::new`: the gate compiles this
+    /// module with `-D warnings`, and it hashes with fixed seeds, so the
+    /// comparison is stable across runs. The same-arguments assertions are what
+    /// stop a counter (or any non-deterministic source) standing in for a salt.
+    #[test]
+    fn the_panel_salts_differ_per_class_and_role() {
+        let desktop = egui::Id::unique(right_panel_salt(LayoutClass::Desktop));
+        let compact = egui::Id::unique(right_panel_salt(LayoutClass::Compact));
+        assert_eq!(
+            desktop,
+            egui::Id::unique(right_panel_salt(LayoutClass::Desktop)),
+            "the right panel's salt must be stable for one class"
+        );
+        assert_ne!(
+            desktop, compact,
+            "the right panel's id must carry the device class, or one class's \
+             drag would decide another's size"
+        );
+
+        let session = egui::Id::unique(terminal_panel_salt(
+            LayoutClass::Desktop,
+            theme::TerminalRole::Session,
+        ));
+        let editor = egui::Id::unique(terminal_panel_salt(
+            LayoutClass::Desktop,
+            theme::TerminalRole::Editor,
+        ));
+        assert_eq!(
+            session,
+            egui::Id::unique(terminal_panel_salt(
+                LayoutClass::Desktop,
+                theme::TerminalRole::Session,
+            )),
+            "the terminal panel's salt must be stable for one class and role"
+        );
+        assert_ne!(
+            session, editor,
+            "the terminal panel's id must carry the role, or the editor's 230 px \
+             would be rememberable as the session's height"
+        );
+        assert_ne!(
+            session,
+            egui::Id::unique(terminal_panel_salt(
+                LayoutClass::Compact,
+                theme::TerminalRole::Session,
+            )),
+            "the terminal panel's id must carry the device class too"
+        );
+    }
+
+    /// The eviction runs exactly once: a `PanelState` inserted after the first
+    /// frame survives the second.
+    ///
+    /// Asserting `panels_seeded` alone would prove only that a flag was set, so
+    /// this reaches the same context data the eviction clears: a state written
+    /// under a salted id after the first pass is still there after the second.
+    #[test]
+    fn a_second_frame_does_not_reseed() {
+        let mut app = fixtures::empty().app();
+        let ctx = egui::Context::default();
+        let probe = std::cell::Cell::new(None);
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            app.evict_panel_states(ui);
+            app.panels_seeded = true;
+            let id = ui.scope_id().with(terminal_panel_salt(
+                LayoutClass::Desktop,
+                theme::TerminalRole::Editor,
+            ));
+            ui.ctx().data_mut(|data| {
+                data.insert_persisted(
+                    id,
+                    egui::PanelState {
+                        outer_rect: egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(10.0, 10.0),
+                        ),
+                    },
+                );
+            });
+            probe.set(Some(id));
+        });
+        output.textures_delta.clear();
+        let id = probe.get().expect("the first pass ran");
+
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            if !app.panels_seeded {
+                app.evict_panel_states(ui);
+                app.panels_seeded = true;
+            }
+        });
+        output.textures_delta.clear();
+
+        let kept = ctx.data_mut(|data| data.get_persisted::<egui::PanelState>(id));
+        assert!(
+            kept.is_some(),
+            "the second frame evicted a PanelState — the seeding path must run \
+             once, or a drag later in the run would be undone on the next frame"
+        );
     }
 }

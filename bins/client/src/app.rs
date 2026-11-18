@@ -185,6 +185,12 @@ pub struct ClientApp {
     pub now: f64,
     /// Whether the persisted blob needs writing.
     pub dirty_persist: bool,
+    /// Whether the first frame has seeded the resizable panels (SESSION-08).
+    ///
+    /// One pass evicts the stale `PanelState`s and takes the open flags from
+    /// `Persisted`; after that the egui memory entry is the per-run cache and a
+    /// mid-run class change must not overwrite the user's current choice.
+    pub panels_seeded: bool,
 
     /// Reachability of the server.
     pub connection: ConnectionState,
@@ -369,6 +375,7 @@ impl ClientApp {
             probed: false,
             now: 0.0,
             dirty_persist: false,
+            panels_seeded: false,
             connection: ConnectionState::Unknown,
             health_pending: None,
             me: None,
