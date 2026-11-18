@@ -93,6 +93,20 @@ pub mod size {
     pub const SIDEBAR: f32 = 232.0;
     /// Default right-hand context panel width.
     pub const CONTEXT_PANEL: f32 = 340.0;
+    /// Default bottom terminal height on the session screen.
+    ///
+    /// `docs/ui-design.md` §2.3: "bottom terminal 168 px (session) / 230 px
+    /// (editor)". This replaces the shipped 280 px, which was one height for
+    /// both roles (§2.3 splits the terminal into two).
+    pub const TERMINAL_SESSION: f32 = 168.0;
+    /// Default bottom terminal height on the editor screen.
+    ///
+    /// The editor's terminal is not mounted today — the editor is a context
+    /// panel tab, not a route, and Phase 8 owns the editor screen — but the
+    /// number belongs to §2.3 rather than to that later call site, so it is
+    /// decided here and read by [`terminal_height`] instead of being
+    /// re-invented there.
+    pub const TERMINAL_EDITOR: f32 = 230.0;
     /// Minimum touch target; also the minimum row height on phones.
     pub const TOUCH_TARGET: f32 = 44.0;
     /// Phone primary-button height (§2.3's 48–52 px range).
@@ -452,6 +466,39 @@ pub fn accent(ctx: &egui::Context) -> AccentSwatch {
 #[must_use]
 pub fn is_phone_width(ctx: &egui::Context) -> bool {
     crate::router::LayoutClass::from_width(ctx.viewport_rect().width()).is_phone()
+}
+
+/// Which screen's bottom terminal a height is for (`docs/ui-design.md` §2.3).
+///
+/// Keyed on the role rather than on one `TERMINAL_HEIGHT` constant because
+/// §2.3 gives it two answers — 168 px on the session, 230 px on the editor —
+/// and the role joins the panel's id salt, so one role cannot remember the
+/// other's size (the research's Pitfall 10). `Hash` is what lets it be part of
+/// that salt (`egui::AsIdSalt` is implemented for `Hash + Debug`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[allow(dead_code, reason = "plan 07 keys the terminal panel on it")]
+pub enum TerminalRole {
+    /// The session screen's terminal.
+    Session,
+    /// The editor screen's terminal.
+    ///
+    /// Not mounted today: the editor is a context-panel tab, not a route, and
+    /// Phase 8 owns the editor screen. The variant exists so the number is
+    /// decided here rather than re-invented there.
+    Editor,
+}
+
+/// The default bottom terminal height for `role` (`docs/ui-design.md` §2.3).
+///
+/// A call site names a role, never a number. Both constants are read here, so
+/// neither is dead code on its own and the pair cannot drift apart.
+#[must_use]
+#[allow(dead_code, reason = "plan 07 mounts the terminal with it")]
+pub const fn terminal_height(role: TerminalRole) -> f32 {
+    match role {
+        TerminalRole::Session => size::TERMINAL_SESSION,
+        TerminalRole::Editor => size::TERMINAL_EDITOR,
+    }
 }
 
 /// Whether `colors` is the dark palette.
@@ -2005,6 +2052,19 @@ mod tests {
                 "{theme_name}: the gutter is not dimmer than a comment"
             );
         }
+    }
+
+    /// §2.3's two terminal heights: 168 on the session, 230 on the editor, and
+    /// the pair is distinct. The distinctness line is the one that catches a
+    /// collapsed `terminal_height` returning one constant for both roles.
+    #[test]
+    fn the_terminal_defaults_are_the_designs() {
+        assert!((terminal_height(TerminalRole::Session) - 168.0).abs() < 0.001);
+        assert!((terminal_height(TerminalRole::Editor) - 230.0).abs() < 0.001);
+        assert!(
+            (size::TERMINAL_SESSION - size::TERMINAL_EDITOR).abs() > 0.001,
+            "the two roles must not share one terminal height"
+        );
     }
 
     /// The lifted table is a real mapping, not a single colour wearing ten

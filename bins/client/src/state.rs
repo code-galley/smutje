@@ -19,11 +19,95 @@ use smutje_terminal::TerminalScreen;
 use crate::{
     api::ApiResult,
     platform,
-    theme::{AccentSwatch, ThemeChoice},
+    router::LayoutClass,
+    theme::{self, AccentSwatch, ThemeChoice},
 };
 
 /// Storage key for the small JSON blob persisted by eframe.
 pub const STORAGE_KEY: &str = "smutje-client";
+
+/// Geometry of the resizable chrome for one device class (SESSION-08,
+/// `docs/ui-design.md` §2.3).
+///
+/// Sizes are *what the user last dragged to*; the two flags are *what they last
+/// collapsed*. The pair is per class because §2.3's panels are per class: a
+/// width dragged at Desktop must not decide what Compact or Phone open at.
+///
+/// Every field has a value from [`PanelPrefs::default`], and the container is
+/// `#[serde(default)]`, so a blob that names only some of these keys keeps the
+/// rest rather than failing to parse and dropping the stored token with it
+/// (T-04-18).
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PanelPrefs {
+    /// Right context panel width, as last dragged to.
+    pub right: f32,
+    /// Bottom terminal height, as last dragged to.
+    pub terminal: f32,
+    /// Whether the right context panel is open, as last collapsed.
+    pub right_open: bool,
+    /// Whether the bottom terminal is open, as last collapsed.
+    pub terminal_open: bool,
+}
+
+impl Default for PanelPrefs {
+    fn default() -> Self {
+        // The shipped behaviour: the context panel starts open and the terminal
+        // starts closed.
+        Self {
+            right: theme::size::CONTEXT_PANEL,
+            terminal: theme::size::TERMINAL_SESSION,
+            right_open: true,
+            terminal_open: false,
+        }
+    }
+}
+
+/// One [`PanelPrefs`] per device class (SESSION-08).
+///
+/// The class is the key because the layout class decides which panels are
+/// mounted (D-30): Desktop, Compact and Phone each remember their own geometry,
+/// and a partial `panels` object in an older blob fills the rest from
+/// [`PanelPrefs::default`] (T-04-18).
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct PanelLayout {
+    /// Wide layout: every panel is mounted.
+    pub desktop: PanelPrefs,
+    /// Narrow layout: the context panel collapses, the terminal stays.
+    pub compact: PanelPrefs,
+    /// Phone layout: the sidebar is not mounted and the terminal is a sheet.
+    pub phone: PanelPrefs,
+}
+
+impl PanelLayout {
+    /// The preferences for `class`.
+    #[must_use]
+    #[allow(
+        dead_code,
+        reason = "plan 07 reads the persisted geometry when it mounts the panels"
+    )]
+    pub fn get(&self, class: LayoutClass) -> PanelPrefs {
+        match class {
+            LayoutClass::Desktop => self.desktop,
+            LayoutClass::Compact => self.compact,
+            LayoutClass::Phone => self.phone,
+        }
+    }
+
+    /// The preferences for `class`, mutably.
+    #[allow(
+        dead_code,
+        reason = "plan 07 writes the observed geometry back through this"
+    )]
+    pub fn get_mut(&mut self, class: LayoutClass) -> &mut PanelPrefs {
+        match class {
+            LayoutClass::Desktop => &mut self.desktop,
+            LayoutClass::Compact => &mut self.compact,
+            LayoutClass::Phone => &mut self.phone,
+        }
+    }
+}
 
 /// Preferences and last selection persisted on every platform.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -46,6 +130,12 @@ pub struct Persisted {
     /// dropping the stored token with it (T-01-04).
     #[serde(default, deserialize_with = "deserialize_accent")]
     pub accent: AccentSwatch,
+    /// Panel geometry per device class (SESSION-08).
+    ///
+    /// `#[serde(default)]` keeps a blob written before the field existed
+    /// loading with its token, theme and everything else intact (T-04-18).
+    #[serde(default)]
+    pub panels: PanelLayout,
     /// Body font size.
     pub font_size: f32,
     /// Whether reasoning parts are expanded.
@@ -80,6 +170,7 @@ impl Default for Persisted {
             device_name: platform::default_device_name(),
             theme: ThemeChoice::Dark,
             accent: AccentSwatch::Rust,
+            panels: PanelLayout::default(),
             font_size: 13.0,
             show_reasoning: true,
             compact_diffs: true,
@@ -103,6 +194,31 @@ where
     D: serde::Deserializer<'de>,
 {
     Ok(AccentSwatch::deserialize(deserializer).unwrap_or_default())
+}
+
+impl Persisted {
+    /// The panel geometry for `class`.
+    ///
+    /// A delegation so a call site names one class and never reaches through
+    /// two fields, and so the panel's `default_size` and its persisted value
+    /// are read from the same place (SESSION-08).
+    #[must_use]
+    #[allow(
+        dead_code,
+        reason = "plan 07 reads the persisted geometry when it mounts the panels"
+    )]
+    pub fn panels(&self, class: LayoutClass) -> PanelPrefs {
+        self.panels.get(class)
+    }
+
+    /// The panel geometry for `class`, mutably.
+    #[allow(
+        dead_code,
+        reason = "plan 07 writes the observed geometry back through this"
+    )]
+    pub fn panels_mut(&mut self, class: LayoutClass) -> &mut PanelPrefs {
+        self.panels.get_mut(class)
+    }
 }
 
 /// Connection state shown in the status bar and login screen.
@@ -930,6 +1046,10 @@ mod tests {
     /// A blob written before the accent field existed still loads — the rest
     /// of the preferences survive and the accent is the default — and a blob
     /// carrying an unknown swatch degrades the same way (T-01-04).
+    ///
+    /// The same blob predates `panels`, so it also proves the panel geometry's
+    /// `#[serde(default)]` keeps the stored token rather than failing the parse
+    /// (T-04-18).
     #[test]
     fn legacy_settings_without_an_accent_load() {
         let legacy = r#"{
@@ -943,12 +1063,87 @@ mod tests {
         assert_eq!(persisted.theme, ThemeChoice::Light);
         assert!((persisted.font_size - 14.0).abs() < 0.001);
         assert_eq!(persisted.accent, AccentSwatch::Rust);
+        // No `panels` key at all: every class opens at the shipped geometry.
+        assert!((persisted.panels.desktop.terminal - 168.0).abs() < 0.001);
+        assert!((persisted.panels.compact.terminal - 168.0).abs() < 0.001);
+        assert!((persisted.panels.phone.terminal - 168.0).abs() < 0.001);
+        assert!(persisted.panels.desktop.right_open);
 
         let foreign = r#"{"token": "tok-123", "accent": "chartreuse"}"#;
         let persisted: Persisted = serde_json::from_str(foreign)
             .expect("an unknown swatch degrades instead of failing the blob");
         assert_eq!(persisted.token, "tok-123");
         assert_eq!(persisted.accent, AccentSwatch::Rust);
+    }
+
+    /// A blob that carries a *partial* `panels` object — one class, one field —
+    /// loads with the omitted classes and fields defaulted instead of failing
+    /// the whole blob and dropping the token (T-04-18).
+    ///
+    /// This is why `PanelPrefs` carries `#[serde(default)]` as a container: a
+    /// container default fills each missing key from that struct's `Default`,
+    /// which is where the 168 / 340 / open / closed values come from.
+    #[test]
+    fn a_blob_with_a_short_panels_object_loads() {
+        let partial = r#"{
+            "token": "tok-123",
+            "theme": "light",
+            "panels": { "desktop": { "right": 400.0 } }
+        }"#;
+        let persisted: Persisted =
+            serde_json::from_str(partial).expect("a partial panels object degrades to defaults");
+        assert_eq!(persisted.token, "tok-123");
+        assert_eq!(persisted.theme, ThemeChoice::Light);
+        assert!((persisted.panels.desktop.right - 400.0).abs() < 0.001);
+        // The named class keeps the fields the object omitted.
+        assert!((persisted.panels.desktop.terminal - 168.0).abs() < 0.001);
+        assert!(persisted.panels.desktop.right_open);
+        assert!(!persisted.panels.desktop.terminal_open);
+        // The classes the object omitted entirely keep the defaults too.
+        assert!((persisted.panels.compact.terminal - 168.0).abs() < 0.001);
+        assert!((persisted.panels.phone.right - theme::size::CONTEXT_PANEL).abs() < 0.001);
+    }
+
+    /// Each class's geometry survives a restart independently.
+    #[test]
+    fn panel_prefs_round_trip_per_class() {
+        let mut layout = PanelLayout::default();
+        layout.get_mut(LayoutClass::Desktop).terminal = 181.0;
+        layout.get_mut(LayoutClass::Compact).terminal = 142.0;
+        layout.get_mut(LayoutClass::Phone).terminal = 120.0;
+
+        let persisted = Persisted {
+            panels: layout,
+            ..Persisted::default()
+        };
+        let json = serde_json::to_string(&persisted).expect("serialize");
+        let back: Persisted = serde_json::from_str(&json).expect("round trip");
+        assert!((back.panels(LayoutClass::Desktop).terminal - 181.0).abs() < 0.001);
+        assert!((back.panels(LayoutClass::Compact).terminal - 142.0).abs() < 0.001);
+        assert!((back.panels(LayoutClass::Phone).terminal - 120.0).abs() < 0.001);
+    }
+
+    /// Mutating one class must not touch the other two: a `get_mut` that
+    /// returned the same slot for every class would pass every other test.
+    #[test]
+    fn the_three_classes_are_distinct_prefs() {
+        let mut layout = PanelLayout::default();
+        layout.get_mut(LayoutClass::Desktop).right = 512.0;
+        layout.get_mut(LayoutClass::Desktop).terminal_open = true;
+
+        assert!((layout.get(LayoutClass::Desktop).right - 512.0).abs() < 0.001);
+        assert!(layout.get(LayoutClass::Desktop).terminal_open);
+
+        for untouched in [LayoutClass::Compact, LayoutClass::Phone] {
+            assert!(
+                (layout.get(untouched).right - theme::size::CONTEXT_PANEL).abs() < 0.001,
+                "{untouched:?} must keep its own right-panel width"
+            );
+            assert!(
+                !layout.get(untouched).terminal_open,
+                "{untouched:?} must keep its own terminal flag"
+            );
+        }
     }
 
     /// The composer's data types carry no hidden state: a default composer is

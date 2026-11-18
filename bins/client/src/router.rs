@@ -41,7 +41,12 @@ pub enum Screen {
 /// The class decides **which panels are mounted, not how tight they are**
 /// (D-30); type scale, gutters and row heights stay the Phase 1 values at every
 /// class.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+///
+/// `Hash` is required because the class is part of every resizable panel's id
+/// salt: `egui::AsIdSalt` is implemented for `Hash + Debug` types, so without
+/// it the class cannot be in the salt and Desktop and Compact would share one
+/// remembered size.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum LayoutClass {
     /// Wide enough for every panel.
     Desktop,
@@ -153,6 +158,33 @@ mod tests {
     use std::hash::{Hash, Hasher};
 
     use super::{LayoutClass, Router, Screen};
+
+    /// A class-salted panel id differs per class and is identical for the same
+    /// class, so a Desktop drag cannot resize the Compact panel and the id does
+    /// not wander between frames or runs.
+    ///
+    /// `Id::unique` hashes its source with the fixed seeds `(1, 2, 3, 4)`
+    /// (`egui-0.37.0/src/id.rs:88-100`), so every assertion here is a stable
+    /// property of the value rather than an accident of hash order. The
+    /// stability line is what catches a counter smuggled into the
+    /// construction. `Id::new` is deprecated in 0.37 (`id.rs:101`) and
+    /// `-D warnings` compiles this module, so `Id::unique` is the constructor.
+    #[test]
+    fn a_class_salted_id_is_different_per_class() {
+        let desktop = egui::Id::unique(("smutje-right", LayoutClass::Desktop));
+        let compact = egui::Id::unique(("smutje-right", LayoutClass::Compact));
+        let phone = egui::Id::unique(("smutje-right", LayoutClass::Phone));
+
+        assert_ne!(desktop, compact, "Desktop and Compact must not share an id");
+        assert_ne!(compact, phone, "Compact and Phone must not share an id");
+        assert_ne!(desktop, phone, "Desktop and Phone must not share an id");
+
+        assert_eq!(
+            egui::Id::unique(("smutje-right", LayoutClass::Compact)),
+            compact,
+            "the same class and salt must produce the same id"
+        );
+    }
 
     /// D-28: exactly two breakpoints, and each boundary width lands on one
     /// class. 600 is Compact and 900 is Desktop, so FOUND-10's 900×900 case is
