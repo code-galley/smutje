@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Session view: streamed messages, tool cards, diffs, permissions, composer.
 
-use egui::{CollapsingHeader, Frame, Label, Panel, RichText, ScrollArea, TextEdit, TextStyle, Ui};
+use egui::{CollapsingHeader, Frame, Label, Panel, RichText, ScrollArea, Ui};
 use smutje_protocol::{MessageId, MessageRole, SessionStatus};
 
 use crate::{
@@ -13,7 +13,7 @@ use crate::{
     theme::space,
     ui::{
         permission_prompt::PermissionPrompt,
-        primitives::{self, error_banner, hint, notice_banner, primary_button},
+        primitives::{self, error_banner, hint, notice_banner},
         text,
     },
 };
@@ -64,6 +64,7 @@ impl ClientApp {
         }
 
         if let Some((session_id, result)) = task::take_ready(&mut self.send_pending) {
+            let from_queue = std::mem::take(&mut self.pending_send_from_queue);
             match result {
                 Ok(response) => {
                     self.pending_send_text = None;
@@ -73,7 +74,21 @@ impl ClientApp {
                     }
                 }
                 Err(error) => {
-                    if self.composer.is_empty()
+                    if from_queue {
+                        // T-04-13: the text came from the queue, so it returns
+                        // to the **front** of the queue — not into the draft,
+                        // where the user would post it a second time. No turn can
+                        // start from a post that never left, so the idle fallback
+                        // must stay eligible.
+                        if self.selected_session == Some(session_id)
+                            && let Some(text) = self.pending_send_text.take()
+                        {
+                            let message = self.queued_message(text);
+                            let entry = self.composers.entry(session_id).or_default();
+                            entry.queue.insert(0, message);
+                            entry.awaiting_turn_until = None;
+                        }
+                    } else if self.composer.is_empty()
                         && let Some(text) = self.pending_send_text.take()
                     {
                         self.composer = text;
@@ -118,6 +133,14 @@ impl ClientApp {
                 .iter()
                 .any(|prompt| &prompt.request_id == request)
         });
+
+        // The queue moves on the polling path because that is where every other
+        // promise is polled, and `flush_ready` makes the decision, so a frame
+        // test can exercise it without waiting for a timer. Observe first: a
+        // live turn (or a spent deadline) clears the awaiting-turn guard, and the
+        // flush then reads that fresh state.
+        self.observe_session();
+        self.flush_queue();
     }
 
     /// Draws the open session.
@@ -254,7 +277,9 @@ impl ClientApp {
         // something they have to hunt for.
         self.permissions_ui(ui, &colors);
 
-        Panel::bottom("smutje-composer")
+        // The salt names the session: two mounted session views (Phase 5's
+        // focus mode, a phone sheet) must not share the panel's state.
+        Panel::bottom(("smutje-composer", self.selected_session))
             .resizable(false)
             .frame(
                 Frame::new()
@@ -391,9 +416,16 @@ impl ClientApp {
         }
     }
 
+    /// Draws the composer through [`crate::ui::composer`] (SESSION-05).
+    ///
+    /// The widget owns the key decision — [`crate::ui::composer::classify`] —
+    /// so this screen never inspects an event: the inline `consume_key` block,
+    /// its `ends_with('\n')` pop and its private `ime_active` scan are gone.
     fn composer_ui(&mut self, ui: &mut Ui, colors: &Colors) {
         let status = self.session.status();
         let narrow = ui.available_width() < 520.0;
+        // The server-reported status stays beside the composer: it is the one
+        // activity signal, and the widget paints only what a composer owns.
         ui.horizontal(|ui| {
             primitives::section_label(ui, "Message", colors);
             let (label, color) = text::session_status_style(status, colors);
@@ -411,41 +443,50 @@ impl ClientApp {
         });
         ui.add_space(space::P4);
 
-        let ime_active = ui.input(|input| {
-            input.events.iter().any(|event| match event {
-                egui::Event::Ime(egui::ImeEvent::Preedit { text, .. }) => !text.is_empty(),
-                egui::Event::Ime(egui::ImeEvent::Commit(_))
-                | egui::Event::Ime(egui::ImeEvent::DeleteSurrounding { .. }) => true,
-                _ => false,
-            })
-        });
-        let plain_enter = !ime_active
-            && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
-        if plain_enter {
-            if self.composer.ends_with('\n') {
-                self.composer.pop();
-                if self.composer.ends_with('\r') {
-                    self.composer.pop();
-                }
-            }
-            if !self.composer.trim().is_empty() && self.send_pending.is_none() {
-                self.send_requested = true;
-            }
-        }
+        // Gather every prop before borrowing the buffer: the widget needs
+        // `&mut String` while the rest of the app is still read for its props.
+        let agent = self
+            .session
+            .session
+            .as_ref()
+            .and_then(|session| session.agent.clone())
+            .unwrap_or_else(|| "build".to_owned());
+        let model = self
+            .session
+            .session
+            .as_ref()
+            .and_then(|session| session.model.clone())
+            .or_else(|| self.session.last_model.clone())
+            .unwrap_or_else(|| "server default".to_owned());
+        let candidates = crate::editor_util::mention_paths(&self.files, &self.session);
+        let queued: Vec<String> = if let Some(session_id) = self.selected_session {
+            let composer = self.composers.entry(session_id).or_default();
+            composer
+                .queue
+                .iter()
+                .map(|message| {
+                    crate::ui::composer::queued_line(
+                        &message.author,
+                        message.device.as_deref(),
+                        &message.text,
+                    )
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
 
-        let response = ui.add(
-            TextEdit::multiline(&mut self.composer)
-                .desired_width(f32::INFINITY)
-                .desired_rows(3)
-                .font(TextStyle::Monospace)
-                .hint_text(
-                    "Describe the next step. The agent sees the conversation, not this panel.",
-                ),
-        );
-        if self.focus_composer {
-            response.request_focus();
-            self.focus_composer = false;
-        }
+        let mut buffer = std::mem::take(&mut self.composer);
+        let action = crate::ui::composer::Composer::new(&mut buffer, &agent, &model)
+            .session(self.selected_session)
+            .suggestions(&candidates)
+            .slash(crate::ui_main::slash_commands())
+            .queued(&queued)
+            // Never disabled: text written while a post is in flight becomes a
+            // queued message, which is the point of SESSION-05.
+            .enabled(true)
+            .show(ui, colors);
+        self.composer = buffer;
 
         ui.add_space(space::P2);
         if narrow {
@@ -456,39 +497,34 @@ impl ClientApp {
             });
         }
 
+        // `handle_shortcuts` still sets this for the global Cmd/Ctrl+Enter
+        // until plan 05 deletes that path; it funnels into the same decision.
         if self.send_requested {
             self.send_requested = false;
-            self.send_current_message();
+            self.submit_composer();
+        }
+
+        if action.send {
+            // A `/name` this client owns runs here; anything else is text the
+            // server expands itself (a leading-slash command with arguments).
+            if let Some(name) = crate::ui::composer::slash_of(&self.composer)
+                && let Some(kind) = crate::ui_main::slash_kind(name)
+            {
+                self.composer.clear();
+                self.run_palette(ui.ctx(), kind);
+                return;
+            }
+            self.submit_composer();
         }
 
         ui.add_space(space::P4);
         ui.horizontal(|ui| {
-            let sending = self.send_pending.is_some();
-            let can_send = !self.composer.trim().is_empty() && !sending;
-            if ui
-                .add_enabled(can_send, primary_button("SEND", colors))
-                .clicked()
-            {
-                self.send_current_message();
-            }
             if ui.button("Focus").clicked() {
                 self.focus_composer = true;
             }
-            if sending {
+            if self.send_pending.is_some() {
                 ui.spinner();
                 hint(ui, "sending", colors);
-            }
-            if !narrow {
-                let model = self
-                    .session
-                    .session
-                    .as_ref()
-                    .and_then(|session| session.model.clone())
-                    .or_else(|| self.session.last_model.clone())
-                    .unwrap_or_else(|| "server default".to_owned());
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(RichText::new(model).small().color(colors.text_muted));
-                });
             }
         });
         if narrow {
@@ -1629,6 +1665,76 @@ mod tests {
             "session A's offset must survive the round trip, or both transcripts \
              share one id: offset {}",
             app.transcript.offset
+        );
+    }
+
+    /// A submitted `/name` this client owns runs locally; an unknown one is
+    /// posted as text (SESSION-05).
+    ///
+    /// The route change is the assertion that proves the command ran: a
+    /// composer that posted `/settings` instead would leave the session screen
+    /// exactly where it was. The unknown half asserts the fall-through took the
+    /// send path — the queue stayed empty, which is the one observable that
+    /// separates "posted as text" from "queued it as a message" without an
+    /// async runtime to make the post itself observable.
+    #[test]
+    fn a_known_slash_runs_and_an_unknown_one_is_posted() {
+        let size = vec2(1440.0, 900.0);
+        let theme = ThemeChoice::Dark;
+
+        // Known: `/settings` runs the route and clears the buffer.
+        let mut app = fixtures::mid_stream().app();
+        app.router.go(Screen::Session);
+        let mut harness = Harness::new(size, theme);
+        let capture = settle(&mut harness, &mut app);
+        let field = capture
+            .label_center("Message")
+            .expect("the composer's TextEdit is addressable as \"Message\"");
+        harness.click(field, |ui| app.frame_ui(ui));
+        harness.type_text("/settings", |ui| app.frame_ui(ui));
+        // A complete command closes the popup, so one Enter submits it.
+        harness.press(egui::Key::Enter, |ui| app.frame_ui(ui));
+
+        assert_eq!(
+            app.router.screen(),
+            Screen::Settings,
+            "a known slash command must run instead of being posted: {:?}",
+            app.composer
+        );
+        assert!(app.composer.is_empty(), "the command must clear the buffer");
+        assert!(app.send_pending.is_none(), "the command must not be posted");
+        assert!(
+            app.composers
+                .get(&app.selected_session.expect("a session is open"))
+                .is_none_or(|queued| queued.queue.is_empty()),
+            "the command must not be queued as a message"
+        );
+
+        // Unknown: `/unknown-thing` falls through to the send path.
+        let mut app = fixtures::mid_stream().app();
+        app.router.go(Screen::Session);
+        if let Some(session) = app.session.session.as_mut() {
+            session.status = SessionStatus::Idle;
+        }
+        let mut harness = Harness::new(size, theme);
+        let capture = settle(&mut harness, &mut app);
+        let field = capture
+            .label_center("Message")
+            .expect("the composer's TextEdit is addressable as \"Message\"");
+        harness.click(field, |ui| app.frame_ui(ui));
+        harness.type_text("/unknown-thing", |ui| app.frame_ui(ui));
+        harness.press(egui::Key::Enter, |ui| app.frame_ui(ui));
+
+        assert_eq!(
+            app.router.screen(),
+            Screen::Session,
+            "an unknown slash command is text, not a route"
+        );
+        assert!(
+            app.composers
+                .get(&app.selected_session.expect("a session is open"))
+                .is_none_or(|queued| queued.queue.is_empty()),
+            "an unknown slash command must be posted as text, not queued"
         );
     }
 }

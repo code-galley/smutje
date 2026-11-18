@@ -1517,3 +1517,49 @@ and the probe result the panel plan depends on.
   Per-character key synthesis would test egui's text pipeline rather than the
   composer's key decision; the focused-field precondition is documented and
   covered by a probe that fails if the text goes nowhere.
+
+## 2026-11-18 — A mid-turn message is queued in the client, and `Active` alone means "busy"
+
+SESSION-05 / plan 04-04. The server cannot honour a post made during a turn:
+`POST /messages` stores and publishes immediately, then calls `maybe_start`,
+which returns without a turn when one already runs (`bins/server/src/turn.rs`),
+and `run_turn` keeps a message snapshot taken once. The queue therefore lives in
+the client, and these are the decisions that make it correct rather than
+plausible.
+
+- **`status == Active` queues unconditionally.** `is_streaming()` is set only by
+  `PartDelta` and cleared by `MessageUpdated`, so it is `false` for the whole
+  pre-first-token window and for every inter-step gap — a running tool, a
+  provider call — while a turn is very much running. Narrowing the queue gate to
+  "Active and streaming" (the research's own sketch) would post into exactly the
+  gaps that strand the message. `WaitingForPermission` queues for the same
+  reason; an *unknown* session sends, because `SessionState::status()` defaults
+  to `Active` and reading "metadata has not arrived" as "busy" would queue a
+  message nothing could ever flush.
+- **The flush keys on a bumped `SyncCheckpoint`, with an `Idle` fallback.** The
+  checkpoint is published after the turn's whole work; `Idle` is appended inside
+  `run_turn` and `active_sessions.remove` runs after it returns, so the
+  checkpoint plus one poll is the earliest moment a post cannot race the
+  removal. A failed turn leaves no checkpoint, so an observed idle session is
+  the fallback.
+- **One message per turn needs both a re-armed `armed_at` and a deadline.** The
+  frame after a flush is still `Idle` for a frame or two, so the fallback alone
+  would post the second queued message into the turn the first one just started.
+  `armed_at = checkpoints` moves the baseline, and `awaiting_turn_until =
+  now + TURN_START_GRACE_SECS` (5 s) blocks the fallback on those frames. The
+  deadline is a **liveness bound, not a timing assumption about the model**:
+  `maybe_start` starts nothing when the project has no model configured while
+  the POST still succeeds, and a bare flag would then wedge the queue for the
+  life of the session. It is cleared when `Active`/streaming is observed or when
+  the deadline passes, and a failed queued send clears it too.
+- **Drafts are per session and volatile.** `ClientApp.composers` holds the draft
+  beside the queue; `close_session` saves, `select_session` restores. Nothing is
+  persisted: a restart loses the draft, which is what "a draft per session"
+  means, and putting unpublished text in the settings blob would put the user's
+  unfinished words on disk in plaintext.
+- **A complete `/name` closes its popup.** The popup reopens on the accepted
+  name, and its own Enter accepts it forever, so a keyboard submit of
+  `/settings` could never happen. `suggestions_for` drops a command whose name
+  exactly equals the query word; an unknown `/name` still falls through to the
+  send path, because the server expands a leading-slash command with arguments
+  itself.

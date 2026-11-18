@@ -8,7 +8,7 @@ use egui::{Context, Key, KeyboardShortcut, Modifiers};
 use poll_promise::Promise;
 use smutje_protocol::{
     HealthResponse, MeResponse, Message, PermissionDecision, PostMessageResponse,
-    ProviderCredentialStatus, Session, SessionId,
+    ProviderCredentialStatus, Session, SessionId, SessionStatus,
 };
 
 use crate::{
@@ -18,11 +18,121 @@ use crate::{
     router::Router,
     state::{
         ConnectionState, ContextTab, Dialog, FilesState, LoginState, MobileTab, NewProjectForm,
-        NewSessionForm, PaletteState, Persisted, STORAGE_KEY, SettingsState, SyncState, Toast,
-        ToastKind,
+        NewSessionForm, PaletteState, Persisted, QueuedMessage, STORAGE_KEY, SessionComposer,
+        SettingsState, SyncState, Toast, ToastKind,
     },
     task, theme,
 };
+
+/// How long after a flush the queue refuses to try again, in seconds.
+///
+/// It is a **liveness bound, not a timing assumption about the model**: the
+/// post may take a moment to start its turn, so the fallback waits this long
+/// before it may fire into an idle session. Once it has passed, a message that
+/// started no turn (a project with no model configured still accepts the POST)
+/// becomes eligible again instead of being queued for the life of the session.
+pub const TURN_START_GRACE_SECS: f64 = 5.0;
+
+/// What a submit does with the text in the composer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SendPlan {
+    /// Post it now; the server decides what it will accept.
+    Send,
+    /// Hold it in this client's queue until the running turn is over.
+    Queue,
+    /// Nothing to do — the text is empty.
+    Ignore,
+}
+
+/// Decides send versus queue for one submit.
+///
+/// `known` is `session.session.is_some()`, deliberately **not** a status read:
+/// [`crate::reducer::SessionState::status`] defaults to `Active` when the
+/// metadata has not arrived, and reading that as "busy" would queue a message
+/// that nothing would ever flush.
+///
+/// `streaming` is accepted so a caller passes everything the decision could
+/// need, but it is deliberately not read: `Active` alone is the verdict, and
+/// `streaming` is `false` for the whole pre-first-token window and for every
+/// inter-step gap (a running tool, a provider call). Gating the queue on it was
+/// the bug this function exists to prevent — a message posted in one of those
+/// gaps is stored, published, and never answered.
+#[must_use]
+pub fn send_plan(
+    known: bool,
+    status: SessionStatus,
+    streaming: bool,
+    send_pending: bool,
+    text: &str,
+) -> SendPlan {
+    let _ = streaming;
+    if text.trim().is_empty() {
+        return SendPlan::Ignore;
+    }
+    if !known {
+        // The metadata has not arrived; the server is the only authority on
+        // whether it will take the message. Sending is recoverable, queueing
+        // forever is not.
+        return SendPlan::Send;
+    }
+    if status == SessionStatus::Active || status == SessionStatus::WaitingForPermission {
+        // T-04-31: the turn is alive, even when nothing is streaming. A POST
+        // here is stranded by `maybe_start` (`bins/server/src/turn.rs:37-46`)
+        // because `run_turn`'s message snapshot was taken once.
+        return SendPlan::Queue;
+    }
+    if send_pending {
+        // A post is in flight; a second would race it.
+        return SendPlan::Queue;
+    }
+    SendPlan::Send
+}
+
+/// Everything the flush decision reads, gathered so the call site cannot swap
+/// two positional booleans.
+#[derive(Debug, Clone, Copy)]
+pub struct FlushState {
+    /// Whether the session's metadata has arrived.
+    pub known: bool,
+    /// The server-reported session status.
+    pub status: SessionStatus,
+    /// Whether a delta is arriving (only meaningful on `Active`).
+    pub streaming: bool,
+    /// Whether a post is in flight.
+    pub send_pending: bool,
+    /// How many messages this session is holding.
+    pub queued: usize,
+    /// The session's folded checkpoint count.
+    pub checkpoints: u32,
+    /// The checkpoint count observed when the queue was armed.
+    pub armed_at: u32,
+    /// Whether a just-posted message may still be starting its turn.
+    pub awaiting_turn: bool,
+}
+
+/// Whether the queue may post one message this frame (T-04-11).
+///
+/// Never into a live or permission-waiting turn — that is the post
+/// `maybe_start` strands — and never on the frame right after a flush, which is
+/// what `awaiting_turn` names. A completed turn leaves a checkpoint, so a
+/// bumped count is the primary trigger; the idle fallback exists for a turn
+/// that failed and never left one.
+#[must_use]
+pub fn flush_ready(state: &FlushState) -> bool {
+    if !state.known || state.send_pending || state.queued == 0 {
+        return false;
+    }
+    if state.streaming || state.status != SessionStatus::Idle {
+        return false;
+    }
+    if state.checkpoints > state.armed_at {
+        return true;
+    }
+    // T-04-12: the fallback must not fire into the turn the last flush started.
+    // `awaiting_turn` is derived from a deadline in `flush_queue`, so it cannot
+    // stick when no turn ever arrives.
+    !state.awaiting_turn
+}
 
 /// The whole client application.
 pub struct ClientApp {
@@ -98,6 +208,8 @@ pub struct ClientApp {
     pub permission_answers: HashMap<String, PermissionDecision>,
     /// Composer contents.
     pub composer: String,
+    /// Per-session drafts and queues, keyed by session (SESSION-05).
+    pub composers: HashMap<SessionId, SessionComposer>,
     /// Editable file tabs and language-service state.
     pub editor: crate::state::EditorState,
     /// Terminal panel state.
@@ -108,6 +220,12 @@ pub struct ClientApp {
     pub send_requested: bool,
     /// Text currently in flight, restored if sending fails.
     pub pending_send_text: Option<String>,
+    /// Whether the text in flight came from the queue rather than the draft.
+    ///
+    /// The only thing that tells a failed queued send (push it back to the
+    /// front of the queue) from a failed draft send (restore the buffer). It is
+    /// cleared on both arms of the send promise.
+    pub pending_send_from_queue: bool,
     /// Per-session view state kept while switching sessions in a project.
     pub session_cache: HashMap<SessionId, crate::reducer::SessionState>,
     /// Last checkpoint change id reflected in the jj panel.
@@ -235,11 +353,13 @@ impl ClientApp {
             permission_pending: HashMap::new(),
             permission_answers: HashMap::new(),
             composer: String::new(),
+            composers: HashMap::new(),
             editor: crate::state::EditorState::new(),
             terminal: crate::state::TerminalState::new(),
             focus_composer: false,
             send_requested: false,
             pending_send_text: None,
+            pending_send_from_queue: false,
             seen_checkpoint: None,
             session_cache: HashMap::new(),
             files: FilesState::default(),
@@ -346,6 +466,9 @@ impl ClientApp {
 
     /// Clears the open session view and socket.
     pub fn close_session(&mut self) {
+        // Save before clearing: this is the single exit for the active buffer,
+        // so it is also the single save site for the draft (SESSION-05).
+        self.save_composer();
         self.live.close();
         self.seen_checkpoint = None;
         self.session = crate::reducer::SessionState::default();
@@ -353,9 +476,37 @@ impl ClientApp {
         self.messages_pending = None;
         self.send_pending = None;
         self.pending_send_text = None;
+        self.pending_send_from_queue = false;
         self.permission_pending.clear();
         self.permission_answers.clear();
         self.composer.clear();
+    }
+
+    /// Stores the active buffer as the open session's draft.
+    ///
+    /// An emptied, already-known draft is saved as empty rather than
+    /// resurrected: `contains_key` is what lets a user clear a draft on purpose.
+    pub fn save_composer(&mut self) {
+        let Some(session_id) = self.selected_session else {
+            return;
+        };
+        if self.composer.is_empty() && !self.composers.contains_key(&session_id) {
+            return;
+        }
+        let draft = self.composer.clone();
+        self.composers.entry(session_id).or_default().draft = draft;
+    }
+
+    /// Restores the open session's draft, or a clean buffer when it has none.
+    pub fn load_composer(&mut self) {
+        let Some(session_id) = self.selected_session else {
+            self.composer.clear();
+            return;
+        };
+        self.composer = self
+            .composers
+            .get(&session_id)
+            .map_or_else(String::new, |composer| composer.draft.clone());
     }
 
     /// Selects a project, clearing per-project view state.
@@ -412,6 +563,7 @@ impl ClientApp {
         }
         let after = state.last_event_id;
         self.session = state;
+        self.load_composer();
         if after.is_none() {
             self.load_messages(session_id);
         }
@@ -425,13 +577,70 @@ impl ClientApp {
         );
     }
 
-    /// Starts a message send for the open session.
-    pub fn send_current_message(&mut self) {
+    /// The one place that decides send versus queue for the active composer.
+    ///
+    /// Every keyboard and button path funnels here, so the decision exists once
+    /// and the queue can never be bypassed.
+    pub fn submit_composer(&mut self) {
         let Some(session_id) = self.selected_session else {
             return;
         };
         let text = self.composer.trim().to_owned();
-        if text.is_empty() || self.send_pending.is_some() {
+        let plan = send_plan(
+            self.session.session.is_some(),
+            self.session.status(),
+            self.session.is_streaming(),
+            self.send_pending.is_some(),
+            &text,
+        );
+        match plan {
+            SendPlan::Ignore => {}
+            SendPlan::Send => self.post_message(text, false),
+            SendPlan::Queue => {
+                let message = self.queued_message(text);
+                let checkpoints = self.session.checkpoints;
+                let entry = self.composers.entry(session_id).or_default();
+                // Only the first enqueue arms the queue: a later message must
+                // not move the baseline the flush is measured from.
+                if entry.queue.is_empty() {
+                    entry.armed_at = checkpoints;
+                }
+                entry.queue.push(message);
+                // Arming is not flushing: the deadline is left alone here.
+                self.composer.clear();
+            }
+        }
+    }
+
+    /// A queued message authored by this client.
+    ///
+    /// The two author facts the client owns are the signed-in display name and
+    /// the device name it persisted; it cannot tell "mine" from another
+    /// editor's on the wire, so it claims only these.
+    pub(crate) fn queued_message(&self, text: String) -> QueuedMessage {
+        let author = self
+            .me
+            .as_ref()
+            .map_or_else(|| "you".to_owned(), |me| me.user.display_name.clone());
+        let device =
+            Some(self.persisted.device_name.clone()).filter(|device| !device.trim().is_empty());
+        QueuedMessage {
+            text,
+            author,
+            device,
+        }
+    }
+
+    /// Posts `text` for the open session.
+    ///
+    /// `from_queue` decides two things: the draft keeps its buffer (the text
+    /// came from somewhere else) and the error arm knows where to put the text
+    /// back (T-04-13).
+    fn post_message(&mut self, text: String, from_queue: bool) {
+        let Some(session_id) = self.selected_session else {
+            return;
+        };
+        if self.send_pending.is_some() {
             return;
         }
         let api = self.api.clone();
@@ -442,10 +651,75 @@ impl ClientApp {
         });
         if promise.is_some() {
             self.pending_send_text = Some(sent);
-            self.composer.clear();
-            self.focus_composer = true;
+            self.pending_send_from_queue = from_queue;
+            if !from_queue {
+                self.composer.clear();
+                self.focus_composer = true;
+            }
         }
         self.send_pending = promise;
+    }
+
+    /// Clears the awaiting-turn deadline once it is spent or the turn is live.
+    ///
+    /// Called from the polling path so the queue's tests can drive it without a
+    /// `Context`. Both clear-conditions live here rather than in
+    /// [`flush_ready`], so the flag is always derived from fresh state.
+    pub fn observe_session(&mut self) {
+        let Some(session_id) = self.selected_session else {
+            return;
+        };
+        let live = self.session.status() == SessionStatus::Active || self.session.is_streaming();
+        let now = self.now;
+        let Some(entry) = self.composers.get_mut(&session_id) else {
+            return;
+        };
+        if let Some(deadline) = entry.awaiting_turn_until
+            && (live || now >= deadline)
+        {
+            entry.awaiting_turn_until = None;
+        }
+    }
+
+    /// Posts at most one queued message, and only when [`flush_ready`] says so.
+    ///
+    /// The re-arm in the same step is what makes the flush advance one message
+    /// per completed turn instead of draining the whole queue into the turn the
+    /// first message started (T-04-11).
+    pub fn flush_queue(&mut self) {
+        let Some(session_id) = self.selected_session else {
+            return;
+        };
+        let now = self.now;
+        let checkpoints = self.session.checkpoints;
+        let Some(entry) = self.composers.get(&session_id) else {
+            return;
+        };
+        let state = FlushState {
+            known: self.session.session.is_some(),
+            status: self.session.status(),
+            streaming: self.session.is_streaming(),
+            send_pending: self.send_pending.is_some(),
+            queued: entry.queue.len(),
+            checkpoints,
+            armed_at: entry.armed_at,
+            awaiting_turn: entry
+                .awaiting_turn_until
+                .is_some_and(|deadline| now < deadline),
+        };
+        if !flush_ready(&state) {
+            return;
+        }
+        let Some(entry) = self.composers.get_mut(&session_id) else {
+            return;
+        };
+        let Some(message) = entry.queue.first().cloned() else {
+            return;
+        };
+        entry.queue.remove(0);
+        entry.armed_at = checkpoints;
+        entry.awaiting_turn_until = Some(now + TURN_START_GRACE_SECS);
+        self.post_message(message.text, true);
     }
 
     /// Answers a permission prompt.
@@ -938,5 +1212,437 @@ mod tests {
             Some(session),
             "Escape must never deselect the open session"
         );
+    }
+
+    /// A shell whose event socket cannot start: an unparseable base URL makes
+    /// `Live::connect` fail immediately, so a session switch performs no I/O.
+    fn offline_app(fixture: fixtures::Fixture) -> ClientApp {
+        let mut app = fixture.app();
+        app.api = Api::new(":::", "");
+        app
+    }
+
+    /// A second session in the same project, so a switch has two drafts.
+    fn second_session(app: &mut ClientApp) -> SessionId {
+        let project_id = app
+            .session
+            .session
+            .as_ref()
+            .expect("the fixture carries session metadata")
+            .project_id;
+        let id = SessionId::from_uuid(uuid::Uuid::from_u128(77));
+        app.sessions.push(Session {
+            id,
+            project_id,
+            title: "Second session".to_owned(),
+            status: SessionStatus::Idle,
+            executor_device_id: None,
+            agent: None,
+            model: None,
+            created_at: chrono::Utc::now(),
+            updated_at: chrono::Utc::now(),
+        });
+        id
+    }
+
+    /// SESSION-05: a draft typed on one session comes back after a switch away
+    /// and back, and the other session never sees it.
+    #[test]
+    fn a_draft_survives_a_session_round_trip() {
+        let ctx = Context::default();
+        let mut app = offline_app(fixtures::mid_stream());
+        let session_a = app
+            .selected_session
+            .expect("mid_stream selects its session");
+        let session_b = second_session(&mut app);
+
+        app.composer = "half a thought".to_owned();
+        app.select_session(&ctx, session_b);
+        assert_eq!(app.composer, "", "B must open with its own empty draft");
+
+        app.composer = "B's draft".to_owned();
+        app.select_session(&ctx, session_a);
+        assert_eq!(
+            app.composer, "half a thought",
+            "A's draft must come back after the round trip"
+        );
+
+        app.select_session(&ctx, session_b);
+        assert_eq!(
+            app.composer, "B's draft",
+            "A's text must never appear in B's draft"
+        );
+    }
+
+    /// Clearing a draft on purpose is saved as empty rather than resurrected.
+    #[test]
+    fn a_cleared_draft_stays_empty() {
+        let ctx = Context::default();
+        let mut app = offline_app(fixtures::mid_stream());
+        let session_a = app
+            .selected_session
+            .expect("mid_stream selects its session");
+        let session_b = second_session(&mut app);
+
+        app.composer = "typed then deleted".to_owned();
+        app.select_session(&ctx, session_b);
+        app.select_session(&ctx, session_a);
+        assert_eq!(app.composer, "typed then deleted");
+
+        app.composer.clear();
+        app.select_session(&ctx, session_b);
+        app.select_session(&ctx, session_a);
+        assert_eq!(
+            app.composer, "",
+            "a cleared, already-known draft must not be resurrected"
+        );
+    }
+
+    /// The state that used to send and strand: a running session with nothing
+    /// streaming (pre-first-token, or an inter-step gap). It must queue.
+    #[test]
+    fn an_active_session_queues_between_steps() {
+        assert_eq!(
+            send_plan(true, SessionStatus::Active, false, false, "hi"),
+            SendPlan::Queue,
+            "a turn is running even though nothing is streaming; a POST here is never answered"
+        );
+    }
+
+    /// An unknown session must never queue forever: `status()` answers `Active`
+    /// when the metadata has not arrived, so `known` has to be consulted first.
+    #[test]
+    fn an_unknown_session_sends() {
+        assert_eq!(
+            send_plan(false, SessionStatus::Active, false, false, "hi"),
+            SendPlan::Send
+        );
+    }
+
+    /// The remaining branches, one test each.
+    #[test]
+    fn the_send_decision_covers_every_branch() {
+        assert_eq!(
+            send_plan(true, SessionStatus::Active, true, false, "hi"),
+            SendPlan::Queue,
+            "a streaming turn queues"
+        );
+        assert_eq!(
+            send_plan(
+                true,
+                SessionStatus::WaitingForPermission,
+                false,
+                false,
+                "hi"
+            ),
+            SendPlan::Queue,
+            "a permission-waiting turn is alive too"
+        );
+        assert_eq!(
+            send_plan(true, SessionStatus::Idle, false, false, "hi"),
+            SendPlan::Send
+        );
+        assert_eq!(
+            send_plan(true, SessionStatus::Idle, false, true, "hi"),
+            SendPlan::Queue,
+            "a post already in flight must not be raced"
+        );
+        assert_eq!(
+            send_plan(true, SessionStatus::Idle, false, false, "  \n "),
+            SendPlan::Ignore
+        );
+    }
+
+    /// Builds the flush state for the branch tests.
+    fn flush_state(status: SessionStatus, streaming: bool) -> FlushState {
+        FlushState {
+            known: true,
+            status,
+            streaming,
+            send_pending: false,
+            queued: 1,
+            checkpoints: 4,
+            armed_at: 4,
+            awaiting_turn: false,
+        }
+    }
+
+    /// T-04-11/T-04-12: the flush's whole decision, one branch per assertion.
+    #[test]
+    fn the_flush_never_fires_into_a_live_turn_or_a_just_flushed_frame() {
+        assert!(
+            !flush_ready(&FlushState {
+                checkpoints: 9,
+                ..flush_state(SessionStatus::Active, false)
+            }),
+            "an active session must never flush, even with a bumped checkpoint"
+        );
+        assert!(
+            !flush_ready(&FlushState {
+                checkpoints: 9,
+                ..flush_state(SessionStatus::Idle, true)
+            }),
+            "a streaming session must never flush"
+        );
+        assert!(
+            flush_ready(&FlushState {
+                checkpoints: 5,
+                ..flush_state(SessionStatus::Idle, false)
+            }),
+            "a bumped checkpoint on an idle session is the primary trigger"
+        );
+        assert!(
+            flush_ready(&flush_state(SessionStatus::Idle, false)),
+            "the idle fallback drains a turn that failed and left no checkpoint"
+        );
+        assert!(
+            !flush_ready(&FlushState {
+                awaiting_turn: true,
+                ..flush_state(SessionStatus::Idle, false)
+            }),
+            "the frame right after a flush must not post again"
+        );
+        assert!(
+            !flush_ready(&FlushState {
+                send_pending: true,
+                ..flush_state(SessionStatus::Idle, false)
+            }),
+            "a post in flight blocks the flush"
+        );
+        assert!(
+            !flush_ready(&FlushState {
+                known: false,
+                ..flush_state(SessionStatus::Idle, false)
+            }),
+            "an unknown session cannot flush"
+        );
+        assert!(
+            !flush_ready(&FlushState {
+                queued: 0,
+                ..flush_state(SessionStatus::Idle, false)
+            }),
+            "an empty queue has nothing to flush"
+        );
+        assert!(
+            !flush_ready(&flush_state(SessionStatus::Migrating, false)),
+            "a migrating session is not a place to post"
+        );
+    }
+
+    /// Drives the open session's server-reported status without a frame.
+    fn set_status(app: &mut ClientApp, status: SessionStatus) {
+        if let Some(session) = app.session.session.as_mut() {
+            session.status = status;
+        }
+    }
+
+    /// Queues `texts` on the open session, oldest first, with `armed_at`.
+    fn queue(app: &mut ClientApp, armed_at: u32, texts: &[&str]) {
+        let session_id = app.selected_session.expect("a session is open");
+        let entry = app.composers.entry(session_id).or_default();
+        entry.armed_at = armed_at;
+        entry.queue = texts
+            .iter()
+            .map(|text| app_queued(text))
+            .collect::<Vec<_>>();
+    }
+
+    /// A queued message whose author and device do not matter to the queue's
+    /// bookkeeping tests.
+    fn app_queued(text: &str) -> QueuedMessage {
+        QueuedMessage {
+            text: text.to_owned(),
+            author: "you".to_owned(),
+            device: None,
+        }
+    }
+
+    /// SESSION-05: a message written while the turn runs is held, not posted.
+    ///
+    /// All three assertions are observable without an async runtime, which is
+    /// the point: `task::spawn` returns `None` when no runtime is installed, so
+    /// anything that waited for a spawned post could not be asserted here.
+    #[test]
+    fn a_queued_message_is_not_posted() {
+        let mut app = offline_app(fixtures::mid_stream());
+        app.session.streaming = true;
+        app.composer = "hold this".to_owned();
+        app.submit_composer();
+        let session_id = app.selected_session.expect("a session is open");
+
+        assert!(
+            app.send_pending.is_none(),
+            "nothing may be posted into a running turn"
+        );
+        assert_eq!(
+            app.composers[&session_id].queue.len(),
+            1,
+            "the message must be queued"
+        );
+        assert!(app.composer.is_empty(), "the buffer moves into the queue");
+    }
+
+    /// The other side of the same decision: an idle session takes the send path.
+    #[test]
+    fn an_idle_session_does_not_queue() {
+        let mut app = offline_app(fixtures::mid_stream());
+        set_status(&mut app, SessionStatus::Idle);
+        app.session.streaming = false;
+        app.composer = "send this".to_owned();
+        app.submit_composer();
+        let session_id = app.selected_session.expect("a session is open");
+
+        // The decision itself is `send_plan`'s test; the post needs a runtime,
+        // so this test's job is only "Idle does not take the queue path".
+        assert!(
+            app.composers
+                .get(&session_id)
+                .is_none_or(|composer| composer.queue.is_empty()),
+            "an idle session must not queue"
+        );
+    }
+
+    /// One flushed message per completed turn, and the front goes first.
+    #[test]
+    fn the_front_of_the_queue_flushes_first() {
+        let mut app = offline_app(fixtures::mid_stream());
+        set_status(&mut app, SessionStatus::Idle);
+        app.session.streaming = false;
+        app.session.checkpoints = 2;
+        queue(&mut app, 1, &["first", "second"]);
+        let session_id = app.selected_session.expect("a session is open");
+
+        app.flush_queue();
+
+        let entry = &app.composers[&session_id];
+        assert_eq!(entry.queue.len(), 1, "only one message may flush per turn");
+        assert_eq!(entry.queue[0].text, "second", "the queue is a FIFO");
+    }
+
+    /// T-04-11: the regression test for the stranding defect.
+    ///
+    /// The frame right after a flush is still `Idle`: the server's
+    /// `SessionUpdated{Active}` or the first delta has not arrived yet. Without
+    /// the re-arm the second message would be posted into the turn the first one
+    /// just started — stored, shown, and never answered.
+    #[test]
+    fn a_second_message_waits_for_the_next_turn() {
+        let mut app = offline_app(fixtures::mid_stream());
+        app.session.streaming = false;
+        app.session.checkpoints = 3;
+        queue(&mut app, 3, &["first", "second"]);
+        let session_id = app.selected_session.expect("a session is open");
+
+        // The turn completes: one checkpoint, idle, nothing streaming.
+        set_status(&mut app, SessionStatus::Idle);
+        app.session.checkpoints = 4;
+        app.flush_queue();
+        assert_eq!(
+            app.composers[&session_id].queue.len(),
+            1,
+            "one message per completed turn"
+        );
+        assert_eq!(app.composers[&session_id].armed_at, 4);
+        assert!(
+            app.composers[&session_id].awaiting_turn_until.is_some(),
+            "the flush must arm its grace"
+        );
+
+        // The very next frame, before the server reports the new turn.
+        app.flush_queue();
+        assert_eq!(
+            app.composers[&session_id].queue.len(),
+            1,
+            "the second message must wait for the next turn"
+        );
+        assert_eq!(
+            app.session.checkpoints, 4,
+            "the second post never happened while checkpoints stayed at 4"
+        );
+
+        // The new turn starts (clearing the deadline) and then finishes.
+        set_status(&mut app, SessionStatus::Active);
+        app.observe_session();
+        assert!(app.composers[&session_id].awaiting_turn_until.is_none());
+        set_status(&mut app, SessionStatus::Idle);
+        app.session.checkpoints = 5;
+        app.flush_queue();
+        assert!(
+            app.composers[&session_id].queue.is_empty(),
+            "the second message flushes on the next checkpoint"
+        );
+    }
+
+    /// T-04-12's liveness half: a POST that starts no turn must not wedge the
+    /// queue forever.
+    ///
+    /// `maybe_start` returns without starting anything when the project has no
+    /// model configured, while the POST still succeeds. The deadline is what
+    /// lets the fallback fire again instead of leaving the message queued for the
+    /// life of the session.
+    #[test]
+    fn a_post_that_starts_no_turn_does_not_wedge_the_queue() {
+        let mut app = offline_app(fixtures::mid_stream());
+        set_status(&mut app, SessionStatus::Idle);
+        app.session.streaming = false;
+        app.session.checkpoints = 1;
+        queue(&mut app, 1, &["first", "second"]);
+        let session_id = app.selected_session.expect("a session is open");
+
+        app.flush_queue();
+        let deadline = app.composers[&session_id]
+            .awaiting_turn_until
+            .expect("the flush arms its grace");
+        assert_eq!(app.composers[&session_id].queue.len(), 1);
+
+        // No turn ever reports `Active`. The harness leaves `RawInput.time` at
+        // `None`, so `app.now` advances only hundredths of a second per pass —
+        // far below `TURN_START_GRACE_SECS` — and the deadline is crossed here
+        // directly rather than by waiting.
+        app.now = deadline + 0.001;
+        app.observe_session();
+        assert!(app.composers[&session_id].awaiting_turn_until.is_none());
+        app.flush_queue();
+        assert!(
+            app.composers[&session_id].queue.is_empty(),
+            "the queue drains once the grace expires"
+        );
+    }
+
+    /// T-04-13: a queued send that fails returns to the front of the queue, not
+    /// into the draft the user may already be typing in.
+    #[test]
+    fn a_failed_queued_send_returns_to_the_front() {
+        let mut app = offline_app(fixtures::mid_stream());
+        let session_id = app.selected_session.expect("a session is open");
+        queue(&mut app, 0, &["second"]);
+        app.composers
+            .get_mut(&session_id)
+            .expect("the queue exists")
+            .awaiting_turn_until = Some(9.0);
+        app.send_pending = Some(Promise::from_ready((
+            session_id,
+            Err(ApiError::network("async runtime unavailable")),
+        )));
+        app.pending_send_text = Some("first".to_owned());
+        app.pending_send_from_queue = true;
+
+        app.poll_session(&Context::default());
+
+        let entry = &app.composers[&session_id];
+        assert_eq!(entry.queue.len(), 2);
+        assert_eq!(
+            entry.queue[0].text, "first",
+            "the failure goes to the front"
+        );
+        assert!(
+            entry.awaiting_turn_until.is_none(),
+            "no turn can start from a post that never left"
+        );
+        assert!(
+            app.composer.is_empty(),
+            "a queued failure must not overwrite the draft"
+        );
+        assert!(!app.pending_send_from_queue);
     }
 }

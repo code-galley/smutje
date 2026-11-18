@@ -448,6 +448,39 @@ fn an_idle_finished_turn_paints_no_activity() {
     );
 }
 
+/// SESSION-05: a queued message names its author, in the message header's voice,
+/// and no such line appears when nothing is queued.
+///
+/// The negative half is what stops the notice becoming always-on chrome: a
+/// fixture with no queue (`permission_resolved`) must paint no "Queued from".
+#[test]
+fn the_queued_message_names_its_author() {
+    let size = egui::vec2(1440.0, 900.0);
+    let theme = ThemeChoice::Dark;
+
+    let capture = Harness::render(&fixtures::queued_message(), Screen::Session, size, theme);
+    capture.assert_drew(
+        "queued_message Session 1440×900 Dark",
+        1,
+        &["Queued from Jonas", "and add a changelog entry"],
+    );
+
+    let capture = Harness::render(
+        &fixtures::permission_resolved(),
+        Screen::Session,
+        size,
+        theme,
+    );
+    assert!(
+        !capture
+            .texts
+            .iter()
+            .any(|text| text.contains("Queued from")),
+        "a session with an empty queue must paint no queued notice: {:?}",
+        capture.texts
+    );
+}
+
 /// SESSION-04's proof at the frame: a click answers the prompt, and the card
 /// settles in place — named decision, honest absence, no button left.
 ///

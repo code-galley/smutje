@@ -37,7 +37,7 @@ pub struct SlashCommand {
 /// The composer at the bottom of a conversation.
 pub struct Composer<'a> {
     text: &'a mut String,
-    queued: Option<&'a str>,
+    queued: &'a [String],
     agent: &'a str,
     model: &'a str,
     /// Agent-chat variant: accent prompt, key hints, no "Send" button.
@@ -57,7 +57,7 @@ impl<'a> Composer<'a> {
     pub fn new(text: &'a mut String, agent: &'a str, model: &'a str) -> Self {
         Self {
             text,
-            queued: None,
+            queued: &[],
             agent,
             model,
             prompt_style: false,
@@ -68,10 +68,13 @@ impl<'a> Composer<'a> {
         }
     }
 
-    /// A message another participant queued for the agent.
+    /// Messages another participant queued for the agent, oldest first.
+    ///
+    /// One notice per entry; the copy comes from [`queued_line`], so the queued
+    /// line and a delivered message's meta line speak in the same voice.
     #[must_use]
-    pub const fn queued(mut self, queued: &'a str) -> Self {
-        self.queued = Some(queued);
+    pub const fn queued(mut self, queued: &'a [String]) -> Self {
+        self.queued = queued;
         self
     }
 
@@ -93,12 +96,7 @@ impl<'a> Composer<'a> {
     ///
     /// The id is derived from it, so two mounted composers keep separate popup
     /// state and focus. `None` is the agent-chat prompt's own composer.
-    ///
-    /// The screen that passes a session is wired in the next plan of this
-    /// phase; until then the binary target has no caller, and the crate builds
-    /// with `-D warnings`.
     #[must_use]
-    #[allow(dead_code)]
     pub const fn session(mut self, session: Option<SessionId>) -> Self {
         self.session = session;
         self
@@ -107,10 +105,8 @@ impl<'a> Composer<'a> {
     /// The `@` mention candidates.
     ///
     /// Empty by default, so the gallery and every caller that has no loaded
-    /// tree keep compiling. The screen that supplies `mention_paths` is wired
-    /// in the next plan of this phase.
+    /// tree keep compiling.
     #[must_use]
-    #[allow(dead_code)]
     pub const fn suggestions(mut self, suggestions: &'a [String]) -> Self {
         self.suggestions = suggestions;
         self
@@ -118,10 +114,8 @@ impl<'a> Composer<'a> {
 
     /// The `/` commands the popup may offer.
     ///
-    /// Same default as [`Composer::suggestions`], and the same next-plan
-    /// wiring.
+    /// Same default as [`Composer::suggestions`].
     #[must_use]
-    #[allow(dead_code)]
     pub const fn slash(mut self, slash: &'a [SlashCommand]) -> Self {
         self.slash = slash;
         self
@@ -144,12 +138,11 @@ impl<'a> Composer<'a> {
         let scale = theme::type_scale(ui.ctx());
         let id = composer_id(session);
 
-        if let Some(queued) = queued {
-            ui.label(
-                RichText::new(format!("Queued from {queued}"))
-                    .small()
-                    .color(colors.accent_tint_text),
-            );
+        if !queued.is_empty() {
+            for line in queued {
+                ui.add_space(space::P2);
+                ui.label(RichText::new(line).small().color(colors.accent_tint_text));
+            }
             ui.add_space(space::P2);
         }
 
@@ -289,7 +282,11 @@ fn suggestions_for(
         if query.is_at_start() {
             return slash
                 .iter()
-                .filter(|command| command.name.starts_with(rest))
+                // A fully typed command has nothing left to complete. Without
+                // this the popup reopens on the accepted name and its own Enter
+                // accepts it forever, so a `/name` could never be submitted
+                // from the keyboard — only from the Send button.
+                .filter(|command| command.name != rest && command.name.starts_with(rest))
                 .map(|command| {
                     egui::Suggestion::new(format!("/{}", command.name)).description(command.hint)
                 })
@@ -441,12 +438,7 @@ pub fn composer_id(session: Option<SessionId>) -> egui::Id {
 ///
 /// This is what lets a submitted `/settings` run a command instead of posting a
 /// message. `//`, a path, and `/ leading` are text, not commands.
-///
-/// The screen that calls this is wired in the next plan of this phase; until
-/// then the binary target has no caller, and the crate builds with
-/// `-D warnings`.
 #[must_use]
-#[allow(dead_code)]
 pub fn slash_of(text: &str) -> Option<&str> {
     let name = text.trim().strip_prefix('/')?;
     // A slash command name is one bare word: no whitespace, and no second
@@ -455,6 +447,19 @@ pub fn slash_of(text: &str) -> Option<&str> {
         return None;
     }
     Some(name)
+}
+
+/// One queued notice, in the same voice as a delivered message's meta line.
+///
+/// The device clause is optional because the client only knows a device name
+/// when the user set one; inventing "web" or "desktop" would claim a fact it
+/// does not have.
+#[must_use]
+pub fn queued_line(author: &str, device: Option<&str>, text: &str) -> String {
+    match device {
+        Some(device) => format!("Queued from {author} · {device}: {text}"),
+        None => format!("Queued from {author}: {text}"),
+    }
 }
 
 /// The last whitespace-delimited token of `text`, when it opens a mention or a
@@ -603,6 +608,20 @@ mod tests {
             input.events.len(),
             2,
             "the composition and its confirming Enter both belong to the IME"
+        );
+    }
+
+    /// The queued notice names the author, the device when the client knows
+    /// one, and the text — the same facts a delivered meta line carries.
+    #[test]
+    fn the_queued_line_names_its_author_and_device() {
+        assert_eq!(
+            queued_line("Ana", None, "also update the README"),
+            "Queued from Ana: also update the README"
+        );
+        assert_eq!(
+            queued_line("Jonas", Some("from phone"), "and add a changelog entry"),
+            "Queued from Jonas · from phone: and add a changelog entry"
         );
     }
 

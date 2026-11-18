@@ -880,6 +880,49 @@ impl TerminalState {
     }
 }
 
+/// One message written while the agent was busy (SESSION-05).
+///
+/// It has no timestamp on purpose: the queued line is live chrome, and the
+/// delivered message carries its own meta line when it lands, so a stored time
+/// would be a second, worse copy of the same fact.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct QueuedMessage {
+    /// The text the viewer wrote, trimmed.
+    pub text: String,
+    /// Who wrote it, from the one author fact this client owns.
+    pub author: String,
+    /// The device it was written on, when the client knows one.
+    pub device: Option<String>,
+}
+
+/// The composer's per-session state: the draft, the queue, and the two facts
+/// that decide whether the queue may move.
+///
+/// Kept in `ClientApp` (not `SessionState`) because a draft and a queue are
+/// client-authored state that outlives a route, and neither is folded from a
+/// server event (D-24's precedent).
+#[derive(Debug, Clone, Default)]
+pub struct SessionComposer {
+    /// What the viewer typed, restored when they come back to this session.
+    pub draft: String,
+    /// Messages written while the agent was busy, oldest first.
+    pub queue: Vec<QueuedMessage>,
+    /// The `SessionState.checkpoints` value observed when the queue was last
+    /// armed — on the first enqueue, and again after every flush.
+    ///
+    /// A later enqueue must not move this baseline, or the flush would wait for
+    /// a turn that has already completed.
+    pub armed_at: u32,
+    /// The wall-clock deadline before which the flush must not try again,
+    /// because the message just posted may still be starting a turn.
+    ///
+    /// Together with [`SessionComposer::armed_at`] this stops the second queued
+    /// message being posted into the turn the first one started; the deadline
+    /// is also what keeps that guard from wedging the queue when no turn starts
+    /// at all (a project with no model configured still accepts the POST).
+    pub awaiting_turn_until: Option<f64>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -906,6 +949,35 @@ mod tests {
             .expect("an unknown swatch degrades instead of failing the blob");
         assert_eq!(persisted.token, "tok-123");
         assert_eq!(persisted.accent, AccentSwatch::Rust);
+    }
+
+    /// The composer's data types carry no hidden state: a default composer is
+    /// empty, unarmed and has no deadline, and a clone keeps them.
+    #[test]
+    fn the_composer_types_default_and_clone() {
+        let composer = SessionComposer::default();
+        assert!(composer.draft.is_empty());
+        assert!(composer.queue.is_empty());
+        assert_eq!(composer.armed_at, 0);
+        assert_eq!(composer.awaiting_turn_until, None);
+
+        let queued = QueuedMessage {
+            text: "and add a changelog entry".to_owned(),
+            author: "Jonas".to_owned(),
+            device: Some("from phone".to_owned()),
+        };
+        let mut armed = SessionComposer {
+            queue: vec![queued.clone()],
+            armed_at: 7,
+            awaiting_turn_until: Some(12.5),
+            ..SessionComposer::default()
+        };
+        armed.draft = "half a thought".to_owned();
+        let cloned = armed.clone();
+        assert_eq!(cloned.queue, vec![queued]);
+        assert_eq!(cloned.armed_at, 7);
+        assert_eq!(cloned.awaiting_turn_until, Some(12.5));
+        assert_eq!(cloned.draft, "half a thought");
     }
 
     /// The field round-trips through the blob so the chosen swatch survives a
