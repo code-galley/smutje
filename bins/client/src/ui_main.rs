@@ -1371,80 +1371,25 @@ impl ClientApp {
                 kind: PaletteActionKind::Session(session.id),
             });
         }
-        actions.push(PaletteAction {
-            label: "New session".to_owned(),
-            hint: "command".to_owned(),
-            kind: PaletteActionKind::NewSession,
-        });
-        actions.push(PaletteAction {
-            label: "New project".to_owned(),
-            hint: "command".to_owned(),
-            kind: PaletteActionKind::NewProject,
-        });
-        actions.push(PaletteAction {
-            label: "Reload current view".to_owned(),
-            hint: "command".to_owned(),
-            kind: PaletteActionKind::Refresh,
-        });
-        actions.push(PaletteAction {
-            label: "Focus message input".to_owned(),
-            hint: "command".to_owned(),
-            kind: PaletteActionKind::FocusInput,
-        });
-        actions.push(PaletteAction {
-            label: "Show files".to_owned(),
-            hint: "panel".to_owned(),
-            kind: PaletteActionKind::Files,
-        });
-        actions.push(PaletteAction {
-            label: "Show working-copy diff".to_owned(),
-            hint: "panel".to_owned(),
-            kind: PaletteActionKind::Diff,
-        });
-        actions.push(PaletteAction {
-            label: "Show jj change log".to_owned(),
-            hint: "panel".to_owned(),
-            kind: PaletteActionKind::Sync,
-        });
-        actions.push(PaletteAction {
-            label: "Toggle projects panel".to_owned(),
-            hint: "layout".to_owned(),
-            kind: PaletteActionKind::ToggleLeft,
-        });
-        actions.push(PaletteAction {
-            label: "Settings".to_owned(),
-            hint: "command".to_owned(),
-            kind: PaletteActionKind::Settings,
-        });
-        actions.push(PaletteAction {
-            label: "Agent chat".to_owned(),
-            hint: "screen".to_owned(),
-            kind: PaletteActionKind::AgentChat,
-        });
-        actions.push(PaletteAction {
-            label: "First run".to_owned(),
-            hint: "screen".to_owned(),
-            kind: PaletteActionKind::FirstRun,
-        });
-        actions.push(PaletteAction {
-            label: "Move session to another executor".to_owned(),
-            hint: "executor".to_owned(),
-            kind: PaletteActionKind::Executors,
-        });
-        actions.push(PaletteAction {
-            label: "Component gallery".to_owned(),
-            hint: "design".to_owned(),
-            kind: PaletteActionKind::Gallery,
-        });
-        actions.push(PaletteAction {
-            label: "Sign out".to_owned(),
-            hint: "account".to_owned(),
-            kind: PaletteActionKind::Logout,
-        });
+        // The command rows are a projection of the `/` table, not a second
+        // list: a command the composer offers is a command the palette runs.
+        for (command, label) in slash_commands().iter().zip(SLASH_LABELS) {
+            let Some(kind) = slash_kind(command.name) else {
+                // `slash_kind` is total over this table (the totality test
+                // proves it); skipping rather than panicking inside a paint
+                // keeps a drifted table from taking the frame down.
+                continue;
+            };
+            actions.push(PaletteAction {
+                label: label.to_owned(),
+                hint: command.hint.to_owned(),
+                kind,
+            });
+        }
         actions
     }
 
-    fn run_palette(&mut self, ctx: &Context, kind: PaletteActionKind) {
+    pub(crate) fn run_palette(&mut self, ctx: &Context, kind: PaletteActionKind) {
         match kind {
             PaletteActionKind::Project(project) => self.select_project(ctx, project),
             PaletteActionKind::Session(session) => self.select_session(ctx, session),
@@ -1521,7 +1466,7 @@ struct PaletteAction {
 }
 
 #[derive(Debug, Clone)]
-enum PaletteActionKind {
+pub(crate) enum PaletteActionKind {
     Project(ProjectId),
     Session(SessionId),
     NewProject,
@@ -1538,6 +1483,126 @@ enum PaletteActionKind {
     Gallery,
     Executors,
     Logout,
+}
+
+/// The client-local `/` commands, as one table.
+///
+/// The composer's `/` popup and the palette's command rows are both
+/// projections of this slice; [`slash_kind`] is the single map from a name to
+/// the action that runs it, and the totality test in this module keeps the two
+/// in step. Project and session entries are deliberately absent: a `/` command
+/// is client-local, and a dynamic name is not a command.
+///
+/// A slash command the client does not know still works as *text*: the server
+/// expands a leading-slash command with arguments against the project's
+/// OpenCode config (`bins/server/src/commands.rs`). The popup is therefore
+/// honest and lossless — it just does not advertise what it cannot run.
+pub(crate) fn slash_commands() -> &'static [crate::ui::composer::SlashCommand] {
+    const COMMANDS: [crate::ui::composer::SlashCommand; 14] = [
+        crate::ui::composer::SlashCommand {
+            name: "new-session",
+            hint: "command",
+        },
+        crate::ui::composer::SlashCommand {
+            name: "new-project",
+            hint: "command",
+        },
+        crate::ui::composer::SlashCommand {
+            name: "refresh",
+            hint: "command",
+        },
+        crate::ui::composer::SlashCommand {
+            name: "focus",
+            hint: "command",
+        },
+        crate::ui::composer::SlashCommand {
+            name: "files",
+            hint: "panel",
+        },
+        crate::ui::composer::SlashCommand {
+            name: "diff",
+            hint: "panel",
+        },
+        crate::ui::composer::SlashCommand {
+            name: "sync",
+            hint: "panel",
+        },
+        crate::ui::composer::SlashCommand {
+            name: "toggle-projects",
+            hint: "layout",
+        },
+        crate::ui::composer::SlashCommand {
+            name: "settings",
+            hint: "command",
+        },
+        crate::ui::composer::SlashCommand {
+            name: "agent-chat",
+            hint: "screen",
+        },
+        crate::ui::composer::SlashCommand {
+            name: "first-run",
+            hint: "screen",
+        },
+        crate::ui::composer::SlashCommand {
+            name: "executors",
+            hint: "executor",
+        },
+        crate::ui::composer::SlashCommand {
+            name: "gallery",
+            hint: "design",
+        },
+        crate::ui::composer::SlashCommand {
+            name: "logout",
+            hint: "account",
+        },
+    ];
+    &COMMANDS
+}
+
+/// The palette label for each [`slash_commands`] entry, by the same index.
+///
+/// A second table rather than a field on `SlashCommand`: the composer paints a
+/// name and a hint and nothing else, and palette copy does not belong in the
+/// widget.
+const SLASH_LABELS: [&str; 14] = [
+    "New session",
+    "New project",
+    "Reload current view",
+    "Focus message input",
+    "Show files",
+    "Show working-copy diff",
+    "Show jj change log",
+    "Toggle projects panel",
+    "Settings",
+    "Agent chat",
+    "First run",
+    "Move session to another executor",
+    "Component gallery",
+    "Sign out",
+];
+
+/// The action a `/` name dispatches, or `None` when the name is not a command.
+///
+/// This is the one map from a slash name to [`PaletteActionKind`]; the table
+/// above only has to stay in step with it.
+pub(crate) fn slash_kind(name: &str) -> Option<PaletteActionKind> {
+    Some(match name {
+        "new-session" => PaletteActionKind::NewSession,
+        "new-project" => PaletteActionKind::NewProject,
+        "refresh" => PaletteActionKind::Refresh,
+        "focus" => PaletteActionKind::FocusInput,
+        "files" => PaletteActionKind::Files,
+        "diff" => PaletteActionKind::Diff,
+        "sync" => PaletteActionKind::Sync,
+        "toggle-projects" => PaletteActionKind::ToggleLeft,
+        "settings" => PaletteActionKind::Settings,
+        "agent-chat" => PaletteActionKind::AgentChat,
+        "first-run" => PaletteActionKind::FirstRun,
+        "executors" => PaletteActionKind::Executors,
+        "gallery" => PaletteActionKind::Gallery,
+        "logout" => PaletteActionKind::Logout,
+        _ => return None,
+    })
 }
 
 fn chrome_frame(colors: &Colors) -> Frame {
@@ -1775,6 +1840,78 @@ mod tests {
 
         app.run_palette(&ctx, PaletteActionKind::Settings);
         assert_eq!(app.router.screen(), Screen::Settings);
+    }
+
+    /// SESSION-05 / T-04-09: every `/` name the composer can advertise resolves
+    /// to an action `run_palette` dispatches.
+    ///
+    /// A name with no kind is a lying suggestion — a control that advertises
+    /// work it cannot do — which is the milestone's own out-of-scope rule. The
+    /// slice-length guard keeps a later deletion of the table from making the
+    /// loop vacuous.
+    #[test]
+    fn every_slash_command_has_a_dispatched_action() {
+        let commands = slash_commands();
+        assert!(
+            commands.len() >= 8,
+            "the slash table has {} entries, so this loop would check almost nothing",
+            commands.len()
+        );
+        assert_eq!(
+            commands.len(),
+            SLASH_LABELS.len(),
+            "every command needs exactly one palette label"
+        );
+
+        let mut names = std::collections::BTreeSet::new();
+        for command in commands {
+            assert!(
+                names.insert(command.name),
+                "duplicate slash command name {:?}",
+                command.name
+            );
+            assert!(
+                !command.name.starts_with('/'),
+                "{:?} carries the sigil the popup supplies itself",
+                command.name
+            );
+            assert!(
+                !command.name.contains(char::is_whitespace),
+                "{:?} is not one word",
+                command.name
+            );
+            assert!(
+                !command.hint.is_empty(),
+                "{:?} has no hint to paint",
+                command.name
+            );
+
+            let kind = slash_kind(command.name).unwrap_or_else(|| {
+                panic!(
+                    "{:?} is advertised by the composer but has no PaletteActionKind",
+                    command.name
+                )
+            });
+            assert!(
+                !matches!(
+                    kind,
+                    PaletteActionKind::Project(_) | PaletteActionKind::Session(_)
+                ),
+                "{:?} maps to a project or session entry, not a client-local command",
+                command.name
+            );
+        }
+
+        // The dispatcher is real: one representative through `run_palette`
+        // flips observable state, so `slash_kind` does not point at a stub.
+        let mut app = fixtures::empty().app();
+        let ctx = egui::Context::default();
+        let before = app.left_open;
+        app.run_palette(&ctx, PaletteActionKind::ToggleLeft);
+        assert_ne!(
+            app.left_open, before,
+            "run_palette did not dispatch ToggleLeft, so it is not a dispatcher"
+        );
     }
 
     /// D-25: empty scopes are dropped from the path, never replaced by a

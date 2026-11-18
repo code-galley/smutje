@@ -1002,35 +1002,11 @@ impl ClientApp {
     }
 
     fn open_finder(&mut self) {
-        self.editor.finder_paths = self.collect_project_paths();
+        // The same walk the composer's `@` list uses; one rule, two callers.
+        self.editor.finder_paths = crate::editor_util::project_paths(&self.files);
         self.editor.finder_open = true;
         self.editor.finder_query.clear();
         self.editor.finder_selected = 0;
-    }
-
-    fn collect_project_paths(&self) -> Vec<String> {
-        fn walk(
-            entries: &[smutje_protocol::FileEntry],
-            dirs: &HashMap<String, smutje_protocol::FileTree>,
-            out: &mut Vec<String>,
-        ) {
-            for entry in entries {
-                if entry.is_dir {
-                    if let Some(tree) = dirs.get(&entry.path) {
-                        walk(&tree.entries, dirs, out);
-                    }
-                } else {
-                    out.push(entry.path.clone());
-                }
-            }
-        }
-        let mut paths = Vec::new();
-        if let Some(root) = &self.files.root {
-            walk(&root.entries, &self.files.dirs, &mut paths);
-        }
-        paths.sort();
-        paths.dedup();
-        paths
     }
 
     /// The editor panel shown in the right context panel and the narrow tab.
