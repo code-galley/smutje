@@ -852,6 +852,37 @@ mod tests {
         total.pick_agent |= frame.pick_agent;
     }
 
+    /// Cmd/Ctrl+Enter submits from the focused composer and inserts nothing.
+    ///
+    /// This is the composer-scoped replacement for the deleted app-level arm.
+    /// `Modifiers::COMMAND` is egui's logical "command" modifier: on non-macOS
+    /// `egui-winit` sets `command = ctrl`, so one event covers both platforms —
+    /// which is why `classify`'s `command || ctrl` clause is enough here.
+    #[test]
+    fn command_enter_submits_from_the_composer() {
+        let mut harness = Harness::new(SIZE, ThemeChoice::Dark);
+        let mut text = String::new();
+        let mut action = ComposerAction::default();
+        let mut draw = |ui: &mut egui::Ui| {
+            let colors = crate::theme::colors(ui.ctx());
+            let frame = Composer::new(&mut text, "build", "model").show(ui, &colors);
+            report(&mut action, frame);
+        };
+
+        focus_field(&mut harness, &mut draw);
+        harness.type_text("ship it", &mut draw);
+        harness.press_with(egui::Key::Enter, egui::Modifiers::COMMAND, &mut draw);
+
+        assert!(
+            action.send,
+            "Cmd/Ctrl+Enter in the focused composer must submit"
+        );
+        assert_eq!(
+            text, "ship it",
+            "the consumed key must not also insert a newline"
+        );
+    }
+
     #[test]
     fn the_agent_chat_prompt_advertises_no_shell_escape_or_interrupt() {
         // Assemble the needles so this file does not itself contain the copy

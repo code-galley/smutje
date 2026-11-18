@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 
 use eframe::CreationContext;
-use egui::{Context, Key, KeyboardShortcut, Modifiers};
+use egui::{Context, Key, Modifiers};
 use poll_promise::Promise;
 use smutje_protocol::{
     HealthResponse, MeResponse, Message, PermissionDecision, PostMessageResponse,
@@ -256,8 +256,6 @@ pub struct ClientApp {
     pub focus: Option<FocusRequest>,
     /// The token the next [`FocusRequest`] carries; bumped per request.
     pub focus_token: u64,
-    /// Set by the send shortcut.
-    pub send_requested: bool,
     /// Text currently in flight, restored if sending fails.
     pub pending_send_text: Option<String>,
     /// Whether the text in flight came from the queue rather than the draft.
@@ -398,7 +396,6 @@ impl ClientApp {
             terminal: crate::state::TerminalState::new(),
             focus: None,
             focus_token: 0,
-            send_requested: false,
             pending_send_text: None,
             pending_send_from_queue: false,
             seen_checkpoint: None,
@@ -839,9 +836,7 @@ impl ClientApp {
         }
 
         let palette = !self.editor_text_focused(ctx)
-            && ctx.input_mut(|input| {
-                input.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, Key::K))
-            });
+            && ctx.input_mut(|input| input.consume_key(Modifiers::COMMAND, Key::K));
         if palette {
             if self.palette.open {
                 self.palette.open = false;
@@ -870,13 +865,9 @@ impl ClientApp {
             }
         }
 
-        let send = ctx.input_mut(|input| {
-            input.consume_key(Modifiers::COMMAND, Key::Enter)
-                || input.consume_key(Modifiers::CTRL, Key::Enter)
-        });
-        if send && self.selected_session.is_some() && !self.composer.trim().is_empty() {
-            self.send_requested = true;
-        }
+        // The submit shortcut is composer-scoped: `ui::composer::classify` owns
+        // Enter and runs only while the composer draws. A global consume here
+        // would also send while the user is typing in the editor.
     }
 
     /// Polls every outstanding promise and the live socket.

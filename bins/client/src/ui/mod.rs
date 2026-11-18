@@ -497,6 +497,67 @@ mod discipline {
         );
     }
 
+    /// T-04-16: `handle_shortcuts` owns no submit key, and never consumes a
+    /// shortcut it does not name.
+    ///
+    /// The composer owns Enter (`ui::composer::classify`, which matches exactly
+    /// and only runs while the field draws). An `Enter` in this function means
+    /// the global path came back: Cmd+Enter would send while the user is typing
+    /// in the editor — the same key performing two actions.
+    ///
+    /// The second needle is the shortcut-consuming call: it matches
+    /// *logically*, so a reintroduced arm could hide behind it rather than
+    /// spelling out Enter. The palette's Cmd+K names its key and modifiers
+    /// directly, so nothing here needs that form. Both needles are assembled
+    /// from fragments so this scan's own source carries neither whole.
+    #[test]
+    fn no_enter_shortcut_in_handle_shortcuts() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("src")
+            .join("app.rs");
+        let source = std::fs::read_to_string(&path).expect("read app.rs");
+
+        let enter = concat!("Key::", "Enter");
+        let shortcut = concat!("consume_", "shortcut");
+
+        let scan_source = std::fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("src")
+                .join("ui")
+                .join("mod.rs"),
+        )
+        .expect("read ui/mod.rs");
+        for needle in [enter, shortcut] {
+            assert_eq!(
+                scan_source.matches(needle).count(),
+                0,
+                "ui/mod.rs carries its own needle `{needle}` whole — rebuild it with concat!"
+            );
+        }
+
+        let start = source
+            .find("fn handle_shortcuts")
+            .expect("app.rs must still define handle_shortcuts");
+        let rest = &source[start..];
+        // The body ends at the next method at the same indentation. `find`
+        // returns the first match, which is the `poll_all` doc comment's
+        // neighbour — the signature, not a call inside this body.
+        let end = rest.find("\n    fn ").unwrap_or(rest.len());
+        let body = &rest[..end];
+
+        assert!(
+            !body.contains(enter),
+            "handle_shortcuts handles Enter again — the submit shortcut belongs \
+             to the composer, or Cmd+Enter sends while the user types in the editor \
+             (T-04-16):\n{body}"
+        );
+        assert!(
+            !body.contains(shortcut),
+            "handle_shortcuts consumes a KeyboardShortcut again — a logical match \
+             can swallow Enter from under the composer (T-04-16):\n{body}"
+        );
+    }
+
     /// The identifier plan 04-05 replaced, split so this file carries no whole
     /// needle.
     ///

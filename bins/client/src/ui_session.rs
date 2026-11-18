@@ -505,12 +505,9 @@ impl ClientApp {
             });
         }
 
-        // `handle_shortcuts` still sets this for the global Cmd/Ctrl+Enter
-        // until plan 05 deletes that path; it funnels into the same decision.
-        if self.send_requested {
-            self.send_requested = false;
-            self.submit_composer();
-        }
+        // `handle_shortcuts` no longer sets a send flag: the submit decision is
+        // composer-scoped, made by `ui::composer::classify` before the widget
+        // draws, and reported through `action.send` below.
 
         if action.send {
             // A `/name` this client owns runs here; anything else is text the
