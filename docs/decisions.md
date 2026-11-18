@@ -1610,3 +1610,52 @@ last time, and making a collapse survive a restart.
   gutter and the Problems list share one severity-to-colour table; the
   alternative (moving it and `severity_label` into `editor_util`) was the same
   one edit with more churn.
+
+## 2026-11-18 — The phone touch floor is one style step plus an enumerable list
+
+SESSION-09 / plan 04-08. Making the session screen usable with a thumb at
+390×844, and proving it from the AccessKit tree rather than by eye.
+
+- **The floor is `style.spacing.interact_size.y`, taken only at phone width.**
+  egui 0.37 derives a stock `Button`'s, `TextEdit`'s and `Checkbox`'s
+  `min_size.y` from that one value (`default_style.rs:98`, `:160`, `:180`), and
+  `theme::apply` already re-runs when the 600 px boundary is crossed
+  (`app.rs` keys `applied_theme` on `is_phone_width`). The x component stays 24
+  and no role's row height changes: this is §2.3's hit-target rule, not the
+  density step D-30 rules out, and a unit test asserts both halves (44 at 390,
+  24 at 1440) so it cannot become an unconditional change.
+- **What the style step cannot reach is fixed one by one.** `.small_button`
+  carries `min_size: Vec2::ZERO` in egui's small class, and a hand-painted rect
+  or a `Frame` that only `.interact()`s never consults the style at all.
+  `primitives::touch_min_size` is the helper those call sites share. The walk in
+  `ui/screen_tests.rs` is the authority on whether the list is complete — it is
+  what found the avatars.
+- **A badge is a `Label`, not a `Button`.** `Avatar` allocated with
+  `Sense::click` and announced `Role::Button`, so the phone walk reported 24–28
+  px "buttons" (message avatars, the top bar's presence stack) that a thumb was
+  never meant to hit. Filtering them out of the walk would have hidden the next
+  one; the fix is to stop declaring a picture an input. `Role::Label` keeps the
+  accessible name and `Sense::hover` keeps the hover text.
+- **The phone status bar is one touch target tall with no vertical inset.** §2.3's
+  30 px is the desktop's; a 30 px bar (44 − 2×2 px of frame margin = 40 px of
+  content) cannot host the 44 px executor pill. The top bar keeps its 48 px but
+  drops the 4 px vertical margin for the same reason.
+- **The pill's accessible node is the band, not the capsule.** A `Frame` response
+  reports the ~20 px it drew; growing that response's rect would change nothing
+  in AccessKit, because the node's bounds come from the widget rect registered
+  with the context. So at phone width the pill is drawn inside a
+  `TOUCH_TARGET`-tall scope and the node and click sense hang on the scope.
+- **The composer's reference rect is its `TextInput`, and that has a limit.**
+  Both phone assertions measure `rect_of("Message")`, as the plan specifies.
+  Measured consequence worth knowing: the jump-to-latest overlay is anchored to
+  the scroll viewport and sits ~51 px above that rect on the permission-pending
+  chrome, so a 16 px arithmetic slip lands inside the transcript and the overlap
+  assertion would not see it. It does catch any control that actually reaches the
+  input (verified by placing the overlay on it), which is the defect the
+  criterion names.
+- **The walk's non-vacuity floor is a measured number, not a guess.** 22 checked
+  nodes on the Chat tab and 16 on the Sessions tab at the time of writing; the
+  assertion demands 20 and 14 so an unrelated row leaving the viewport is not
+  flaky while a collapsed tree still fails. Only `ScrollBar` and `Splitter` are
+  excluded, by name — research Pitfall 7 is a walk that also drops what it cannot
+  measure.
