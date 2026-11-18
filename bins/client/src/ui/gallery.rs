@@ -516,8 +516,13 @@ impl Gallery {
             message::live_status(ui, "Writing docs/decisions.md…", 0.3, colors);
             ui.add_space(space::P8);
 
+            let queued = [crate::ui::composer::queued_line(
+                "Ana",
+                None,
+                "also update the README",
+            )];
             Composer::new(&mut self.composer_text, "build", "claude-opus-5")
-                .queued("Ana: also update the README")
+                .queued(&queued)
                 .show(ui, colors);
             ui.add_space(space::P12);
             Composer::new(&mut self.prompt_text, "build", "claude-opus-5")
