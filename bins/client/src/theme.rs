@@ -93,6 +93,21 @@ pub mod size {
     pub const SIDEBAR: f32 = 232.0;
     /// Default right-hand context panel width.
     pub const CONTEXT_PANEL: f32 = 340.0;
+    /// Default bottom terminal height on the session screen.
+    ///
+    /// `docs/ui-design.md` §2.3: "bottom terminal 168 px (session) / 230 px
+    /// (editor)". This replaces the shipped 280 px, which was one height for
+    /// both roles (§2.3 splits the terminal into two).
+    pub const TERMINAL_SESSION: f32 = 168.0;
+    /// Default bottom terminal height on the editor screen.
+    ///
+    /// The editor's terminal is not mounted today — the editor is a context
+    /// panel tab, not a route, and Phase 8 owns the editor screen — but the
+    /// number belongs to §2.3 rather than to that later call site, so it is
+    /// decided here and read by [`terminal_height`] instead of being
+    /// re-invented there.
+    #[allow(dead_code, reason = "read by terminal_height, which plan 07 mounts")]
+    pub const TERMINAL_EDITOR: f32 = 230.0;
     /// Minimum touch target; also the minimum row height on phones.
     pub const TOUCH_TARGET: f32 = 44.0;
     /// Phone primary-button height (§2.3's 48–52 px range).
