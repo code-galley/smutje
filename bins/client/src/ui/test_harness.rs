@@ -173,6 +173,81 @@ impl Harness {
         capture.expect("four passes ran")
     }
 
+    /// Types `text` into the focused field, then lets the frame settle.
+    ///
+    /// One pass carries the text and two settle passes capture what it drew.
+    ///
+    /// **Precondition:** the target field must already hold focus, because
+    /// egui routes `Event::Text` to the focused widget and to nothing else. A
+    /// caller focuses by clicking the field first — `click` ends with a settle,
+    /// so focus has landed by the time this runs.
+    ///
+    /// No per-character key events are synthesised: the composer's behaviour
+    /// under test is the key *decision*, not the text-entry pipeline.
+    pub fn type_text(&mut self, text: &str, mut draw: impl FnMut(&mut egui::Ui)) -> Capture {
+        let mut capture = None;
+        for pass in 0..3 {
+            let mut input = Self::input(self.size);
+            if pass == 0 {
+                input.events.push(egui::Event::Text(text.to_owned()));
+            }
+            let mut output = self.ctx.run_ui(input, |ui| draw(ui));
+            output.textures_delta.clear();
+            capture = Some(capture_frame(&output));
+        }
+        capture.expect("three passes ran")
+    }
+
+    /// Drags the primary button from `from` to `to`, then settles.
+    ///
+    /// Five passes, each with its own reason:
+    ///
+    /// 0. the pointer moves to `from` and presses there — a drag handle must be
+    ///    under the pointer before `interact` reads it, the same rule [`click`](Self::click)
+    ///    documents;
+    /// 1. the pointer moves to the midpoint — a splitter decides its direction
+    ///    from the first movement, and a single jump can be read as a teleport
+    ///    rather than a drag;
+    /// 2. the pointer moves to `to` — this is the frame the new size is
+    ///    computed in;
+    /// 3. the button releases at `to` — releasing anywhere else is what makes
+    ///    the gesture a cancel in some widgets;
+    /// 4. one settle pass captures what the drag drew.
+    ///
+    /// A panel's resize response is read one frame late (`Panel` reads the
+    /// previous frame's response), which is why the release pass plus a settle
+    /// pass is what makes the final size observable in the returned capture.
+    ///
+    /// Proven against the shipped shell's own right-panel splitter by
+    /// `dragging_the_context_panel_changes_where_its_controls_are`; that probe
+    /// is the evidence for using this helper on a real `Panel` rather than
+    /// assuming it.
+    pub fn drag(&mut self, from: Pos2, to: Pos2, mut draw: impl FnMut(&mut egui::Ui)) -> Capture {
+        let midpoint = from + (to - from) * 0.5;
+        let press = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let batches = [
+            vec![egui::Event::PointerMoved(from), press(from, true)],
+            vec![egui::Event::PointerMoved(midpoint)],
+            vec![egui::Event::PointerMoved(to)],
+            vec![press(to, false)],
+            Vec::new(),
+        ];
+        let mut capture = None;
+        for events in batches {
+            let mut input = Self::input(self.size);
+            input.events.extend(events);
+            let mut output = self.ctx.run_ui(input, |ui| draw(ui));
+            output.textures_delta.clear();
+            capture = Some(capture_frame(&output));
+        }
+        capture.expect("five passes ran")
+    }
+
     /// Sends a wheel gesture at `pos`, then settles.
     ///
     /// Two properties are load-bearing. The pointer move is what makes the
@@ -510,8 +585,10 @@ fn walk(shape: &egui::Shape, text_shapes: &mut usize, texts: &mut BTreeSet<Strin
 #[cfg(test)]
 mod tests {
     use super::Harness;
+    use crate::router::Screen;
     use crate::theme::ThemeChoice;
     use crate::ui::{
+        fixtures,
         primitives::StatusTone,
         sidebar::{Sidebar, SidebarAction, SidebarProject, SidebarSession},
         tabs::Tabs,
@@ -795,6 +872,74 @@ mod tests {
                 .tab_until_focused("no such label", 4, &mut draw)
                 .is_none(),
             "Tab landed on a label that is not on the surface"
+        );
+    }
+
+    /// `type_text` reaches the focused field and nowhere else.
+    ///
+    /// Focus is granted by the widget itself here rather than by a click: a
+    /// bare `TextEdit` has no accessible name to click, and the precondition
+    /// under test is "already focused", not "focusable".
+    #[test]
+    fn type_text_reaches_the_focused_field() {
+        let mut harness = Harness::new(egui::vec2(1280.0, 720.0), ThemeChoice::Dark);
+        let mut text = String::new();
+        let id = egui::Id::unique("type-text-probe");
+        {
+            let mut draw = |ui: &mut egui::Ui| {
+                let response = ui.add(egui::TextEdit::singleline(&mut text).id(id));
+                if !response.has_focus() {
+                    response.request_focus();
+                }
+            };
+            harness.settle(&mut draw);
+            assert!(
+                harness.ctx.memory(|memory| memory.has_focus(id)),
+                "the probe field never took focus, so the type_text pass would prove nothing"
+            );
+            harness.type_text("hello", &mut draw);
+        }
+
+        assert_eq!(text, "hello", "type_text did not reach the focused field");
+    }
+
+    /// The drag probe: `drag` must move the shipped shell's **own** right-panel
+    /// splitter, not only a test widget.
+    ///
+    /// The splitter is the panel's left edge, one `space::P12` inner margin to
+    /// the left of the first chip it paints. Dragging it 80 px left must move
+    /// the chip by most of that distance; a frame that lost the panel entirely
+    /// must not pass by vanishing, so the chip is required to still exist after
+    /// the drag.
+    ///
+    /// Plan 07's panel-size test depends on this result: a passing probe means
+    /// a resize can be driven through `drag`; a failing one means that test
+    /// must inject `egui::PanelState` through `insert_persisted` instead, and
+    /// this probe is deleted rather than weakened.
+    #[test]
+    fn dragging_the_context_panel_changes_where_its_controls_are() {
+        let size = egui::vec2(1440.0, 900.0);
+        let mut app = fixtures::mid_stream().app();
+        app.router.go(Screen::Session);
+        let mut harness = Harness::new(size, ThemeChoice::Dark);
+
+        let before = harness.settle(|ui| app.frame_ui(ui));
+        let chip = before
+            .rect_of("FILES")
+            .expect("the right panel's FILES tab is not in the frame");
+        let from = egui::pos2(chip.min.x - crate::theme::space::P12, chip.center().y);
+        let to = from - egui::vec2(80.0, 0.0);
+
+        let after = harness.drag(from, to, |ui| app.frame_ui(ui));
+        let moved = after
+            .rect_of("FILES")
+            .expect("the right panel vanished during the drag");
+
+        assert!(
+            moved.min.x <= chip.min.x - 40.0,
+            "the right panel's splitter did not follow the drag: FILES moved from x={:.1} to x={:.1}",
+            chip.min.x,
+            moved.min.x
         );
     }
 }
