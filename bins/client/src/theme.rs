@@ -915,7 +915,12 @@ pub fn type_scale(ctx: &egui::Context) -> TypeScale {
 pub fn apply(ctx: &egui::Context, choice: ThemeChoice, font_size: f32, accent: AccentSwatch) {
     ctx.data_mut(|data| data.insert_temp(accent_id(), accent));
 
-    let base = font_size.clamp(11.0, 16.0) + if is_phone_width(ctx) { 1.0 } else { 0.0 };
+    // One read of the class, used by both steps below: the type scale's +1 and
+    // the touch floor. `is_phone_width` is a pure derivation (D-28), so asking
+    // twice would give the same answer — it is read once so the two steps
+    // cannot drift apart in a later edit.
+    let phone = is_phone_width(ctx);
+    let base = font_size.clamp(11.0, 16.0) + if phone { 1.0 } else { 0.0 };
     let scale = TypeScale::new(base);
     ctx.data_mut(|data| data.insert_temp(scale_id(), scale));
 
@@ -957,7 +962,32 @@ pub fn apply(ctx: &egui::Context, choice: ThemeChoice, font_size: f32, accent: A
         .into();
         style.spacing.item_spacing = vec2(space::P8, space::P4);
         style.spacing.button_padding = vec2(space::P8, space::P4);
-        style.spacing.interact_size = vec2(space::P24, space::P24);
+        // `docs/ui-design.md` §2.3: 44 px is the phone's minimum touch target.
+        // egui 0.37 derives a stock `Button`'s, `TextEdit`'s and `Checkbox`'s
+        // `min_size.y` from this one value (`default_style.rs:98`, `:160`,
+        // `:180`), so the phone step here raises every stock control at one
+        // site — and re-runs when the 600 px boundary is crossed, because
+        // `app.rs` keys `applied_theme` on `is_phone_width` (D-07).
+        //
+        // It does *not* reach `.small_button` (egui gives the small class
+        // `min_size: Vec2::ZERO`) or a hand-painted rect (`ui.put`, a bare
+        // `Frame` that only `.interact()`s, `allocate_exact_size`). Those are
+        // fixed where they are drawn, one by one, and the phone walk in
+        // `ui/screen_tests.rs` is the authority on whether the list is
+        // complete (SESSION-09).
+        //
+        // This is a hit-target rule, not a density step: D-30's "the class
+        // decides which panels are mounted, not how tight they are" is why the
+        // x component stays 24 at every width and the row heights the design
+        // gives a role are untouched.
+        style.spacing.interact_size = vec2(
+            space::P24,
+            if phone {
+                size::TOUCH_TARGET
+            } else {
+                space::P24
+            },
+        );
         style.spacing.indent = space::P16;
         style.spacing.window_margin = margin(space::P12);
         style.spacing.extra_text_line_spacing = space::P2;
@@ -1736,6 +1766,39 @@ mod tests {
             assert!(
                 (base - expected_base).abs() < 0.001,
                 "width {width}: base {base}, expected {expected_base}"
+            );
+        }
+    }
+
+    /// §2.3 / SESSION-09: the touch floor is a phone step, and only a phone
+    /// step.
+    ///
+    /// One site raises every stock widget at 390 px; 1440 keeps the shipped
+    /// 24 px, so desktop density cannot regress (T-04-26). Both halves in one
+    /// test: an unconditional floor would pass the phone half alone.
+    #[test]
+    fn the_touch_floor_is_a_phone_step() {
+        for (width, expected) in [(390.0, size::TOUCH_TARGET), (1440.0, space::P24)] {
+            let ctx = egui::Context::default();
+            // One priming pass: `is_phone_width` reads `viewport_rect()`, which
+            // only settles after a pass has run (the harness primes the same
+            // way).
+            let mut priming = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(width, 844.0),
+                    )),
+                    ..Default::default()
+                },
+                |_| {},
+            );
+            priming.textures_delta.clear();
+            apply(&ctx, ThemeChoice::Dark, 13.0, AccentSwatch::Rust);
+            let y = ctx.style_of(egui::Theme::Dark).spacing.interact_size.y;
+            assert!(
+                (y - expected).abs() < 0.001,
+                "width {width}: interact_size.y is {y}, expected {expected}"
             );
         }
     }

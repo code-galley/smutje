@@ -55,7 +55,7 @@ impl ClientApp {
 
         Panel::top("smutje-top")
             .exact_size(size::TOP_BAR)
-            .frame(chrome_frame(&colors))
+            .frame(chrome_frame(&colors, layout == LayoutClass::Phone))
             .show(ui, |ui| self.top_bar(ui, layout));
 
         if layout == LayoutClass::Phone {
@@ -66,8 +66,11 @@ impl ClientApp {
                 .frame(mobile_tab_frame(&colors))
                 .show(ui, |ui| self.mobile_tabs(ui));
             Panel::bottom("smutje-status")
-                .exact_size(size::STATUS_BAR)
-                .frame(status_frame(&colors))
+                // §2.3's 30 px status bar is the desktop's; the phone's carries
+                // the executor pill, and a 30 px bar cannot host a 44 px
+                // control (SESSION-09).
+                .exact_size(size::TOUCH_TARGET)
+                .frame(status_frame(&colors, true))
                 .show(ui, |ui| self.status_bar(ui, true));
 
             CentralPanel::default_margins()
@@ -100,7 +103,7 @@ impl ClientApp {
 
         Panel::bottom("smutje-status")
             .exact_size(size::STATUS_BAR)
-            .frame(status_frame(&colors))
+            .frame(status_frame(&colors, false))
             .show(ui, |ui| self.status_bar(ui, false));
 
         // Identical in both classes: Compact drops exactly one thing, which is
@@ -1824,17 +1827,26 @@ pub(crate) fn slash_kind(name: &str) -> Option<PaletteActionKind> {
     })
 }
 
-fn chrome_frame(colors: &Colors) -> Frame {
-    Frame::new()
-        .fill(colors.bg_panel)
-        .inner_margin(theme::margin_xy(space::P12, space::P4))
+fn chrome_frame(colors: &Colors, phone: bool) -> Frame {
+    // §2.3's fixed 48 px top bar is the desktop's. On the phone the same height
+    // must hold a 44 px control (§2.3's touch target, SESSION-09), so the
+    // vertical margin goes and the content gets the whole 48 px instead of 40.
+    Frame::new().fill(colors.bg_panel).inner_margin(if phone {
+        theme::margin_xy(space::P8, 0.0)
+    } else {
+        theme::margin_xy(space::P12, space::P4)
+    })
 }
 
-fn status_frame(colors: &Colors) -> Frame {
-    // The status strip is intentionally dense: horizontal padding only.
-    Frame::new()
-        .fill(colors.bg_panel)
-        .inner_margin(theme::margin_xy(space::P12, space::P2))
+fn status_frame(colors: &Colors, phone: bool) -> Frame {
+    // The status strip is intentionally dense: horizontal padding only. On the
+    // phone it is mounted one touch target tall, so even the 2 px vertical
+    // inset goes — otherwise the 44 px executor pill would be clipped.
+    Frame::new().fill(colors.bg_panel).inner_margin(if phone {
+        theme::margin_xy(space::P12, 0.0)
+    } else {
+        theme::margin_xy(space::P12, space::P2)
+    })
 }
 
 fn side_panel_frame(colors: &Colors) -> Frame {

@@ -7,7 +7,7 @@
 use egui::{Color32, Rect, Response, RichText, Stroke, Ui, vec2};
 use smutje_protocol::SessionStatus;
 
-use crate::theme::{self, Colors, Role, Weight, radius, space};
+use crate::theme::{self, Colors, Role, Weight, radius, size, space};
 use crate::ui::text::session_status_style;
 
 /// What a status dot reports.
@@ -276,8 +276,41 @@ pub fn chip(ui: &mut Ui, text: &str, fg: Color32, bg: Color32) {
 }
 
 /// A pill with a leading status dot, e.g. the executor chip in the status bar.
+///
+/// A pill is a [`egui::Frame`] that only `.interact()`s, so
+/// `style.spacing.interact_size` never reaches it and its node is about 20 px
+/// tall. At phone width `docs/ui-design.md` §2.3 wants a 44 px touch target, so
+/// the pill is allocated inside a `TOUCH_TARGET`-tall band and the accessible
+/// node and the click sense hang on **that band**: the bounds AccessKit reports
+/// are the bounds a thumb has to hit, not the capsule drawn inside them
+/// (SESSION-09). Attaching them to the inner frame's response instead would
+/// leave a 20 px node whose hit area merely extended.
 pub fn pill(ui: &mut Ui, tone: StatusTone, text: &str, colors: &Colors) -> Response {
-    let response = egui::Frame::new()
+    let phone = theme::is_phone_width(ui.ctx());
+    let response = if phone {
+        ui.scope_builder(
+            egui::UiBuilder::new()
+                .sense(egui::Sense::click())
+                .layout(egui::Layout::left_to_right(egui::Align::Center)),
+            |ui| {
+                // Reserves the band from the cursor before the frame draws, so
+                // the scope's `min_rect` — and therefore its reported bounds —
+                // is the tall rect while its width stays the pill's own.
+                ui.set_min_height(size::TOUCH_TARGET);
+                pill_body(ui, tone, text, colors);
+            },
+        )
+        .response
+    } else {
+        pill_body(ui, tone, text, colors).interact(egui::Sense::click())
+    };
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, text));
+    response
+}
+
+/// The capsule itself: raised ground, a dot, and the word.
+fn pill_body(ui: &mut Ui, tone: StatusTone, text: &str, colors: &Colors) -> Response {
+    egui::Frame::new()
         .fill(colors.bg_raised)
         .stroke(Stroke::new(1.0, colors.border_strong))
         // A pill is fully rounded; egui clamps the radius to half the height.
@@ -290,9 +323,6 @@ pub fn pill(ui: &mut Ui, tone: StatusTone, text: &str, colors: &Colors) -> Respo
             });
         })
         .response
-        .interact(egui::Sense::click());
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, text));
-    response
 }
 
 /// A keyboard hint such as `Ctrl K`.
