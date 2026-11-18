@@ -10,7 +10,7 @@
 //! is the same `&Colors` every `ui/` component already takes.
 
 use egui::Color32;
-use smutje_protocol::{MessageRole, Platform, SessionStatus};
+use smutje_protocol::{MessageRole, PermissionDecision, Platform, SessionStatus};
 
 use crate::theme::Colors;
 
@@ -117,6 +117,24 @@ pub fn session_status_style(status: SessionStatus, colors: &Colors) -> (&'static
     }
 }
 
+/// The one label table for a permission decision (SESSION-04).
+///
+/// The prompt's buttons, its status line and the session screen's settled card
+/// all read this function, so a decision can never be called one thing on a
+/// button and another in the line that reports it. The four strings the session
+/// card already shipped are kept verbatim so no user-visible copy changes.
+#[must_use]
+pub fn permission_decision_label(decision: PermissionDecision) -> &'static str {
+    match decision {
+        PermissionDecision::AllowOnce => "Allow once",
+        PermissionDecision::AllowSession => "For this session",
+        PermissionDecision::AllowAlways => "Always for project",
+        PermissionDecision::DenyOnce => "Deny once",
+        PermissionDecision::DenySession => "Deny this session",
+        PermissionDecision::DenyAlways => "Deny always",
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -153,5 +171,29 @@ mod tests {
             short_change(id, 10).starts_with(&short_change(id, 4)),
             "the header's four-character prefix must be the jj log's ten-character prefix"
         );
+    }
+
+    /// One table, six honest labels: no empty button and no two decisions the
+    /// user cannot tell apart.
+    #[test]
+    fn every_permission_decision_has_a_distinct_label() {
+        let decisions = [
+            PermissionDecision::AllowOnce,
+            PermissionDecision::AllowSession,
+            PermissionDecision::AllowAlways,
+            PermissionDecision::DenyOnce,
+            PermissionDecision::DenySession,
+            PermissionDecision::DenyAlways,
+        ];
+        let mut labels = std::collections::BTreeSet::new();
+        for decision in decisions {
+            let label = permission_decision_label(decision);
+            assert!(!label.is_empty(), "{decision:?} must have a label");
+            assert!(
+                labels.insert(label),
+                "{decision:?}'s label {label:?} is used by another decision"
+            );
+        }
+        assert_eq!(labels.len(), decisions.len());
     }
 }
