@@ -342,6 +342,33 @@ impl MobileTab {
     }
 }
 
+/// Which view the bottom panel shows (SESSION-08, `docs/ui-design.md` §4.1).
+///
+/// §4.1 lists "Terminal · sandbox", "Problems 0" and "Debug". Terminal and
+/// Problems exist here; **there is no `Debug` variant, on purpose**. There is no
+/// debugger until spec Phase 8, and a tab that opens an empty pane is the lying
+/// control this milestone's Out of Scope table rejects — so the absence is
+/// recorded here rather than drawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum BottomTab {
+    /// The session's terminal panel.
+    #[default]
+    Terminal,
+    /// Diagnostics aggregated from the open editor tabs.
+    Problems,
+}
+
+impl BottomTab {
+    /// Tab label.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Terminal => "Terminal",
+            Self::Problems => "Problems",
+        }
+    }
+}
+
 /// Login screen state.
 pub struct LoginState {
     /// Editable server URL.

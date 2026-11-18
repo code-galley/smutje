@@ -2,16 +2,22 @@
 //! Main shell: top bar, status bar, sidebar, project overview, dialogs, palette.
 
 use egui::{
-    Align, CentralPanel, ComboBox, Context, Frame, Label, Layout, Panel, RichText, TextEdit,
-    TextStyle, Ui, Window,
+    Align, CentralPanel, ComboBox, Context, Frame, Label, Layout, Panel, RichText, ScrollArea,
+    TextEdit, TextStyle, Ui, Window,
 };
-use smutje_protocol::{CreateProjectRequest, CreateSessionRequest, Project, ProjectId, SessionId};
+use smutje_protocol::{
+    CreateProjectRequest, CreateSessionRequest, EditorSeverity, Project, ProjectId, SessionId,
+};
 
 use crate::{
     app::{ClientApp, FocusTarget},
+    editor_util,
     reducer::short_time,
     router::{LayoutClass, Screen},
-    state::{ConnectionState, ContextTab, Dialog, MobileTab, NewProjectForm, NewSessionForm},
+    state::{
+        BottomTab, ConnectionState, ContextTab, Dialog, EditorTabState, MobileTab, NewProjectForm,
+        NewSessionForm,
+    },
     task, theme,
     theme::{Colors, size, space},
     ui::{
@@ -153,11 +159,11 @@ impl ClientApp {
                 .show(ui, |ui| {
                     // A `Panel`'s frame shrinks to its content, so a short body
                     // collapses a resizable panel to `size_range.min`
-                    // regardless of `default_size`. The terminal fills the
-                    // panel it was given, which is what makes the persisted
+                    // regardless of `default_size`. The bottom panel fills the
+                    // space it was given, which is what makes the persisted
                     // height observable at all.
                     ui.set_min_height(ui.available_height());
-                    self.terminal_panel(ui);
+                    self.bottom_panel(ui);
                 });
             self.write_back_panel_size(
                 &ctx,
@@ -262,10 +268,10 @@ impl ClientApp {
             LayoutClass::Phone,
         ] {
             let right = ui.scope_id().with(right_panel_salt(class));
-            let _ = ctx.data_mut(|data| data.remove::<egui::PanelState>(right));
+            ctx.data_mut(|data| data.remove::<egui::PanelState>(right));
             for role in [theme::TerminalRole::Session, theme::TerminalRole::Editor] {
                 let terminal = ui.scope_id().with(terminal_panel_salt(class, role));
-                let _ = ctx.data_mut(|data| data.remove::<egui::PanelState>(terminal));
+                ctx.data_mut(|data| data.remove::<egui::PanelState>(terminal));
             }
         }
     }
@@ -294,6 +300,88 @@ impl ClientApp {
         }
         store(self.persisted.panels_mut(layout), observed);
         self.dirty_persist = true;
+    }
+
+    /// The bottom panel: its two tabs, then the selected view.
+    ///
+    /// `selectable_label` is the chip: it carries egui's tab-like semantics and
+    /// is already keyboard reachable, so the strip invents no custom control.
+    /// The body is a `match`, not a scroll region that paints both, so the
+    /// chips and what is drawn cannot disagree (T-04-23).
+    fn bottom_panel(&mut self, ui: &mut Ui) {
+        let colors = theme::colors(ui.ctx());
+        ui.horizontal(|ui| {
+            for tab in [BottomTab::Terminal, BottomTab::Problems] {
+                if ui
+                    .selectable_label(self.bottom_tab == tab, tab.label())
+                    .clicked()
+                {
+                    self.bottom_tab = tab;
+                }
+            }
+        });
+        match self.bottom_tab {
+            BottomTab::Terminal => self.terminal_panel(ui),
+            BottomTab::Problems => self.problems_panel(ui, &colors),
+        }
+    }
+
+    /// Every open tab's diagnostics, ordered for the Problems list.
+    ///
+    /// Pure, so the aggregation and its ordering are unit-testable without a
+    /// frame. Severity first (through `editor_util::severity_rank`, the table the
+    /// gutter already sorts by), then path, then line: two files' errors group
+    /// ahead of any warning, and the list is stable between frames.
+    #[must_use]
+    pub fn problems_rows(
+        tabs: &std::collections::HashMap<String, EditorTabState>,
+    ) -> Vec<ProblemRow> {
+        let mut rows: Vec<ProblemRow> = tabs
+            .values()
+            .flat_map(|tab| {
+                tab.diagnostics.iter().map(|diagnostic| ProblemRow {
+                    path: tab.path.clone(),
+                    line: diagnostic.range.start.line as usize + 1,
+                    message: diagnostic.message.clone(),
+                    severity: diagnostic.severity,
+                })
+            })
+            .collect();
+        rows.sort_by(|left, right| {
+            editor_util::severity_rank(left.severity)
+                .cmp(&editor_util::severity_rank(right.severity))
+                .then_with(|| left.path.cmp(&right.path))
+                .then_with(|| left.line.cmp(&right.line))
+        });
+        rows
+    }
+
+    /// The Problems tab: every open file's diagnostics, or why there are none.
+    ///
+    /// The copy names the limitation — open files only — because nothing
+    /// aggregates project-wide diagnostics, and promising otherwise would be a
+    /// fabricated completeness. Read-only: focus handling belongs to the
+    /// editor's own problems strip, and a second click path here would be a
+    /// control whose target is off-screen in the panel's own tab.
+    fn problems_panel(&mut self, ui: &mut Ui, colors: &Colors) {
+        let rows = Self::problems_rows(&self.editor.tabs);
+        if rows.is_empty() {
+            hint(ui, "No diagnostics reported for open files.", colors);
+            return;
+        }
+        ScrollArea::vertical()
+            .id_salt("bottom-problems")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                for row in &rows {
+                    let (color, _) = crate::ui_editor::severity_style(row.severity, colors);
+                    ui.label(
+                        RichText::new(format!("{}:{} · {}", row.path, row.line, row.message))
+                            .small()
+                            .color(color),
+                    );
+                }
+            });
     }
 
     /// Draws the top bar from the shared component.
@@ -1784,6 +1872,18 @@ fn short_id(id: &str) -> String {
     id.chars().take(8).collect()
 }
 
+/// One aggregated diagnostic row for the bottom panel's Problems tab.
+pub struct ProblemRow {
+    /// Project-relative path of the file the diagnostic belongs to.
+    pub path: String,
+    /// 1-based line, as a reader counts it.
+    pub line: usize,
+    /// The diagnostic's message.
+    pub message: String,
+    /// Severity, for colour and ordering.
+    pub severity: EditorSeverity,
+}
+
 /// The right context panel's id salt: the panel's name plus the device class.
 ///
 /// `PanelState` is stored under `parent_ui.scope_id().with_salt(id_salt)`
@@ -1815,11 +1915,13 @@ fn nonempty(value: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use chrono::Utc;
-    use smutje_protocol::{Message, MessageId, MessageRole, Part, PartId};
+    use smutje_protocol::{
+        EditorDiagnostic, Message, MessageId, MessageRole, Part, PartId, TextPosition, TextRange,
+    };
 
     use super::*;
     use crate::{
-        state::Dialog,
+        state::{Dialog, EditorTabState},
         ui::{fixtures, test_harness::Harness},
     };
 
@@ -2451,6 +2553,76 @@ mod tests {
         assert!(
             app.terminal.open,
             "the first frame must take the terminal's state from Persisted"
+        );
+    }
+
+    /// One diagnostic, so the aggregation tests read as data rather than
+    /// constructor noise.
+    fn diagnostic(
+        path: &str,
+        line: u32,
+        severity: smutje_protocol::EditorSeverity,
+        message: &str,
+    ) -> EditorDiagnostic {
+        EditorDiagnostic {
+            path: path.to_owned(),
+            range: TextRange {
+                start: TextPosition { line, character: 0 },
+                end: TextPosition { line, character: 4 },
+            },
+            severity,
+            message: message.to_owned(),
+            source: None,
+            code: None,
+        }
+    }
+
+    /// SESSION-08: the Problems list covers every open tab and orders errors
+    /// ahead of warnings.
+    ///
+    /// Two files with different severities: the ordering assertion is what
+    /// fails if the aggregation forgets `severity_rank` and returns the
+    /// HashMap's arbitrary order.
+    #[test]
+    fn problems_rows_aggregate_open_tabs() {
+        let mut tabs = std::collections::HashMap::new();
+        let mut warning_tab = EditorTabState::new("src/b.rs".to_owned(), String::new());
+        warning_tab.diagnostics.push(diagnostic(
+            "src/b.rs",
+            4,
+            EditorSeverity::Warning,
+            "unused import",
+        ));
+        let mut error_tab = EditorTabState::new("src/a.rs".to_owned(), String::new());
+        error_tab.diagnostics.push(diagnostic(
+            "src/a.rs",
+            11,
+            EditorSeverity::Error,
+            "mismatched types",
+        ));
+        tabs.insert("src/b.rs".to_owned(), warning_tab);
+        tabs.insert("src/a.rs".to_owned(), error_tab);
+
+        let rows = ClientApp::problems_rows(&tabs);
+
+        assert_eq!(rows.len(), 2, "every open tab's diagnostics must be listed");
+        assert_eq!(
+            rows[0].path, "src/a.rs",
+            "an error must sort ahead of a warning"
+        );
+        assert_eq!(rows[0].severity, EditorSeverity::Error);
+        assert_eq!(rows[0].line, 12, "the list is 1-based, as a reader counts");
+        assert_eq!(rows[0].message, "mismatched types");
+        assert_eq!(rows[1].path, "src/b.rs");
+    }
+
+    /// No open tabs means an empty list, not a fabricated row.
+    #[test]
+    fn an_empty_tab_set_has_no_rows() {
+        let tabs = std::collections::HashMap::new();
+        assert!(
+            ClientApp::problems_rows(&tabs).is_empty(),
+            "a client with no open tabs has no diagnostics to report"
         );
     }
 }

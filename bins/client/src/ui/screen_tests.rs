@@ -17,11 +17,14 @@
 //! contains no Compact size; plan 03's 899×900 and 800 px cases are the Compact
 //! coverage.
 
-use smutje_protocol::{EventPayload, PermissionDecision, SessionStatus};
+use smutje_protocol::{
+    EditorDiagnostic, EditorSeverity, EventPayload, PermissionDecision, SessionStatus,
+    TextPosition, TextRange,
+};
 
 use crate::{
     router::{LayoutClass, Screen},
-    state::MobileTab,
+    state::{BottomTab, EditorTabState, MobileTab},
     theme::ThemeChoice,
     ui::{
         fixtures::{self, Fixture},
@@ -756,11 +759,7 @@ fn the_terminal_panel_opens_at_the_persisted_size() {
 
     let mut short = app_with_terminal_heights(200.0, 260.0);
     let short = Harness::render_with(desktop, theme, |ui| short.frame_ui(ui));
-    short.assert_drew(
-        "terminal at 200 px",
-        1,
-        &["No terminals yet."],
-    );
+    short.assert_drew("terminal at 200 px", 1, &["No terminals yet."]);
     let mut tall = app_with_terminal_heights(240.0, 260.0);
     let tall = Harness::render_with(desktop, theme, |ui| tall.frame_ui(ui));
     tall.assert_drew("terminal at 240 px", 1, &["No terminals yet."]);
@@ -887,5 +886,91 @@ fn a_collapsed_panel_is_not_mounted() {
         !collapsed.texts.iter().any(|text| text.contains("FILES")),
         "a collapsed context panel must not be mounted at Desktop: {:?}",
         collapsed.texts
+    );
+}
+
+/// The bottom panel offers exactly Terminal and Problems, and the body follows
+/// the chip.
+///
+/// The negative half is what stops the chip strip being always-on chrome: with
+/// `Terminal` selected the Problems empty state must not paint. A `selectable_
+/// label` click is what switches them, so the same tab enum drives both.
+#[test]
+fn the_bottom_panel_offers_terminal_and_problems() {
+    let size = egui::vec2(1440.0, 900.0);
+    let theme = ThemeChoice::Dark;
+
+    let mut problems = app_with_terminal_heights(168.0, 260.0);
+    problems.bottom_tab = BottomTab::Problems;
+    let problems = Harness::render_with(size, theme, |ui| problems.frame_ui(ui));
+    problems.assert_drew(
+        "bottom panel: Problems",
+        1,
+        &[
+            "Terminal",
+            "Problems",
+            "No diagnostics reported for open files.",
+        ],
+    );
+
+    let mut terminal = app_with_terminal_heights(168.0, 260.0);
+    terminal.bottom_tab = BottomTab::Terminal;
+    let terminal = Harness::render_with(size, theme, |ui| terminal.frame_ui(ui));
+    terminal.assert_drew(
+        "bottom panel: Terminal",
+        1,
+        &["Terminal", "No terminals yet."],
+    );
+    assert!(
+        !terminal
+            .texts
+            .iter()
+            .any(|text| text.contains("No diagnostics")),
+        "the Problems empty state must not paint while Terminal is selected: {:?}",
+        terminal.texts
+    );
+}
+
+/// The Problems list is wired to the open tabs' diagnostics, not to a fixture.
+///
+/// This is the only test that proves the row's path, 1-based line and message
+/// come out of `EditorTabState.diagnostics` and reach the frame.
+#[test]
+fn the_problems_list_is_wired_to_the_open_tabs() {
+    let size = egui::vec2(1440.0, 900.0);
+    let theme = ThemeChoice::Dark;
+
+    let mut app = app_with_terminal_heights(168.0, 260.0);
+    app.bottom_tab = BottomTab::Problems;
+    let mut tab = EditorTabState::new(
+        "crates/sync/src/push.rs".to_owned(),
+        "fn push() {}".to_owned(),
+    );
+    tab.diagnostics.push(EditorDiagnostic {
+        path: "crates/sync/src/push.rs".to_owned(),
+        range: TextRange {
+            start: TextPosition {
+                line: 11,
+                character: 0,
+            },
+            end: TextPosition {
+                line: 11,
+                character: 6,
+            },
+        },
+        severity: EditorSeverity::Error,
+        message: "mismatched types".to_owned(),
+        source: None,
+        code: None,
+    });
+    app.editor
+        .tabs
+        .insert("crates/sync/src/push.rs".to_owned(), tab);
+
+    let capture = Harness::render_with(size, theme, |ui| app.frame_ui(ui));
+    capture.assert_drew(
+        "bottom panel: one diagnostic",
+        1,
+        &["crates/sync/src/push.rs:12 · mismatched types"],
     );
 }
