@@ -1659,3 +1659,261 @@ SESSION-09 / plan 04-08. Making the session screen usable with a thumb at
   flaky while a collapsed tree still fails. Only `ScrollBar` and `Splitter` are
   excluded, by name — research Pitfall 7 is a walk that also drops what it cannot
   measure.
+
+## 2026-11-18 — A settled permission card names the decision, and the decider only when the event does
+
+SESSION-04 / criterion 1, and the one requirement sentence this milestone cannot
+fully satisfy. The card is right; the server is the half that is missing, and a
+later reader has to know the absence is deliberate.
+
+- **"Shows who decided" cannot be fully satisfied without a server change.**
+  `bins/server/src/routes/permissions.rs:17-33` drops the `AuthContext` before
+  `broker.resolve`, so nothing on the wire can carry a decider and today's
+  server has **never** sent a name. This milestone's Out of Scope table forbids
+  the server work, so the absence is recorded rather than papered over.
+- **The card prints the decision always and the name only when present.**
+  `ui::permission_prompt::status_line` returns `"{decision} · who is not
+  reported"` for `(None, Some(decision))`. Its predecessor was the `(None, _)`
+  arm that said "waiting" for an answered prompt — a lie —
+  `a_settled_prompt_with_no_named_decider_does_not_say_waiting` pins it, and
+  `ui::screen_tests::the_session_states_draw_at_desktop_and_phone_width` adds
+  the frame-level absence assertion.
+- **The fix is one field the wire already carries.** `EventPayload::PermissionResolved`
+  has `decided_by: Option<Author>` and the reducer already stores it; a later
+  milestone only has to pass the `AuthContext`'s user into `broker.resolve`, and
+  the screen needs no change at all.
+- **Answering optimistically shows the local decision until the event lands.**
+  `ClientApp.permission_answers` keeps the click visible across a slow round
+  trip, is never persisted (another editor may have answered first —
+  `any_editor: true`), and `PermissionResolved` always wins.
+  `ui::screen_tests::the_permission_answer_settles_the_card` drives the click,
+  the map and the settled card in one test.
+- **The settled list is cleared at `SyncCheckpoint`.** The replay order is
+  `… Asked, Resolved, …, SyncCheckpoint`, so at most the current turn's answers
+  survive a reopened session; research Pitfall 5 is the alternative — every
+  prompt ever asked pinned above the composer.
+
+## 2026-11-18 — The terminal is 168 px in the session and 230 in the editor
+
+SESSION-08 / §2.3's correction of the shipped 280. The roadmap calls the height
+out; the code had one constant for a panel that serves two screens.
+
+- **§2.3 says 168 / 230 and the code said 280.** `theme::size::TERMINAL_SESSION`
+  and `TERMINAL_EDITOR` are the numbers now, and `ui_main.rs` mounts the session
+  panel at `theme::terminal_height(TerminalRole::Session)`.
+  `theme::tests::the_terminal_defaults_are_the_designs` asserts both and asserts
+  they differ.
+- **The height is keyed on a `TerminalRole`, not on a single constant.** One
+  `Panel::bottom` serves both screens, so a single number would shrink the
+  editor's terminal to the session's (research Pitfall 10).
+- **The editor's mount does not exist yet.** The editor is a context-panel tab
+  and Phase 8 owns its screen, so the `Editor` arm is a decided number and a
+  decided salt that no call site uses until then —
+  `ui_main::tests::the_panel_salts_differ_per_class_and_role` is what keeps it
+  real in the meantime.
+- **The role is part of the panel's id.** `terminal_panel_salt(class, role)`
+  feeds `Panel::bottom`'s salt, so the editor's remembered size cannot collide
+  with the session's even though both are bottom panels.
+
+## 2026-11-18 — Panel geometry is persisted per device class, and `Persisted` is the truth
+
+SESSION-08 / research Fact 3, option A. "Resizable, collapsible, the same size
+after a restart, per device class" — the missing word was *per class*, and the
+missing data was the booleans.
+
+- **egui's `Memory` already survives a restart.** eframe's `persistence` feature
+  writes the whole memory blob every 30 s and reloads it at startup, so
+  "persisted" was never the missing part; one id shared by Desktop and Compact
+  was.
+- **The size lives in `Persisted` anyway.** egui warns that `PanelState`'s serde
+  shape may change with a version bump, and a frame test cannot read egui's
+  memory — `state::tests::panel_prefs_round_trip_per_class` and
+  `a_blob_with_a_short_panels_object_loads` pin the schema and its leniency.
+- **The first frame removes the stale `PanelState`s.** `Panel::outer_size`
+  prefers a stored state over `default_size` (`panel.rs:1112-1125`), so without
+  the eviction the new field would look dead on any machine that had ever
+  dragged a panel (research Pitfall 9). `ui_main.rs`'s `evict_panel_states` runs
+  once, keyed by the same salt helpers the panels mount with.
+- **A write-back happens only while the pointer is down.** A clamped frame — a
+  window too small for the panel, a panel mid-animation — is not a size the user
+  chose, so `write_back_panel_size` gates on `pointer.any_down()` and a >0.5 pt
+  difference, and `dirty_persist` is what makes `persist_if_dirty` reach disk
+  (T-04-21; `ui::screen_tests::a_dragged_size_is_persisted_and_reopened`).
+- **The collapse booleans are ours and are now persisted per class.** They were
+  not persisted at all before; `PanelPrefs` carries `right_open` and
+  `terminal_open`, and `ui::screen_tests::a_collapsed_panel_is_not_mounted`
+  asserts the flag reaches the mount decision.
+
+## 2026-11-18 — The queue is client-side, and it flushes on the checkpoint
+
+SESSION-05's queue clause / research Fact 5, with one correction to it. The
+server has no queue: `POST /messages` stores and publishes, then `maybe_start`
+returns "message left for the next turn" and nothing re-checks
+(`bins/server/src/turn.rs:37-46`), so a mid-turn post is stored, shown and never
+answered.
+
+- **The submit decision asks whether the session is known, not what `status()`
+  says.** `SessionState::status()` defaults to `Active`, so reading "metadata has
+  not arrived" as "busy" would queue a message nothing could ever flush (research
+  Pitfall 3). `app::send_plan` sends when `known` is false;
+  `an_idle_session_does_not_queue` and `a_queued_message_is_not_posted` pin the
+  two ends.
+- **`Active` alone means "turn running".** The research's sketch queued only on
+  `Active && (streaming || send_pending)`, but `is_streaming()` is set by
+  `PartDelta` and cleared by `MessageUpdated`, so it is false in the
+  pre-first-token window and in every inter-step gap while a turn is very much
+  running. `send_plan` queues on `Active` or `WaitingForPermission` alone
+  (`an_active_session_queues_between_steps`, T-04-31).
+- **The flush keys on `SyncCheckpoint`, with an idle failed turn as fallback.**
+  The checkpoint is published after the turn's whole work, and `poll_session`
+  runs before `live.poll` folds the frame's events, so a flush fires on the poll
+  after the checkpoint was folded — by which time `active_sessions.remove` (after
+  `run_turn` returns, `turn.rs:59`) has happened. **Named rather than assumed
+  away:** a removal slower than one poll could still let a flush post into a
+  finishing turn; the message stays visible in the queue only when the POST
+  fails, and the manual "queue across a real turn" row in `04-VALIDATION.md` is
+  that check.
+- **A post that starts no turn must not wedge the queue.** `maybe_start` starts
+  nothing when no model is configured (`turn.rs:21-23`) while the POST succeeds,
+  so the guard is `TURN_START_GRACE_SECS`'s deadline, not a sticky flag —
+  `a_post_that_starts_no_turn_does_not_wedge_the_queue`.
+- **One message per flush, popped before the post and pushed back on failure.**
+  Re-arming `armed_at = checkpoints` moves the baseline so the second message
+  waits for the next turn; a failed send returns to the front
+  (`the_front_of_the_queue_flushes_first`, `a_failed_queued_send_returns_to_the_front`,
+  `the_flush_never_fires_into_a_live_turn_or_a_just_flushed_frame`).
+- **The author shown is the one the client owns.** `QueuedMessage` carries the
+  display name and the device the client knows; another editor's mid-turn
+  message is not given an invented "pending" flag the server never sent
+  (`ui::screen_tests::the_queued_message_names_its_author`, whose negative half
+  proves the notice is not always-on chrome).
+
+## 2026-11-18 — Enter is decided by exact modifiers, and the submit shortcut belongs to the composer
+
+SESSION-05's first clause / research Fact 1. `consume_key(Modifiers::NONE, Enter)`
+matches *logically*, so Shift+Enter sent, and the `ends_with('\n')` pop was dead
+code hiding it.
+
+- **The fix is an exact test before the widget.** `ui::composer::classify`
+  inspects the raw `Event::Key` events and matches `modifiers.is_none()`, leaving
+  `TextEdit`'s `return_key` to insert the newline for Shift+Enter
+  (`enter_without_a_popup_submits`, and the Shift+Enter frame case). The pop is
+  deleted, so the Shift+Enter assertion is real rather than satisfied by a
+  stripped newline.
+- **The global Cmd/Ctrl+Enter is gone.** It fired from any screen, and
+  `ui::tests::no_enter_shortcut_in_handle_shortcuts` is a source scan that fails
+  if `Key::Enter` — or a `consume_shortcut` that could swallow it — returns to
+  `app::handle_shortcuts` (T-04-16). Cmd/Ctrl+Enter is a composer-local modifier
+  now, so the same key cannot send while the user types in the editor.
+- **The IME guard stays.** A `Preedit` with text, or a `Commit`, in the same
+  frame means the Enter belonged to a composition, so the composer returns
+  `Ignore` and leaves the platform's composition alone; the manual IME row in
+  `04-VALIDATION.md` is the only place the harness cannot follow.
+- **The popup gate is last frame's `is_open`.** egui documents a one-frame lag on
+  its popup, so the Enter that *opens* the mention list still belongs to the
+  field (`an_open_popup_owns_enter`).
+
+## 2026-11-18 — The mention popup is egui's, and its sources are already in the client
+
+SESSION-05's `@` and `/` clause / research Facts 2 and 7. A hand-rolled popup is
+where the Shift+Enter bug comes back.
+
+- **`egui::CompletionPopup` ships in the pinned egui.** It consumes keys only
+  while open and only with exact modifiers, keeps focus in the field, anchors
+  above a composer, and accepts by replacing the word range — so one widget
+  serves `@` and `/` (`typing_a_mention_and_pressing_enter_accepts_it`,
+  `shift_enter_does_not_accept_the_mention`).
+- **`@` candidates are the loaded tree plus the paths the session has touched.**
+  `editor_util::project_paths` walks the loaded directories and
+  `editor_util::mention_paths` adds `session.live_diffs`' keys and the edit
+  family's `path` arguments, so a file the agent just touched is mentionable
+  without expanding its directory
+  (`editor_util::tests::mention_paths_adds_what_the_session_touched`).
+- **The empty state says "no *loaded* file matches".** There is no project-wide
+  search endpoint — `GET /projects/{id}/tree` returns one directory — and
+  claiming one would be false (`an_unmatched_mention_says_what_it_searched`).
+- **`/` is a projection of `palette_actions`, never a second list.**
+  `ui_main::slash_commands` derives the names from the same command kinds the
+  palette dispatches, and `every_slash_command_has_a_dispatched_action` requires
+  a handled `PaletteActionKind` for every advertised name.
+- **An unknown `/name` is still posted as text.** The server expands a leading
+  slash command against the project's config (`bins/server/src/commands.rs`), so
+  the popup is honest and lossless, not restrictive — and a complete `/name`
+  closes its own popup, or its Enter could never reach the composer
+  (`slash_of_matches_only_a_bare_command_name`).
+
+## 2026-11-18 — The phone step raises one number, and the chrome grows to hold it
+
+SESSION-09 / research Fact 6, and two deviations from §2.3's fixed desktop
+geometry, recorded as deviations.
+
+- **`style.spacing.interact_size.y` becomes 44 at phone width.** egui 0.37
+  derives every stock `Button`, `TextEdit` and `Checkbox` minimum from it, so one
+  site covers the widget set; `theme::tests::the_touch_floor_is_a_phone_step`
+  asserts 44 at 390 and 24 at 1440, so it cannot become an unconditional density
+  change (D-30).
+- **`.small_button` is exempt by egui's own style**, and a hand-painted rect or a
+  `Frame` that only `.interact()`s never consults the style at all —
+  `primitives::touch_min_size` is the helper those call sites share.
+- **The phone status bar is `TOUCH_TARGET` tall, not §2.3's 30 px.** This is a
+  **deviation from the design**: a 30 px bar cannot host a 44 px executor pill,
+  so the bar grows and the top bar drops its 4 px vertical margin. Both are
+  scoped to phone width; desktop keeps §2.3's heights.
+- **The walk is the authority on the list's completeness.** It excludes
+  `ScrollBar` and `Splitter` by name and asserts a minimum number of checked
+  nodes, so it cannot pass on a frame that measured nothing (research Pitfall 7);
+  `ui::screen_tests::every_phone_hit_target_meets_the_touch_floor` is that walk,
+  and it found the avatars (`Avatar` now announces `Role::Label`, not
+  `Role::Button`).
+- **The composer's clear space is asserted against two bounds** — the tab strip's
+  reported rect and the arithmetic from the two mounted bar heights — so a
+  composer under the tab strip fails rather than passing a bound of
+  `844 − TOUCH_TARGET` (`ui::screen_tests::the_composer_sits_above_the_chrome`,
+  `nothing_overlaps_the_composer`).
+
+## 2026-11-18 — Focus is a one-shot request, and ids are salted by screen, session and class
+
+The roadmap's note, and the reason two mounted session views can be tested at
+all.
+
+- **`FocusRequest { target, token }` replaces `focus_composer`.** A bool cannot
+  say *which* composer, and six writers made the last one win; `take_focus`
+  compares the token so a request is consumed exactly once
+  (`ui::tests::no_retired_focus_bool_left` is the source scan).
+- **The token makes it one-shot; the target makes it screen-scoped.**
+  `FocusTarget::SessionComposer` is the variant this phase adds, and
+  `composer_id(session)` is the id the focus assertion compares against.
+- **The composer panel, the composer widget and the transcript are salted by
+  session**, and the panels by class and role — the harness disables egui's
+  id-clash warning, so a collision is silent rather than loud
+  (`the_panel_salts_differ_per_class_and_role`).
+- **Two mounted session views keep independent focus and scroll.**
+  `ui::screen_tests::two_mounted_session_views_keep_focus_and_scroll_apart`
+  mounts two apps in one frame: A's focus lands on A's composer and not B's, the
+  wheel over A's column moves A and leaves B's offset untouched, and each
+  composer paints its own draft.
+- **The mention popup is deliberately not in `owns_escape`.** It closes itself
+  without consuming, and adding it would stop Escape closing the palette first
+  (`app.rs`'s Escape tests).
+
+## 2026-11-18 — The bottom panel has two tabs, and Problems only knows about open files
+
+§4.1's third tab is an absence, recorded as a deviation.
+
+- **There is no Debug tab.** §4.1 lists one, the debugger arrives with spec
+  Phase 8, and a tab that opens an empty pane is the lying control the
+  milestone's Out of Scope table rejects.
+  `ui::screen_tests::the_bottom_panel_offers_terminal_and_problems` asserts
+  exactly Terminal and Problems.
+- **Problems lists the open editor tabs' diagnostics.**
+  `EditorTabState.diagnostics` is the only source, and the empty state says "for
+  open files" because nothing aggregates project-wide diagnostics — a bare "no
+  problems" would claim a completeness the client cannot see
+  (`ui::screen_tests::the_problems_list_is_wired_to_the_open_tabs`).
+- **The tab strip is the whole vocabulary.** Two names, two bodies; the negative
+  half of the frame test proves the Problems empty state does not paint while
+  Terminal is selected, so the strip cannot become always-on chrome.
+- **`severity_style` was widened, not copied.** It became `pub(crate)` so the
+  gutter and the Problems list share one severity-to-colour table — the
+  alternative (moving `severity_label` into `editor_util`) was the same edit with
+  more churn.
