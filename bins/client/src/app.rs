@@ -734,6 +734,18 @@ impl ClientApp {
             let result = api.post_message(session_id, &text).await;
             (session_id, result)
         });
+        // A draft send that leaves a queue behind is the case the deadline
+        // exists for: the POST resolves before `live.poll` sees the new turn, so
+        // without this the idle fallback would post the queued message into the
+        // turn this one just started. Armed before the spawn, so it holds even
+        // when the send itself fails — the failure arm resets it.
+        if let Some(entry) = self
+            .composers
+            .get_mut(&session_id)
+            .filter(|entry| !from_queue && !entry.queue.is_empty())
+        {
+            entry.awaiting_turn_until = Some(self.now + TURN_START_GRACE_SECS);
+        }
         if promise.is_some() {
             self.pending_send_text = Some(sent);
             self.pending_send_from_queue = from_queue;
@@ -1228,6 +1240,32 @@ mod tests {
     /// shell must leave Escape alone, because the focused widget owns it (the
     /// editor's vim insert→normal, its finder, its popups). Consuming it
     /// unconditionally is what made those dead while signed in.
+    /// CR-03: a draft send that leaves a queue behind must arm the grace
+    /// deadline, or the idle fallback posts the queued message into the turn
+    /// the draft send just started.
+    #[test]
+    fn a_draft_send_with_a_queue_arms_the_grace_deadline() {
+        let mut app = fixtures::mid_stream().app();
+        let session_id = app.selected_session.expect("mid_stream selects a session");
+        app.composers
+            .entry(session_id)
+            .or_default()
+            .queue
+            .push(crate::state::QueuedMessage {
+                text: "and then?".to_owned(),
+                author: "You".to_owned(),
+                device: None,
+            });
+        app.now = 100.0;
+
+        app.post_message("ship it".to_owned(), false);
+
+        assert!(
+            app.composers[&session_id].awaiting_turn_until.is_some(),
+            "the queued message must wait out the grace window"
+        );
+    }
+
     #[test]
     fn escape_belongs_to_the_focused_widget_when_nothing_is_open() {
         let mut app = fixtures::empty().app();

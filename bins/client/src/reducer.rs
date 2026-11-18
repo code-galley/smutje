@@ -81,6 +81,10 @@ pub struct ResolvedPermission {
     pub decided_by: Option<Author>,
 }
 
+/// How many settled permission cards may stack above the composer when no
+/// checkpoint ever clears them (a non-jj project emits none).
+pub const MAX_SETTLED_PERMISSIONS: usize = 8;
+
 /// View state for one open session.
 #[derive(Debug, Clone, Default)]
 pub struct SessionState {
@@ -201,6 +205,17 @@ impl SessionState {
                         decision,
                         decided_by,
                     });
+                    // The `SyncCheckpoint` arm is the turn boundary, but the
+                    // server only emits that event when the session is synced
+                    // and the project is a jj repo — while permissions work over
+                    // the broker regardless. On a non-jj project nothing else
+                    // would ever clear this list, and the slot above the composer
+                    // does not scroll, so cap it: the newest answers are the ones
+                    // a reader can still act on.
+                    if self.resolved.len() > MAX_SETTLED_PERMISSIONS {
+                        let excess = self.resolved.len() - MAX_SETTLED_PERMISSIONS;
+                        self.resolved.drain(..excess);
+                    }
                 }
             }
             EventPayload::ExecutorStatusChanged { status } => {
@@ -861,6 +876,34 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec![kept],
             "a part the commit no longer carries must not survive"
+        );
+    }
+
+    /// A non-jj project never emits `SyncCheckpoint`, so the checkpoint clear
+    /// never runs there; the list must still stay bounded.
+    #[test]
+    fn the_settled_list_stays_bounded_without_a_checkpoint() {
+        let mut state = SessionState::default();
+        for index in 0..(MAX_SETTLED_PERMISSIONS + 5) {
+            state.permissions.push(PermissionPrompt {
+                request_id: format!("req-{index}"),
+                tool: "bash".into(),
+                description: "run tests".into(),
+                choices: vec![PermissionDecision::AllowOnce],
+                any_editor: true,
+            });
+        }
+        for index in 0..(MAX_SETTLED_PERMISSIONS + 5) {
+            state.apply(EventPayload::PermissionResolved {
+                request_id: format!("req-{index}"),
+                decision: PermissionDecision::AllowOnce,
+                decided_by: None,
+            });
+        }
+        assert_eq!(
+            state.resolved.len(),
+            MAX_SETTLED_PERMISSIONS,
+            "the settled cards must not grow past the cap"
         );
     }
 

@@ -175,7 +175,19 @@ impl<'a> Composer<'a> {
             data.get_temp::<bool>(id.with("mention_open"))
                 .unwrap_or(false)
         });
-        let submit = ui.input_mut(|input| classify(input, popup_was_open));
+        // The decision belongs to *this* composer. Without the focus test,
+        // `classify` strips the submit Enter from the global input state, so
+        // the palette's own Enter never fires on the session screen and Enter
+        // typed in the editor (or a dialog field) posts the draft instead.
+        // `CompletionPopup::new(id)` hands that very id to the `TextEdit` it
+        // wraps (its own doc says so), so the field's id is the composer's —
+        // not a derived one.
+        let owns_the_keyboard = popup_was_open || ui.memory(|memory| memory.has_focus(id));
+        let submit = if owns_the_keyboard {
+            ui.input_mut(|input| classify(input, popup_was_open))
+        } else {
+            Submit::Ignore
+        };
         // `Newline` and `Ignore` are the widget's business; only `Send` is ours.
         action.send |= submit == Submit::Send;
 
@@ -729,6 +741,35 @@ mod tests {
             "Shift+Enter accepted the mention instead of newlining: {text:?}"
         );
         assert!(!action.send, "Shift+Enter must not submit");
+    }
+
+    /// The submit Enter belongs to *this* composer only. A second field that
+    /// holds the focus must keep its own Enter — otherwise the palette on the
+    /// session screen never fires and typing Enter anywhere posts the draft.
+    #[test]
+    fn enter_belongs_to_another_field_while_it_has_the_focus() {
+        let mut harness = Harness::new(SIZE, ThemeChoice::Dark);
+        let mut text = String::new();
+        let mut other = String::new();
+        let other_id = egui::Id::unique("another-field");
+        let mut action = ComposerAction::default();
+        let mut draw = |ui: &mut egui::Ui| {
+            ui.add(egui::TextEdit::singleline(&mut other).id(other_id))
+                .request_focus();
+            let colors = crate::theme::colors(ui.ctx());
+            let frame = Composer::new(&mut text, "build", "model").show(ui, &colors);
+            report(&mut action, frame);
+        };
+
+        harness.settle(&mut draw);
+        harness.type_text("elsewhere", &mut draw);
+        harness.press(egui::Key::Enter, &mut draw);
+
+        assert!(
+            !action.send,
+            "a focused field of someone else's must keep its Enter"
+        );
+        assert_eq!(text, "", "the composer's buffer must be untouched");
     }
 
     #[test]
