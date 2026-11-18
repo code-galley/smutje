@@ -24,13 +24,13 @@ Scope: `docs/ui-design.md` §8 steps 2, 3, 4 and 7, delivered as nine phases (ty
 
 ### Session view (§4.1)
 
-- [ ] **SESSION-01**: User sees live streaming text, tool rows and cards, shell blocks, thinking blocks, todo list and permission prompts, driven by the event stream
-- [ ] **SESSION-02**: Tool calls pair with their results in one derived stream model, including orphan results and compaction placement
-- [ ] **SESSION-03**: Agent prose renders as markdown for the documented subset
+- [x] **SESSION-01**: User sees live streaming text, tool rows and cards, shell blocks, thinking blocks, todo list and permission prompts, driven by the event stream
+- [x] **SESSION-02**: Tool calls pair with their results in one derived stream model, including orphan results and compaction placement
+- [x] **SESSION-03**: Agent prose renders as markdown for the documented subset
 - [ ] **SESSION-04**: User can answer a permission prompt inline, and the answered state survives history reload
 - [ ] **SESSION-05**: Composer supports `@` file mentions, `/` commands for client-local actions, and queues a message while the agent runs with the author shown
-- [ ] **SESSION-06**: The chat header reports real state (`turn N · jj <change>` from the last checkpoint) and never invents activity
-- [ ] **SESSION-07**: The stream sticks to the bottom only when already at the bottom, with a jump-to-latest affordance
+- [x] **SESSION-06**: The chat header reports real state (`turn N · jj <change>` from the last checkpoint) and never invents activity
+- [x] **SESSION-07**: The stream sticks to the bottom only when already at the bottom, with a jump-to-latest affordance
 - [ ] **SESSION-08**: Context panel (Files / Diff / jj log / Todo) and bottom panel (Terminal / Problems) are resizable, collapsible and persisted per device class
 - [ ] **SESSION-09**: The session screen has a frame test over empty, mid-stream and permission-pending states in both themes and at phone width
 
@@ -138,13 +138,13 @@ The research's seven phases were split into nine at roadmap time (granularity `f
 | FOUND-10 | Phase 2 — Routing, layout class and frame-test harness | Complete |
 | FOUND-11 | Phase 2 — Routing, layout class and frame-test harness | Complete |
 | FOUND-12 | Phase 1 — Typography and design tokens | Complete |
-| SESSION-01 | Phase 3 — Session transcript | Pending |
-| SESSION-02 | Phase 3 — Session transcript | Pending |
-| SESSION-03 | Phase 3 — Session transcript | Pending |
+| SESSION-01 | Phase 3 — Session transcript | Complete |
+| SESSION-02 | Phase 3 — Session transcript | Complete |
+| SESSION-03 | Phase 3 — Session transcript | Complete |
 | SESSION-04 | Phase 4 — Session interaction and shell | Pending |
 | SESSION-05 | Phase 4 — Session interaction and shell | Pending |
-| SESSION-06 | Phase 3 — Session transcript | Pending |
-| SESSION-07 | Phase 3 — Session transcript | Pending |
+| SESSION-06 | Phase 3 — Session transcript | Complete |
+| SESSION-07 | Phase 3 — Session transcript | Complete |
 | SESSION-08 | Phase 4 — Session interaction and shell | Pending |
 | SESSION-09 | Phase 4 — Session interaction and shell | Pending |
 | CHAT-01 | Phase 5 — Agent chat focus mode | Pending |

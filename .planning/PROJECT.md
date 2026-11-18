@@ -26,6 +26,7 @@ Pick up the same session on any device and keep working — same conversation, s
 - ✓ Design system step 1: theme tokens, two themes, component library, gallery — existing (`docs/ui-design.md` §8 step 1)
 - ✓ JetBrains Mono NL bundled in three weights plus italic with a documented fallback chain, and a complete colour and spacing token set measured against the 4.5:1 floor in both themes — Phase 1
 - ✓ One router behind a five-route `Screen`, a width-derived Desktop/Compact/Phone panel set at 900/600, one diff parser and painter shared by every consumer, and a headless frame harness that fails a screen drawing nothing — Phase 2
+- ✓ The session transcript reads a live turn from one derived stream model (`chat_stream::items`): tool calls pair with their results, orphan results and compaction markers sit in their real places, agent prose is rendered markdown, the header reports `turn N · jj <change>` only from a real checkpoint, and the view follows only at the bottom — Phase 3
 
 ### Active
 

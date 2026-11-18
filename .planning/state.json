@@ -16,7 +16,7 @@
     {
       "number": "3",
       "name": "Session transcript",
-      "status": "in_progress"
+      "status": "complete"
     },
     {
       "number": "4",
@@ -51,8 +51,8 @@
   ],
   "next": {
     "command": "/gsd-progress --next",
-    "label": "Advance to the next step",
-    "reason": "Phase 3 of 9 · 22% · executing"
+    "label": "Advance to the next step (plan phase 4)",
+    "reason": "Phase 4 of 9 — needs a plan"
   },
-  "updated_at": "2026-11-17T22:12:03.186Z"
+  "updated_at": "2026-11-18T01:03:28.692Z"
 }
