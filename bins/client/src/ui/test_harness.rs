@@ -87,11 +87,27 @@ impl Harness {
         capture.expect("three passes ran")
     }
 
-    /// Delivers `key` on the first pass, then lets focus settle.
+    /// Delivers `key` with `modifiers` on the first pass, then lets focus
+    /// settle.
     ///
     /// Focus lands on the frame *after* the key, so a single pass would read
     /// the previous focus owner.
-    pub fn press(&mut self, key: egui::Key, mut draw: impl FnMut(&mut egui::Ui)) -> Capture {
+    ///
+    /// The modifiers are a parameter because egui matches them *logically*:
+    /// `Modifiers::SHIFT` reaching a widget is a different event from
+    /// `Modifiers::NONE`, so a helper that silently forced `NONE` made
+    /// Shift+Enter — the half of SESSION-05 the composer gets wrong —
+    /// impossible to press at all.
+    ///
+    /// No release event is sent. `consume_key`/`key_pressed` are edge-triggered
+    /// on the press, and adding a release would change the pass semantics every
+    /// existing key test relies on.
+    pub fn press_with(
+        &mut self,
+        key: egui::Key,
+        modifiers: egui::Modifiers,
+        mut draw: impl FnMut(&mut egui::Ui),
+    ) -> Capture {
         let mut capture = None;
         for pass in 0..3 {
             let mut input = Self::input(self.size);
@@ -101,7 +117,7 @@ impl Harness {
                     physical_key: None,
                     pressed: true,
                     repeat: false,
-                    modifiers: egui::Modifiers::NONE,
+                    modifiers,
                 });
             }
             let mut output = self.ctx.run_ui(input, |ui| draw(ui));
@@ -109,6 +125,15 @@ impl Harness {
             capture = Some(capture_frame(&output));
         }
         capture.expect("three passes ran")
+    }
+
+    /// Delivers `key` with `Modifiers::NONE`, then lets focus settle.
+    ///
+    /// The unmodified case of [`Harness::press_with`], kept so the existing
+    /// callers read as "press Enter" rather than "press Enter with no
+    /// modifiers".
+    pub fn press(&mut self, key: egui::Key, draw: impl FnMut(&mut egui::Ui)) -> Capture {
+        self.press_with(key, egui::Modifiers::NONE, draw)
     }
 
     /// Presses the primary button at `pos`, releases it there, then settles.
@@ -146,6 +171,81 @@ impl Harness {
             capture = Some(capture_frame(&output));
         }
         capture.expect("four passes ran")
+    }
+
+    /// Types `text` into the focused field, then lets the frame settle.
+    ///
+    /// One pass carries the text and two settle passes capture what it drew.
+    ///
+    /// **Precondition:** the target field must already hold focus, because
+    /// egui routes `Event::Text` to the focused widget and to nothing else. A
+    /// caller focuses by clicking the field first — `click` ends with a settle,
+    /// so focus has landed by the time this runs.
+    ///
+    /// No per-character key events are synthesised: the composer's behaviour
+    /// under test is the key *decision*, not the text-entry pipeline.
+    pub fn type_text(&mut self, text: &str, mut draw: impl FnMut(&mut egui::Ui)) -> Capture {
+        let mut capture = None;
+        for pass in 0..3 {
+            let mut input = Self::input(self.size);
+            if pass == 0 {
+                input.events.push(egui::Event::Text(text.to_owned()));
+            }
+            let mut output = self.ctx.run_ui(input, |ui| draw(ui));
+            output.textures_delta.clear();
+            capture = Some(capture_frame(&output));
+        }
+        capture.expect("three passes ran")
+    }
+
+    /// Drags the primary button from `from` to `to`, then settles.
+    ///
+    /// Five passes, each with its own reason:
+    ///
+    /// 0. the pointer moves to `from` and presses there — a drag handle must be
+    ///    under the pointer before `interact` reads it, the same rule [`click`](Self::click)
+    ///    documents;
+    /// 1. the pointer moves to the midpoint — a splitter decides its direction
+    ///    from the first movement, and a single jump can be read as a teleport
+    ///    rather than a drag;
+    /// 2. the pointer moves to `to` — this is the frame the new size is
+    ///    computed in;
+    /// 3. the button releases at `to` — releasing anywhere else is what makes
+    ///    the gesture a cancel in some widgets;
+    /// 4. one settle pass captures what the drag drew.
+    ///
+    /// A panel's resize response is read one frame late (`Panel` reads the
+    /// previous frame's response), which is why the release pass plus a settle
+    /// pass is what makes the final size observable in the returned capture.
+    ///
+    /// Proven against the shipped shell's own right-panel splitter by
+    /// `dragging_the_context_panel_changes_where_its_controls_are`; that probe
+    /// is the evidence for using this helper on a real `Panel` rather than
+    /// assuming it.
+    pub fn drag(&mut self, from: Pos2, to: Pos2, mut draw: impl FnMut(&mut egui::Ui)) -> Capture {
+        let midpoint = from + (to - from) * 0.5;
+        let press = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let batches = [
+            vec![egui::Event::PointerMoved(from), press(from, true)],
+            vec![egui::Event::PointerMoved(midpoint)],
+            vec![egui::Event::PointerMoved(to)],
+            vec![press(to, false)],
+            Vec::new(),
+        ];
+        let mut capture = None;
+        for events in batches {
+            let mut input = Self::input(self.size);
+            input.events.extend(events);
+            let mut output = self.ctx.run_ui(input, |ui| draw(ui));
+            output.textures_delta.clear();
+            capture = Some(capture_frame(&output));
+        }
+        capture.expect("five passes ran")
     }
 
     /// Sends a wheel gesture at `pos`, then settles.
@@ -264,9 +364,66 @@ impl Harness {
             ..Default::default()
         }
     }
+
+    /// Presses Tab until the focused node's accessible name is `label`,
+    /// returning the capture that showed it.
+    ///
+    /// One settling pass first gives focus a known starting place. `None`
+    /// after `max_presses` presses: a widget that cannot be reached is the
+    /// defect, so the caller states it rather than the helper looping.
+    ///
+    /// A method rather than a test-module helper so a screen test in another
+    /// module can walk focus to a control without copying the loop.
+    pub fn tab_until_focused(
+        &mut self,
+        label: &str,
+        max_presses: usize,
+        draw: &mut impl FnMut(&mut egui::Ui),
+    ) -> Option<Capture> {
+        let mut capture = self.settle(&mut *draw);
+        if self.focus_label(&capture).as_deref() == Some(label) {
+            return Some(capture);
+        }
+        for _ in 0..max_presses {
+            capture = self.press(egui::Key::Tab, &mut *draw);
+            if self.focus_label(&capture).as_deref() == Some(label) {
+                return Some(capture);
+            }
+        }
+        None
+    }
 }
 
 impl Capture {
+    /// The bounds of the **topmost** node whose accessible name is exactly
+    /// `label`.
+    ///
+    /// The same filter as [`Capture::label_center`]: a node matches when its
+    /// `label` **or** its `value` is the text, because egui files a
+    /// `Role::Label`'s prose under `value` while a button, tab or collapsing
+    /// header keeps it in `label`. The topmost (minimum y) match wins for the
+    /// same reason: the top bar sits above everything else, so a crumb stays
+    /// addressable even when the sidebar paints the same string lower down.
+    ///
+    /// Bounds, not a centre, because the phone tests measure a control's
+    /// height — a helper that returned only a centre would make "is this
+    /// 44 px tall" unanswerable. `None` when the label is absent, so the
+    /// caller's `expect` names the failure.
+    pub fn rect_of(&self, label: &str) -> Option<Rect> {
+        let tree = self.tree.as_ref()?;
+        tree.nodes
+            .iter()
+            .filter(|(_, node)| node.label() == Some(label) || node.value() == Some(label))
+            .filter_map(|(_, node)| node.bounds())
+            .map(|bounds| {
+                Rect::from_min_max(
+                    Pos2::new(bounds.x0 as f32, bounds.y0 as f32),
+                    Pos2::new(bounds.x1 as f32, bounds.y1 as f32),
+                )
+            })
+            .min_by(|left, right| left.min.y.total_cmp(&right.min.y))
+    }
+
     /// The centre of the **topmost** node whose accessible name is exactly
     /// `label`.
     ///
@@ -281,21 +438,13 @@ impl Capture {
     /// text — the sidebar's project row does. `None` when the label is absent,
     /// so the caller's `expect` names the failure.
     ///
+    /// Defined as the centre of [`Capture::rect_of`] so the label-or-value
+    /// filter and the topmost tie-break exist once.
+    ///
     /// egui sets the node bounds from the widget rect in points, so the centre
     /// is a pointer position the harness can click with no scaling.
     pub fn label_center(&self, label: &str) -> Option<Pos2> {
-        let tree = self.tree.as_ref()?;
-        tree.nodes
-            .iter()
-            .filter(|(_, node)| node.label() == Some(label) || node.value() == Some(label))
-            .filter_map(|(_, node)| node.bounds())
-            .map(|bounds| {
-                Pos2::new(
-                    ((bounds.x0 + bounds.x1) * 0.5) as f32,
-                    ((bounds.y0 + bounds.y1) * 0.5) as f32,
-                )
-            })
-            .min_by(|left, right| left.y.total_cmp(&right.y))
+        self.rect_of(label).map(|rect| rect.center())
     }
 
     /// Fails when the frame drew nothing, drew too little text, or lost a
@@ -435,9 +584,11 @@ fn walk(shape: &egui::Shape, text_shapes: &mut usize, texts: &mut BTreeSet<Strin
 
 #[cfg(test)]
 mod tests {
-    use super::{Capture, Harness};
+    use super::Harness;
+    use crate::router::Screen;
     use crate::theme::ThemeChoice;
     use crate::ui::{
+        fixtures,
         primitives::StatusTone,
         sidebar::{Sidebar, SidebarAction, SidebarProject, SidebarSession},
         tabs::Tabs,
@@ -524,6 +675,77 @@ mod tests {
         );
     }
 
+    /// The modifier set reaches the widget: a press that forced
+    /// `Modifiers::NONE` would make Shift+Enter unpressable.
+    ///
+    /// `consume_key` compares the event's modifiers *logically*, so this passes
+    /// only when `press_with` sent SHIFT and fails on the old hardcoded `NONE`.
+    #[test]
+    fn press_with_delivers_the_modifiers() {
+        let mut harness = Harness::new(egui::vec2(1280.0, 720.0), ThemeChoice::Dark);
+        let mut shifted_enter = false;
+        let mut draw = |ui: &mut egui::Ui| {
+            if ui.input_mut(|input| input.consume_key(egui::Modifiers::SHIFT, egui::Key::Enter)) {
+                shifted_enter = true;
+            }
+        };
+
+        harness.press_with(egui::Key::Enter, egui::Modifiers::SHIFT, &mut draw);
+
+        assert!(
+            shifted_enter,
+            "press_with did not deliver Modifiers::SHIFT with the key"
+        );
+    }
+
+    /// `rect_of` consults `label` *and* `value`, and keeps the topmost match.
+    ///
+    /// The horizontal row is centred in the 24 px interact height, so the
+    /// button (full height) starts above the label even though the label is
+    /// added first. A `rect_of` that looked only at `label()`, or that took the
+    /// first match instead of the topmost, would return the label's shorter
+    /// rect and fail the height comparison.
+    #[test]
+    fn rect_of_keeps_the_topmost_match_and_label_center_follows_it() {
+        let size = egui::vec2(1440.0, 900.0);
+        let mixed = Harness::render_with(size, ThemeChoice::Dark, |ui| {
+            ui.horizontal(|ui| {
+                ui.label("alpha");
+                let _ = ui.button("alpha");
+            });
+        });
+        let rect = mixed.rect_of("alpha").expect("no node named alpha");
+        let center = mixed.label_center("alpha").expect("no centre for alpha");
+        assert_eq!(
+            center,
+            rect.center(),
+            "label_center is not the centre of rect_of's rectangle"
+        );
+
+        let button = Harness::render_with(size, ThemeChoice::Dark, |ui| {
+            let _ = ui.button("alpha");
+        })
+        .rect_of("alpha")
+        .expect("the button alone is not addressable");
+        let label = Harness::render_with(size, ThemeChoice::Dark, |ui| {
+            ui.label("alpha");
+        })
+        .rect_of("alpha")
+        .expect("the label alone is not addressable");
+
+        assert!(
+            button.height() > label.height(),
+            "the button and the label are the same height, so this test cannot tell them apart"
+        );
+        assert!(
+            (rect.height() - button.height()).abs() < 0.5,
+            "rect_of returned a {:.1} px rect; the topmost match is the {:.1} px button, not the {:.1} px label",
+            rect.height(),
+            button.height(),
+            label.height()
+        );
+    }
+
     /// Every interactive node the gallery paints announces a role and a name.
     ///
     /// Both themes: a palette swap must not change the metadata.
@@ -558,31 +780,6 @@ mod tests {
             let _ = response;
         })
         .assert_controls_are_labelled("anonymous");
-    }
-
-    /// Presses Tab until the focused node's accessible name is `label`,
-    /// returning the capture that showed it.
-    ///
-    /// One settling pass first gives focus a known starting place. `None`
-    /// after `max_presses` presses: a widget that cannot be reached is the
-    /// defect, so the caller states it rather than the helper looping.
-    fn tab_until_focused(
-        harness: &mut Harness,
-        label: &str,
-        max_presses: usize,
-        draw: &mut impl FnMut(&mut egui::Ui),
-    ) -> Option<Capture> {
-        let mut capture = harness.settle(&mut *draw);
-        if harness.focus_label(&capture).as_deref() == Some(label) {
-            return Some(capture);
-        }
-        for _ in 0..max_presses {
-            capture = harness.press(egui::Key::Tab, &mut *draw);
-            if harness.focus_label(&capture).as_deref() == Some(label) {
-                return Some(capture);
-            }
-        }
-        None
     }
 
     /// FOUND-09's first roadmap-named case: the icon-only `+` in the sidebar
@@ -629,7 +826,9 @@ mod tests {
         };
 
         assert!(
-            tab_until_focused(&mut harness, "New project", 12, &mut draw).is_some(),
+            harness
+                .tab_until_focused("New project", 12, &mut draw)
+                .is_some(),
             "the '+' control is not reachable by Tab"
         );
         harness.press(egui::Key::Enter, &mut draw);
@@ -651,7 +850,7 @@ mod tests {
         };
 
         assert!(
-            tab_until_focused(&mut harness, "Diff", 8, &mut draw).is_some(),
+            harness.tab_until_focused("Diff", 8, &mut draw).is_some(),
             "the 'Diff' tab is not reachable by Tab"
         );
         harness.press(egui::Key::Enter, &mut draw);
@@ -669,8 +868,78 @@ mod tests {
         };
 
         assert!(
-            tab_until_focused(&mut harness, "no such label", 4, &mut draw).is_none(),
+            harness
+                .tab_until_focused("no such label", 4, &mut draw)
+                .is_none(),
             "Tab landed on a label that is not on the surface"
+        );
+    }
+
+    /// `type_text` reaches the focused field and nowhere else.
+    ///
+    /// Focus is granted by the widget itself here rather than by a click: a
+    /// bare `TextEdit` has no accessible name to click, and the precondition
+    /// under test is "already focused", not "focusable".
+    #[test]
+    fn type_text_reaches_the_focused_field() {
+        let mut harness = Harness::new(egui::vec2(1280.0, 720.0), ThemeChoice::Dark);
+        let mut text = String::new();
+        let id = egui::Id::unique("type-text-probe");
+        {
+            let mut draw = |ui: &mut egui::Ui| {
+                let response = ui.add(egui::TextEdit::singleline(&mut text).id(id));
+                if !response.has_focus() {
+                    response.request_focus();
+                }
+            };
+            harness.settle(&mut draw);
+            assert!(
+                harness.ctx.memory(|memory| memory.has_focus(id)),
+                "the probe field never took focus, so the type_text pass would prove nothing"
+            );
+            harness.type_text("hello", &mut draw);
+        }
+
+        assert_eq!(text, "hello", "type_text did not reach the focused field");
+    }
+
+    /// The drag probe: `drag` must move the shipped shell's **own** right-panel
+    /// splitter, not only a test widget.
+    ///
+    /// The splitter is the panel's left edge, one `space::P12` inner margin to
+    /// the left of the first chip it paints. Dragging it 80 px left must move
+    /// the chip by most of that distance; a frame that lost the panel entirely
+    /// must not pass by vanishing, so the chip is required to still exist after
+    /// the drag.
+    ///
+    /// Plan 07's panel-size test depends on this result: a passing probe means
+    /// a resize can be driven through `drag`; a failing one means that test
+    /// must inject `egui::PanelState` through `insert_persisted` instead, and
+    /// this probe is deleted rather than weakened.
+    #[test]
+    fn dragging_the_context_panel_changes_where_its_controls_are() {
+        let size = egui::vec2(1440.0, 900.0);
+        let mut app = fixtures::mid_stream().app();
+        app.router.go(Screen::Session);
+        let mut harness = Harness::new(size, ThemeChoice::Dark);
+
+        let before = harness.settle(|ui| app.frame_ui(ui));
+        let chip = before
+            .rect_of("FILES")
+            .expect("the right panel's FILES tab is not in the frame");
+        let from = egui::pos2(chip.min.x - crate::theme::space::P12, chip.center().y);
+        let to = from - egui::vec2(80.0, 0.0);
+
+        let after = harness.drag(from, to, |ui| app.frame_ui(ui));
+        let moved = after
+            .rect_of("FILES")
+            .expect("the right panel vanished during the drag");
+
+        assert!(
+            moved.min.x <= chip.min.x - 40.0,
+            "the right panel's splitter did not follow the drag: FILES moved from x={:.1} to x={:.1}",
+            chip.min.x,
+            moved.min.x
         );
     }
 }

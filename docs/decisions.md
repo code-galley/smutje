@@ -1488,3 +1488,32 @@ list of settled cards lives in `SessionState` rather than in a toast.
   component from `PermissionPrompt.choices`; compact keeps the first allowing
   and the first denying entry *from that list*, so a phone prompt cannot offer a
   grant the server never asked for.
+
+## 2026-11-18 — The frame harness can press modifiers, type, drag and measure
+
+SESSION-09 / Wave 0: the four capabilities every later Phase-4 assertion needs,
+and the probe result the panel plan depends on.
+
+- **`press_with` is the one implementation and `press` is its `NONE` case.**
+  egui matches modifiers *logically*, so the old hardcoded `Modifiers::NONE`
+  made Shift+Enter impossible to press — exactly the half of SESSION-05 the
+  composer gets wrong. The pass count stays three (focus lands on the frame
+  after the key) and no release event is sent, because `consume_key` /
+  `key_pressed` are edge-triggered on the press.
+- **`rect_of` is the primitive; `label_center` is its centre.** The
+  label-or-value filter and the topmost tie-break exist once. Bounds rather
+  than a centre is what makes "≥ 44 px tall" and "above the status bar"
+  assertions instead of estimates.
+- **`tab_until_focused` is a `Harness` method.** Screen tests in other modules
+  need the walk; the alternative was copying a loop per module.
+- **`drag` is proven against the shipped right panel.** The probe renders
+  `mid_stream` at 1440×900, drags the real `Panel::right` splitter 80 px and
+  asserts the `FILES` chip moved by most of it and still exists. Plan 07 can
+  therefore drive a resize through `drag`; the `egui::PanelState` /
+  `insert_persisted` injection was the fallback and is not needed. `drag`
+  itself is five passes (press → midpoint → target → release → settle)
+  because a panel reads the previous frame's resize response.
+- **`type_text` sends one `Event::Text` pass into the already-focused field.**
+  Per-character key synthesis would test egui's text pipeline rather than the
+  composer's key decision; the focused-field precondition is documented and
+  covered by a probe that fails if the text goes nowhere.
