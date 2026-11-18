@@ -25,10 +25,10 @@ use smutje_protocol::{
 use crate::{
     router::{LayoutClass, Screen},
     state::{BottomTab, EditorTabState, MobileTab},
-    theme::ThemeChoice,
+    theme::{ThemeChoice, size, space},
     ui::{
         fixtures::{self, Fixture},
-        test_harness::{self, Harness},
+        test_harness::{self, Capture, Harness},
     },
 };
 
@@ -973,4 +973,291 @@ fn the_problems_list_is_wired_to_the_open_tabs() {
         1,
         &["crates/sync/src/push.rs:12 · mismatched types"],
     );
+}
+
+/// The phone size every SESSION-09 assertion runs at.
+const PHONE: egui::Vec2 = egui::vec2(390.0, 844.0);
+
+/// The composer's own rect: its `TextInput`, the node the send path keys on.
+///
+/// Panics with the case name when it is absent, so an absent control fails by
+/// name rather than by comparing two defaults (`Capture::rect_of` returns
+/// `None` for an absent label).
+fn composer_rect(capture: &Capture, case: &str) -> egui::Rect {
+    capture.rect_of("Message").unwrap_or_else(|| {
+        panic!(
+            "{case}: the composer's TextInput (\"Message\") is not in the frame: {:?}",
+            capture.texts
+        )
+    })
+}
+
+/// Every interactive node the tree reports, with its reported bounds.
+///
+/// The predicate is the label gate's (`is_input(role) || role == Role::Unknown`),
+/// so an anonymous custom rect cannot slip out of the walk, and the only
+/// exemptions are `ScrollBar` and `Splitter` **by name** — Pitfall 7's failure
+/// mode is a walk that also drops what it cannot measure and then reports
+/// success while every button is 24 px.
+fn phone_targets(capture: &Capture) -> Vec<(String, egui::Rect)> {
+    let tree = capture.tree.as_ref().unwrap_or_else(|| {
+        panic!(
+            "no accesskit tree — Context::enable_accesskit() must run before the asserted passes"
+        )
+    });
+    tree.nodes
+        .iter()
+        .filter(|(_, node)| {
+            !matches!(node.role(), egui::Role::ScrollBar | egui::Role::Splitter)
+                && (egui::accessibility::is_input(node.role())
+                    || node.role() == egui::Role::Unknown)
+        })
+        .filter_map(|(id, node)| {
+            let bounds = node.bounds()?;
+            let rect = egui::Rect::from_min_max(
+                egui::pos2(bounds.x0 as f32, bounds.y0 as f32),
+                egui::pos2(bounds.x1 as f32, bounds.y1 as f32),
+            );
+            let name = node
+                .label()
+                .or_else(|| node.value())
+                .unwrap_or("<unnamed>")
+                .to_owned();
+            Some((format!("{id:?} — role {:?}, {name:?}", node.role()), rect))
+        })
+        .collect()
+}
+
+/// SESSION-09 / T-04-24: every interactive node at 390×844 is ≥44 px tall.
+///
+/// The walk runs over the widest control set (`permission_pending`: header,
+/// prompt buttons, composer) and then over the Sessions tab (the sidebar's two
+/// controls), in both themes — a palette swap must not change geometry.
+///
+/// **Non-vacuity is part of the assertion.** Each pass demands a minimum number
+/// of *checked* nodes, because the failure Pitfall 7 names is a walk that
+/// silently measures nothing and reports success. The floors are set just below
+/// the counts measured at the time of writing (**22** on Chat, **16** on
+/// Sessions), so an unrelated row leaving the viewport does not make the test
+/// flaky while a tree that collapsed still falls far below them.
+#[test]
+fn every_phone_hit_target_meets_the_touch_floor() {
+    // Chat tab: the widest control set the phone can paint.
+    for theme in [ThemeChoice::Dark, ThemeChoice::Light] {
+        let case = format!("permission_pending Session Chat 390×844 {theme:?}");
+        let capture = Harness::render(
+            &fixtures::permission_pending(),
+            Screen::Session,
+            PHONE,
+            theme,
+        );
+        assert_phone_floor(&capture, &case, 20, 22);
+
+        // Sessions tab: the sidebar, whose two controls task 2 fixed.
+        let mut app = fixtures::permission_pending().app();
+        app.router.go(Screen::Session);
+        app.mobile_tab = MobileTab::Sessions;
+        let case = format!("permission_pending Session Sessions 390×844 {theme:?}");
+        let capture = Harness::render_with(PHONE, theme, |ui| app.frame_ui(ui));
+        assert_phone_floor(&capture, &case, 14, 16);
+    }
+}
+
+/// The walk itself, shared by the Chat and Sessions passes.
+fn assert_phone_floor(capture: &Capture, case: &str, min_checked: usize, measured: usize) {
+    let targets = phone_targets(capture);
+    let checked = targets.len();
+    let offenders: Vec<String> = targets
+        .iter()
+        .filter(|(_, rect)| rect.height() < size::TOUCH_TARGET - 0.5)
+        .map(|(name, rect)| format!("{name}: {:.1} px tall", rect.height()))
+        .collect();
+
+    assert!(
+        checked >= min_checked,
+        "{case}: the walk checked only {checked} nodes, below its {min_checked} floor \
+         ({measured} at the time of writing) — a walk that measures nothing passes vacuously \
+         (Pitfall 7)"
+    );
+    assert!(
+        offenders.is_empty(),
+        "{case}: {} interactive node(s) are below the {} px touch floor:\n{}",
+        offenders.len(),
+        size::TOUCH_TARGET,
+        offenders.join("\n")
+    );
+}
+
+/// SESSION-09 / T-04-25: the composer sits above the whole bottom chrome.
+///
+/// The phone shell mounts **two** bottom bars — `smutje-mobile-tabs` at
+/// `TOUCH_TARGET + P24` and `smutje-status` at `TOUCH_TARGET` — so a bound of
+/// `844 - TOUCH_TARGET` would pass a composer sitting *under* the tab strip,
+/// which is exactly the overlap the criterion forbids. Two bounds are asserted:
+/// the tab strip's own reported rect (geometric, follows the bar wherever a
+/// later change puts it) and the arithmetic derived from the two mounted heights
+/// plus the spacing token (so a chrome change moves both sides).
+#[test]
+fn the_composer_sits_above_the_chrome() {
+    for theme in [ThemeChoice::Dark, ThemeChoice::Light] {
+        let case = format!("permission_pending Session Chat 390×844 {theme:?}");
+        let capture = Harness::render(
+            &fixtures::permission_pending(),
+            Screen::Session,
+            PHONE,
+            theme,
+        );
+        assert!(
+            capture.tree.is_some(),
+            "{case}: no accesskit tree — Context::enable_accesskit() must run before the asserted passes"
+        );
+        let composer = composer_rect(&capture, &case);
+        let chat_tab = capture.rect_of("Chat").unwrap_or_else(|| {
+            panic!(
+                "{case}: the mobile tab bar's Chat button is not in the frame: {:?}",
+                capture.texts
+            )
+        });
+        let strip_top = chat_tab.bottom() - chat_tab.height();
+        let arithmetic = PHONE.y - (size::TOUCH_TARGET + space::P24) - size::TOUCH_TARGET;
+        assert!(
+            composer.bottom() <= strip_top,
+            "{case}: the composer's bottom is {:.1}, below the tab strip's top {strip_top:.1} \
+             (composer {composer:?}, strip {chat_tab:?})",
+            composer.bottom()
+        );
+        assert!(
+            composer.bottom() <= arithmetic,
+            "{case}: the composer's bottom is {:.1}, past the arithmetic bound {arithmetic:.1} \
+             (844 − (TOUCH_TARGET + P24) − TOUCH_TARGET)",
+            composer.bottom()
+        );
+    }
+}
+
+/// SESSION-09 / T-04-25: nothing sits on top of the composer.
+///
+/// AccessKit is a flat node list with no reliable parent chain to walk, so
+/// "ancestor" is read geometrically: a node whose rect *contains* the
+/// composer's rect is a wrapping container and legitimately overlaps, and the
+/// composer's own node is excluded by identity. Everything else is asserted —
+/// including a control *smaller* than the composer, which is exactly the "a
+/// button floating over the input" defect, so the documented narrowing is not
+/// used. The composer's SEND button sits below the input's rect rather than
+/// inside it, so it is not excluded by containment and does not intersect.
+///
+/// The overlay half is the reason this test exists: the jump-to-latest control
+/// is placed with a hand-computed rect, and task 2 moved it up by 16 px. A long
+/// transcript is wheeled away from the bottom to mount it, then measured
+/// against the same composer rect.
+///
+/// Honest limit: the overlay is anchored to the scroll viewport, so it sits
+/// ~51 px above the input's rect on this chrome — a 16 px slip lands inside the
+/// transcript rather than on the input, and this assertion would not see it.
+/// What it does see is any control whose rect actually reaches the input
+/// (proved by placing the overlay on it), which is the defect the criterion
+/// names.
+#[test]
+fn nothing_overlaps_the_composer() {
+    for theme in [ThemeChoice::Dark, ThemeChoice::Light] {
+        let case = format!("permission_pending Session Chat 390×844 {theme:?}");
+        let capture = Harness::render(
+            &fixtures::permission_pending(),
+            Screen::Session,
+            PHONE,
+            theme,
+        );
+        assert!(
+            capture.tree.is_some(),
+            "{case}: no accesskit tree — Context::enable_accesskit() must run before the asserted passes"
+        );
+        let composer = composer_rect(&capture, &case);
+        assert_clear_of_composer(&capture, composer, &case);
+
+        // The same assertion with the jump-to-latest overlay mounted: wheel
+        // toward earlier content so the transcript is no longer at the bottom.
+        let mut app = fixtures::long_transcript().app();
+        app.router.go(Screen::Session);
+        let mut harness = Harness::new(PHONE, theme);
+        // One settling pass first: the scroll area only consumes a wheel whose
+        // pointer is over a rect it has already laid out, so the delta sent on a
+        // fresh harness's first pass is dropped.
+        harness.settle(|ui| app.frame_ui(ui));
+        let case = format!("long_transcript Session Chat 390×844 {theme:?} scrolled");
+        let capture = harness.wheel(
+            egui::pos2(PHONE.x * 0.5, PHONE.y * 0.4),
+            egui::vec2(0.0, 400.0),
+            |ui| app.frame_ui(ui),
+        );
+        let composer = composer_rect(&capture, &case);
+        let overlay = capture.rect_of("↓ latest").unwrap_or_else(|| {
+            panic!(
+                "{case}: the jump-to-latest overlay is not in the frame although the transcript \
+                 was scrolled: {:?}",
+                capture.texts
+            )
+        });
+        assert!(
+            overlay.bottom() <= composer.top(),
+            "{case}: the jump-to-latest overlay ({overlay:?}) sits on the composer ({composer:?})"
+        );
+        assert_clear_of_composer(&capture, composer, &case);
+    }
+}
+
+/// The no-overlap assertion, over `capture` and `composer`.
+fn assert_clear_of_composer(capture: &Capture, composer: egui::Rect, case: &str) {
+    let overlapping: Vec<String> = phone_targets(capture)
+        .into_iter()
+        .filter(|(_, rect)| !rect.contains_rect(composer) && *rect != composer)
+        .filter(|(_, rect)| rect.intersects(composer))
+        .map(|(name, rect)| format!("{name}: {rect:?}"))
+        .collect();
+    assert!(
+        overlapping.is_empty(),
+        "{case}: {} interactive node(s) overlap the composer ({composer:?}):\n{}",
+        overlapping.len(),
+        overlapping.join("\n")
+    );
+}
+
+/// SESSION-09 / T-04-27: the phone's glyph controls are named by words.
+///
+/// A glyph is not an accessible name. The four controls this plan touches are
+/// two `↻` and the sidebar's `+`; the terminal tab strip's `×`/`+` carry the
+/// same treatment but no fixture mounts a terminal, so they are covered by the
+/// code and the walk rather than here. Each assertion is an `expect`-style
+/// lookup, so a control that lost its name fails with the name it lost rather
+/// than with a bare inequality.
+#[test]
+fn the_phone_glyph_controls_are_named_by_words() {
+    let capture = Harness::render(
+        &fixtures::permission_pending(),
+        Screen::Session,
+        PHONE,
+        ThemeChoice::Dark,
+    );
+    for label in ["Reconnect", "Reload messages"] {
+        assert!(
+            capture.rect_of(label).is_some(),
+            "the session header's {label:?} control has no such accessible name: {:?}",
+            capture.texts
+        );
+    }
+    assert!(
+        capture.rect_of("↻").is_none(),
+        "a header button is still announced by its glyph"
+    );
+
+    let mut app = fixtures::permission_pending().app();
+    app.router.go(Screen::Session);
+    app.mobile_tab = MobileTab::Sessions;
+    let capture = Harness::render_with(PHONE, ThemeChoice::Dark, |ui| app.frame_ui(ui));
+    for label in ["New project", "+ New session"] {
+        assert!(
+            capture.rect_of(label).is_some(),
+            "the sidebar's {label:?} control has no such accessible name: {:?}",
+            capture.texts
+        );
+    }
 }
