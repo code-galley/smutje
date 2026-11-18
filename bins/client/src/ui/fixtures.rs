@@ -188,6 +188,19 @@ pub fn idle_finished() -> Fixture {
     }
 }
 
+/// [`mid_stream`] with enough extra turns that the transcript overflows a
+/// tall viewport.
+///
+/// `mid_stream` is too short: at 900 px its rows fit, so a wheel test on it
+/// would pass without scrolling anything. The extra messages are one short
+/// text line each, alternating role, so the count is the only thing that grows.
+pub fn long_transcript() -> Fixture {
+    Fixture {
+        name: "long_transcript",
+        seed: seed_long_transcript,
+    }
+}
+
 /// Seeds an authed account with no project or session selected.
 fn seed_empty(app: &mut ClientApp) {
     app.persisted.token = "fixture".to_owned();
@@ -314,6 +327,75 @@ fn seed_mid_stream(app: &mut ClientApp) {
             created_at: at(2),
         },
     ];
+}
+
+/// Seeds [`seed_mid_stream`] plus enough alternating turns to overflow a tall
+/// viewport.
+///
+/// The ids are drawn from a disjoint range (≥ 1000) so they cannot collide with
+/// the ones `seed_mid_stream` uses, and the timestamps continue ascending from
+/// its last message — the transcript's ordering assertions depend on both.
+fn seed_long_transcript(app: &mut ClientApp) {
+    seed_mid_stream(app);
+    let Some(session_id) = app.selected_session else {
+        return;
+    };
+    let base = app
+        .session
+        .messages
+        .last()
+        .map_or_else(Utc::now, |message| message.created_at);
+    for n in 0..24u128 {
+        let role = if n % 2 == 0 {
+            MessageRole::User
+        } else {
+            MessageRole::Assistant
+        };
+        app.session.messages.push(Message {
+            id: MessageId::from_uuid(uuid::Uuid::from_u128(1000 + n)),
+            session_id,
+            role,
+            parts: vec![Part::Text {
+                id: PartId::from_uuid(uuid::Uuid::from_u128(2000 + n)),
+                text: format!("note {n}"),
+            }],
+            author: None,
+            created_at: base + Duration::seconds(n as i64 + 1),
+        });
+    }
+}
+
+/// Two separate apps, each with its own session, for the isolation test.
+///
+/// Both start from [`mid_stream`]; the second is re-keyed to a fresh
+/// [`SessionId`] everywhere the session view reads one, so every salted id it
+/// derives — composer focus, transcript offset, mention popup state — differs
+/// by construction. Without the re-key both apps would derive the *same* ids
+/// and the test could not tell an isolation failure from a shared fixture.
+pub fn two_session_apps() -> (ClientApp, ClientApp) {
+    two_session_apps_from(&mid_stream())
+}
+
+/// [`two_session_apps`] over an arbitrary fixture.
+///
+/// The scroll half of the isolation test needs [`long_transcript`] in both
+/// apps: the wheel has nowhere to go unless the content overflows.
+pub fn two_session_apps_from(fixture: &Fixture) -> (ClientApp, ClientApp) {
+    let first = fixture.app();
+    let mut second = fixture.app();
+
+    let second_id = SessionId::from_uuid(uuid::Uuid::from_u128(0x5eed_0002));
+    for session in &mut second.sessions {
+        session.id = second_id;
+    }
+    if let Some(session) = second.session.session.as_mut() {
+        session.id = second_id;
+    }
+    for message in &mut second.session.messages {
+        message.session_id = second_id;
+    }
+    second.selected_session = Some(second_id);
+    (first, second)
 }
 
 /// Seeds [`seed_mid_stream`] plus one message queued while the turn runs.
@@ -556,8 +638,9 @@ mod tests {
     use crate::app::ClientApp;
 
     use super::{
-        checkpointed, compacted, diff_card, empty, idle_finished, mid_stream, orphan_result,
-        permission_pending, permission_resolved, projects, queued_message, settings,
+        checkpointed, compacted, diff_card, empty, idle_finished, long_transcript, mid_stream,
+        orphan_result, permission_pending, permission_resolved, projects, queued_message, settings,
+        two_session_apps,
     };
 
     /// Every fixture builds a shell the app believes is signed in, so no screen
@@ -577,6 +660,7 @@ mod tests {
             checkpointed(),
             idle_finished(),
             queued_message(),
+            long_transcript(),
         ] {
             assert!(
                 fixture.app().is_authed(),
@@ -584,6 +668,56 @@ mod tests {
                 fixture.name
             );
         }
+    }
+
+    /// The long transcript must be tall enough that a 390-point viewport cannot
+    /// show it all: the two-screen scroll test would otherwise pass without
+    /// scrolling anything, and a wheel assertion on a non-overflowing area is
+    /// vacuous.
+    #[test]
+    fn the_long_transcript_overflows_a_tall_viewport() {
+        let app = long_transcript().app();
+        assert!(
+            app.session.messages.len() >= 20,
+            "long_transcript must carry at least 20 messages so a 390-tall \
+             viewport cannot show them all, got {}",
+            app.session.messages.len()
+        );
+    }
+
+    /// The two apps must not share a session id: every salted id in the session
+    /// view is derived from it, so a shared id would make the isolation test
+    /// unable to tell a collision from a coincidence.
+    #[test]
+    fn two_session_apps_use_two_ids() {
+        let (first, second) = two_session_apps();
+        assert_ne!(
+            first.selected_session, second.selected_session,
+            "the second app must be re-keyed to its own session"
+        );
+        let first_id = first
+            .selected_session
+            .expect("the first app selects a session");
+        let second_id = second
+            .selected_session
+            .expect("the second app selects a session");
+        assert!(
+            second
+                .session
+                .messages
+                .iter()
+                .all(|message| message.session_id == second_id),
+            "the second app's messages must carry its own session id"
+        );
+        assert!(
+            second
+                .session
+                .session
+                .as_ref()
+                .is_none_or(|session| session.id == second_id),
+            "the second app's metadata must name its own session"
+        );
+        assert_ne!(first_id, second_id);
     }
 
     /// The queued fixture must hold a queue **and** a running session: a queue
