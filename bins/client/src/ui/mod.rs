@@ -497,6 +497,68 @@ mod discipline {
         );
     }
 
+    /// The identifier plan 04-05 replaced, split so this file carries no whole
+    /// needle.
+    ///
+    /// The single bool could not say *which* composer it meant: with two
+    /// mounted session screens the last writer won, and both composers could
+    /// take focus in the same frame. `FocusTarget`/`FocusRequest` is the
+    /// replacement, and this scan is what keeps the old shape from returning —
+    /// Phase 5 mounts the same composer twice and would reintroduce it first.
+    fn retired_focus_needle() -> String {
+        concat!("focus_", "composer").to_owned()
+    }
+
+    /// SESSION-05 / T-04-15: nothing under `src/` carries the retired focus bool.
+    ///
+    /// Rooted at `src/`, not `src/ui/`: four of the seven former writers lived
+    /// outside `ui/` (`app.rs`, `ui_terminal.rs`, `ui_editor.rs`, `ui_main.rs`),
+    /// so a `ui/`-rooted walk would miss most of the surface this replaced.
+    ///
+    /// The test's own name spells the needle differently on purpose: this
+    /// module lives inside the tree it walks, so a name carrying the whole
+    /// identifier would trip the self-match gate below and the scan could
+    /// never pass on a compliant tree.
+    #[test]
+    fn no_retired_focus_bool_left() {
+        let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let needle = retired_focus_needle();
+
+        // Self-match gate: this module lives inside the tree it walks, so its
+        // own source must carry zero whole needles.
+        let scan_source =
+            std::fs::read_to_string(src.join("ui").join("mod.rs")).expect("read ui/mod.rs");
+        assert_eq!(
+            scan_source.matches(&needle).count(),
+            0,
+            "the scan's own source must not contain the needle it searches for"
+        );
+
+        let mut visited = 0usize;
+        let mut offenders = Vec::new();
+        for file in rs_files_under(&src) {
+            visited += 1;
+            let source = std::fs::read_to_string(&file)
+                .unwrap_or_else(|err| panic!("read {}: {err}", file.display()));
+            for (index, line) in source.lines().enumerate() {
+                if line.contains(&needle) {
+                    offenders.push(format!("{}:{}: {}", file.display(), index + 1, line.trim()));
+                }
+            }
+        }
+        assert!(
+            visited > 20,
+            "the source walk visited only {visited} .rs files under src/ — the root \
+             is wrong, so an empty offender list would prove nothing"
+        );
+        assert!(
+            offenders.is_empty(),
+            "focus is a one-shot `FocusRequest` with a target now; a single \
+             composer bool cannot say which mounted view it means (T-04-15):\n{}",
+            offenders.join("\n")
+        );
+    }
+
     /// The retired module's path, split so this file carries no whole needle.
     ///
     /// D-34: the module itself is gone, and FOUND-11's "migrated rather than

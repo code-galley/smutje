@@ -15,7 +15,7 @@ use smutje_protocol::{
 };
 
 use crate::{
-    app::ClientApp,
+    app::{ClientApp, FocusTarget},
     editor_util,
     state::{CompletionPopup, ContextTab, HoverPopup, LocationKind, LocationsPopup, MobileTab},
     task, theme,
@@ -756,7 +756,7 @@ impl ClientApp {
             self.composer.push_str("\n\n");
         }
         self.composer.push_str(&text);
-        self.focus_composer = true;
+        self.request_focus(FocusTarget::SessionComposer);
         self.mobile_tab = MobileTab::Chat;
     }
 

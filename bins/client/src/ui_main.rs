@@ -8,7 +8,7 @@ use egui::{
 use smutje_protocol::{CreateProjectRequest, CreateSessionRequest, Project, ProjectId, SessionId};
 
 use crate::{
-    app::ClientApp,
+    app::{ClientApp, FocusTarget},
     reducer::short_time,
     router::{LayoutClass, Screen},
     state::{ConnectionState, ContextTab, Dialog, MobileTab, NewProjectForm, NewSessionForm},
@@ -1398,7 +1398,7 @@ impl ClientApp {
             PaletteActionKind::Refresh => self.refresh_current(ctx),
             PaletteActionKind::FocusInput => {
                 self.mobile_tab = MobileTab::Chat;
-                self.focus_composer = true;
+                self.request_focus(FocusTarget::SessionComposer);
             }
             PaletteActionKind::Files => {
                 self.right_tab = ContextTab::Files;

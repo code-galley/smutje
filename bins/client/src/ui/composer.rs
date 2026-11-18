@@ -45,6 +45,11 @@ pub struct Composer<'a> {
     enabled: bool,
     /// The session this composer writes to; the only input to its id.
     session: Option<SessionId>,
+    /// Take keyboard focus on this frame.
+    ///
+    /// The caller consumes the app's one-shot request and hands the answer
+    /// here, so the widget never learns about `ClientApp`.
+    focus: bool,
     /// Mention candidates: the project paths this client has loaded.
     suggestions: &'a [String],
     /// The client-local `/` commands.
@@ -63,6 +68,7 @@ impl<'a> Composer<'a> {
             prompt_style: false,
             enabled: true,
             session: None,
+            focus: false,
             suggestions: &[],
             slash: &[],
         }
@@ -102,6 +108,16 @@ impl<'a> Composer<'a> {
         self
     }
 
+    /// Take keyboard focus on this frame.
+    ///
+    /// The caller consumes the app's one-shot focus request and hands the
+    /// answer here, so the widget does not know about `ClientApp`.
+    #[must_use]
+    pub const fn focus(mut self, focus: bool) -> Self {
+        self.focus = focus;
+        self
+    }
+
     /// The `@` mention candidates.
     ///
     /// Empty by default, so the gallery and every caller that has no loaded
@@ -131,6 +147,7 @@ impl<'a> Composer<'a> {
             prompt_style,
             enabled,
             session,
+            focus,
             suggestions,
             slash,
         } = self;
@@ -202,6 +219,12 @@ impl<'a> Composer<'a> {
                             |query| suggestions_for(query, suggestions, slash),
                         );
                     mention_open = out.is_open;
+                    // The caller has already consumed the app's one-shot focus
+                    // request; handing the answer in keeps this widget ignorant
+                    // of `ClientApp` and of which screen mounted it.
+                    if focus {
+                        out.text_edit.response.request_focus();
+                    }
                     out.text_edit.response.widget_info(|| {
                         egui::WidgetInfo::labeled(egui::Role::TextInput, enabled, "Message")
                     });
