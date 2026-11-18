@@ -843,13 +843,11 @@ fn a_dragged_size_is_persisted_and_reopened() {
         "the write-back must mark the blob dirty, or persist_if_dirty never reaches disk"
     );
 
-    // Relaunch: a fresh app, the dragged blob, no PanelState cache.
+    // Relaunch: a fresh app, the dragged blob, no PanelState cache. The open
+    // flag comes from the blob too, via the first-frame seeding path.
     let mut relaunched = fixtures::mid_stream().app();
     relaunched.router.go(Screen::Session);
     relaunched.persisted = app.persisted.clone();
-    // The open flag is not seeded from the blob yet (task 2 does that), so the
-    // panel is opened explicitly here; the size under test is the dragged one.
-    relaunched.terminal.open = true;
     let capture = Harness::render_with(size, theme, |ui| relaunched.frame_ui(ui));
     let reopened_composer = capture
         .rect_of("Message")
@@ -860,5 +858,34 @@ fn a_dragged_size_is_persisted_and_reopened() {
         reopened_composer <= before_composer - 30.0,
         "the relaunched shell opened at the old height: the composer is at \
          {reopened_composer:.1} px, was {before_composer:.1} px before a 50 px drag"
+    );
+}
+
+/// SESSION-08: a collapsed context panel is not mounted at Desktop, and an open
+/// one is.
+///
+/// The negative half asserts the absence of the panel's **tab strip** (`FILES`),
+/// not of a body string: a culled body would pass a body assertion and still
+/// leave the panel mounted. Both apps take their flag from `Persisted`, so this
+/// also proves the first-frame read reaches the mount decision.
+#[test]
+fn a_collapsed_panel_is_not_mounted() {
+    let size = egui::vec2(1440.0, 900.0);
+    let theme = ThemeChoice::Dark;
+
+    let mut open = fixtures::mid_stream().app();
+    open.router.go(Screen::Session);
+    open.persisted.panels.desktop.right_open = true;
+    let open = Harness::render_with(size, theme, |ui| open.frame_ui(ui));
+    open.assert_drew("context panel open at Desktop", 1, &["FILES"]);
+
+    let mut collapsed = fixtures::mid_stream().app();
+    collapsed.router.go(Screen::Session);
+    collapsed.persisted.panels.desktop.right_open = false;
+    let collapsed = Harness::render_with(size, theme, |ui| collapsed.frame_ui(ui));
+    assert!(
+        !collapsed.texts.iter().any(|text| text.contains("FILES")),
+        "a collapsed context panel must not be mounted at Desktop: {:?}",
+        collapsed.texts
     );
 }

@@ -43,6 +43,7 @@ impl ClientApp {
         // dragged a panel and the field would look dead (research Pitfall 9).
         if !self.panels_seeded {
             self.evict_panel_states(ui);
+            self.seed_open_flags(layout);
             self.panels_seeded = true;
         }
 
@@ -214,6 +215,36 @@ impl ClientApp {
                 )
                 .show(ui, |ui| self.central(ui));
         }
+    }
+
+    /// Takes both collapse flags from `Persisted` for the class in force.
+    ///
+    /// First frame only: a mid-run class change must not overwrite the user's
+    /// current choice, the same reasoning [`ClientApp::context_overlay_open`]
+    /// already documents for the compact overlay.
+    ///
+    /// `left_open` keeps its shipped default on purpose: it is not in
+    /// `PanelPrefs` because the left panel is not one of SESSION-08's three
+    /// verbs, and growing the struct here would be a different decision.
+    fn seed_open_flags(&mut self, layout: LayoutClass) {
+        let prefs = self.persisted.panels(layout);
+        self.right_open = prefs.right_open;
+        self.terminal.open = prefs.terminal_open;
+    }
+
+    /// Stores both collapse flags for `layout` and marks the blob dirty.
+    ///
+    /// Every toggle goes through here: a flag that changed on screen but not in
+    /// `Persisted` would flip back on the next launch, which is exactly the
+    /// defect SESSION-08 names. `dirty_persist` is what actually reaches disk
+    /// (`persist_if_dirty`).
+    pub(crate) fn persist_open_flags(&mut self, layout: LayoutClass) {
+        let right_open = self.right_open;
+        let terminal_open = self.terminal.open;
+        let prefs = self.persisted.panels_mut(layout);
+        prefs.right_open = right_open;
+        prefs.terminal_open = terminal_open;
+        self.dirty_persist = true;
     }
 
     /// Removes every class's and role's cached `PanelState`, once.
@@ -424,16 +455,19 @@ impl ClientApp {
             "LEFT" => self.left_open = !self.left_open,
             // At Compact the right panel is collapsed to its strip, so the
             // toggle drives the overlay; `right_open` stays untouched so a
-            // return to Desktop restores the user's own choice (D-29).
+            // return to Desktop restores the user's own choice (D-29). The
+            // Desktop toggle is a persisted preference, so it writes through.
             "RIGHT" => {
                 if layout == LayoutClass::Desktop {
                     self.right_open = !self.right_open;
+                    self.persist_open_flags(layout);
                 } else {
                     self.context_overlay_open = !self.context_overlay_open;
                 }
             }
             "TERM" => {
                 self.terminal.open = !self.terminal.open;
+                self.persist_open_flags(layout);
                 if self.terminal.open
                     && self.terminal.terminals.is_empty()
                     && let Some(project) = self.selected_project
@@ -2344,6 +2378,79 @@ mod tests {
             kept.is_some(),
             "the second frame evicted a PanelState — the seeding path must run \
              once, or a drag later in the run would be undone on the next frame"
+        );
+    }
+
+    /// SESSION-08: a collapse is a per-class preference, not a constant.
+    ///
+    /// The toggle goes through the shipped control path
+    /// (`run_top_bar_button`), so this fails if the write-through is dropped
+    /// from the button rather than only from a helper. The Compact assertion is
+    /// the half that proves the write is keyed on the class in force.
+    #[test]
+    fn collapsing_the_terminal_is_remembered_per_class() {
+        let mut app = fixtures::empty().app();
+        let ctx = egui::Context::default();
+        let index = app
+            .top_bar_buttons(LayoutClass::Desktop)
+            .iter()
+            .position(|button| button.label == "TERM")
+            .expect("the desktop bar offers TERM");
+
+        app.run_top_bar_button(&ctx, index, LayoutClass::Desktop);
+
+        assert!(app.terminal.open, "the TERM toggle must open the panel");
+        assert!(
+            app.persisted.panels(LayoutClass::Desktop).terminal_open,
+            "the toggle must write through to the class in force"
+        );
+        assert!(
+            !app.persisted.panels(LayoutClass::Compact).terminal_open,
+            "a Desktop toggle must not touch Compact's preference"
+        );
+        assert!(
+            app.dirty_persist,
+            "the write-through must mark the blob dirty, or it never reaches disk"
+        );
+    }
+
+    /// The first frame takes both open flags from `Persisted`.
+    ///
+    /// A frame test cannot see this without a restart (it renders one app), so
+    /// the assertion is on the state the first `frame_ui` leaves behind: the
+    /// blob says collapsed, and the shell that seeded from it does too.
+    #[test]
+    fn the_initial_state_reads_the_blob() {
+        let mut app = fixtures::empty().app();
+        app.persisted.panels.desktop.right_open = false;
+        app.persisted.panels.desktop.terminal_open = true;
+        assert!(app.right_open, "the shipped default starts open");
+        assert!(!app.terminal.open, "the shipped default starts closed");
+
+        let ctx = egui::Context::default();
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1440.0, 900.0),
+                )),
+                ..Default::default()
+            },
+            |ui| app.frame_ui(ui),
+        );
+        output.textures_delta.clear();
+
+        assert!(
+            app.panels_seeded,
+            "1440×900 is Desktop, so the seeding path must have run"
+        );
+        assert!(
+            !app.right_open,
+            "the first frame must take the context panel's state from Persisted"
+        );
+        assert!(
+            app.terminal.open,
+            "the first frame must take the terminal's state from Persisted"
         );
     }
 }
