@@ -289,9 +289,66 @@ impl Harness {
             ..Default::default()
         }
     }
+
+    /// Presses Tab until the focused node's accessible name is `label`,
+    /// returning the capture that showed it.
+    ///
+    /// One settling pass first gives focus a known starting place. `None`
+    /// after `max_presses` presses: a widget that cannot be reached is the
+    /// defect, so the caller states it rather than the helper looping.
+    ///
+    /// A method rather than a test-module helper so a screen test in another
+    /// module can walk focus to a control without copying the loop.
+    pub fn tab_until_focused(
+        &mut self,
+        label: &str,
+        max_presses: usize,
+        draw: &mut impl FnMut(&mut egui::Ui),
+    ) -> Option<Capture> {
+        let mut capture = self.settle(&mut *draw);
+        if self.focus_label(&capture).as_deref() == Some(label) {
+            return Some(capture);
+        }
+        for _ in 0..max_presses {
+            capture = self.press(egui::Key::Tab, &mut *draw);
+            if self.focus_label(&capture).as_deref() == Some(label) {
+                return Some(capture);
+            }
+        }
+        None
+    }
 }
 
 impl Capture {
+    /// The bounds of the **topmost** node whose accessible name is exactly
+    /// `label`.
+    ///
+    /// The same filter as [`Capture::label_center`]: a node matches when its
+    /// `label` **or** its `value` is the text, because egui files a
+    /// `Role::Label`'s prose under `value` while a button, tab or collapsing
+    /// header keeps it in `label`. The topmost (minimum y) match wins for the
+    /// same reason: the top bar sits above everything else, so a crumb stays
+    /// addressable even when the sidebar paints the same string lower down.
+    ///
+    /// Bounds, not a centre, because the phone tests measure a control's
+    /// height — a helper that returned only a centre would make "is this
+    /// 44 px tall" unanswerable. `None` when the label is absent, so the
+    /// caller's `expect` names the failure.
+    pub fn rect_of(&self, label: &str) -> Option<Rect> {
+        let tree = self.tree.as_ref()?;
+        tree.nodes
+            .iter()
+            .filter(|(_, node)| node.label() == Some(label) || node.value() == Some(label))
+            .filter_map(|(_, node)| node.bounds())
+            .map(|bounds| {
+                Rect::from_min_max(
+                    Pos2::new(bounds.x0 as f32, bounds.y0 as f32),
+                    Pos2::new(bounds.x1 as f32, bounds.y1 as f32),
+                )
+            })
+            .min_by(|left, right| left.min.y.total_cmp(&right.min.y))
+    }
+
     /// The centre of the **topmost** node whose accessible name is exactly
     /// `label`.
     ///
@@ -306,21 +363,13 @@ impl Capture {
     /// text — the sidebar's project row does. `None` when the label is absent,
     /// so the caller's `expect` names the failure.
     ///
+    /// Defined as the centre of [`Capture::rect_of`] so the label-or-value
+    /// filter and the topmost tie-break exist once.
+    ///
     /// egui sets the node bounds from the widget rect in points, so the centre
     /// is a pointer position the harness can click with no scaling.
     pub fn label_center(&self, label: &str) -> Option<Pos2> {
-        let tree = self.tree.as_ref()?;
-        tree.nodes
-            .iter()
-            .filter(|(_, node)| node.label() == Some(label) || node.value() == Some(label))
-            .filter_map(|(_, node)| node.bounds())
-            .map(|bounds| {
-                Pos2::new(
-                    ((bounds.x0 + bounds.x1) * 0.5) as f32,
-                    ((bounds.y0 + bounds.y1) * 0.5) as f32,
-                )
-            })
-            .min_by(|left, right| left.y.total_cmp(&right.y))
+        self.rect_of(label).map(|rect| rect.center())
     }
 
     /// Fails when the frame drew nothing, drew too little text, or lost a
@@ -460,7 +509,7 @@ fn walk(shape: &egui::Shape, text_shapes: &mut usize, texts: &mut BTreeSet<Strin
 
 #[cfg(test)]
 mod tests {
-    use super::{Capture, Harness};
+    use super::Harness;
     use crate::theme::ThemeChoice;
     use crate::ui::{
         primitives::StatusTone,
@@ -572,6 +621,54 @@ mod tests {
         );
     }
 
+    /// `rect_of` consults `label` *and* `value`, and keeps the topmost match.
+    ///
+    /// The horizontal row is centred in the 24 px interact height, so the
+    /// button (full height) starts above the label even though the label is
+    /// added first. A `rect_of` that looked only at `label()`, or that took the
+    /// first match instead of the topmost, would return the label's shorter
+    /// rect and fail the height comparison.
+    #[test]
+    fn rect_of_keeps_the_topmost_match_and_label_center_follows_it() {
+        let size = egui::vec2(1440.0, 900.0);
+        let mixed = Harness::render_with(size, ThemeChoice::Dark, |ui| {
+            ui.horizontal(|ui| {
+                ui.label("alpha");
+                let _ = ui.button("alpha");
+            });
+        });
+        let rect = mixed.rect_of("alpha").expect("no node named alpha");
+        let center = mixed.label_center("alpha").expect("no centre for alpha");
+        assert_eq!(
+            center,
+            rect.center(),
+            "label_center is not the centre of rect_of's rectangle"
+        );
+
+        let button = Harness::render_with(size, ThemeChoice::Dark, |ui| {
+            let _ = ui.button("alpha");
+        })
+        .rect_of("alpha")
+        .expect("the button alone is not addressable");
+        let label = Harness::render_with(size, ThemeChoice::Dark, |ui| {
+            ui.label("alpha");
+        })
+        .rect_of("alpha")
+        .expect("the label alone is not addressable");
+
+        assert!(
+            button.height() > label.height(),
+            "the button and the label are the same height, so this test cannot tell them apart"
+        );
+        assert!(
+            (rect.height() - button.height()).abs() < 0.5,
+            "rect_of returned a {:.1} px rect; the topmost match is the {:.1} px button, not the {:.1} px label",
+            rect.height(),
+            button.height(),
+            label.height()
+        );
+    }
+
     /// Every interactive node the gallery paints announces a role and a name.
     ///
     /// Both themes: a palette swap must not change the metadata.
@@ -606,31 +703,6 @@ mod tests {
             let _ = response;
         })
         .assert_controls_are_labelled("anonymous");
-    }
-
-    /// Presses Tab until the focused node's accessible name is `label`,
-    /// returning the capture that showed it.
-    ///
-    /// One settling pass first gives focus a known starting place. `None`
-    /// after `max_presses` presses: a widget that cannot be reached is the
-    /// defect, so the caller states it rather than the helper looping.
-    fn tab_until_focused(
-        harness: &mut Harness,
-        label: &str,
-        max_presses: usize,
-        draw: &mut impl FnMut(&mut egui::Ui),
-    ) -> Option<Capture> {
-        let mut capture = harness.settle(&mut *draw);
-        if harness.focus_label(&capture).as_deref() == Some(label) {
-            return Some(capture);
-        }
-        for _ in 0..max_presses {
-            capture = harness.press(egui::Key::Tab, &mut *draw);
-            if harness.focus_label(&capture).as_deref() == Some(label) {
-                return Some(capture);
-            }
-        }
-        None
     }
 
     /// FOUND-09's first roadmap-named case: the icon-only `+` in the sidebar
@@ -677,7 +749,9 @@ mod tests {
         };
 
         assert!(
-            tab_until_focused(&mut harness, "New project", 12, &mut draw).is_some(),
+            harness
+                .tab_until_focused("New project", 12, &mut draw)
+                .is_some(),
             "the '+' control is not reachable by Tab"
         );
         harness.press(egui::Key::Enter, &mut draw);
@@ -699,7 +773,7 @@ mod tests {
         };
 
         assert!(
-            tab_until_focused(&mut harness, "Diff", 8, &mut draw).is_some(),
+            harness.tab_until_focused("Diff", 8, &mut draw).is_some(),
             "the 'Diff' tab is not reachable by Tab"
         );
         harness.press(egui::Key::Enter, &mut draw);
@@ -717,7 +791,9 @@ mod tests {
         };
 
         assert!(
-            tab_until_focused(&mut harness, "no such label", 4, &mut draw).is_none(),
+            harness
+                .tab_until_focused("no such label", 4, &mut draw)
+                .is_none(),
             "Tab landed on a label that is not on the surface"
         );
     }
