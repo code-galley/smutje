@@ -87,11 +87,27 @@ impl Harness {
         capture.expect("three passes ran")
     }
 
-    /// Delivers `key` on the first pass, then lets focus settle.
+    /// Delivers `key` with `modifiers` on the first pass, then lets focus
+    /// settle.
     ///
     /// Focus lands on the frame *after* the key, so a single pass would read
     /// the previous focus owner.
-    pub fn press(&mut self, key: egui::Key, mut draw: impl FnMut(&mut egui::Ui)) -> Capture {
+    ///
+    /// The modifiers are a parameter because egui matches them *logically*:
+    /// `Modifiers::SHIFT` reaching a widget is a different event from
+    /// `Modifiers::NONE`, so a helper that silently forced `NONE` made
+    /// Shift+Enter — the half of SESSION-05 the composer gets wrong —
+    /// impossible to press at all.
+    ///
+    /// No release event is sent. `consume_key`/`key_pressed` are edge-triggered
+    /// on the press, and adding a release would change the pass semantics every
+    /// existing key test relies on.
+    pub fn press_with(
+        &mut self,
+        key: egui::Key,
+        modifiers: egui::Modifiers,
+        mut draw: impl FnMut(&mut egui::Ui),
+    ) -> Capture {
         let mut capture = None;
         for pass in 0..3 {
             let mut input = Self::input(self.size);
@@ -101,7 +117,7 @@ impl Harness {
                     physical_key: None,
                     pressed: true,
                     repeat: false,
-                    modifiers: egui::Modifiers::NONE,
+                    modifiers,
                 });
             }
             let mut output = self.ctx.run_ui(input, |ui| draw(ui));
@@ -109,6 +125,15 @@ impl Harness {
             capture = Some(capture_frame(&output));
         }
         capture.expect("three passes ran")
+    }
+
+    /// Delivers `key` with `Modifiers::NONE`, then lets focus settle.
+    ///
+    /// The unmodified case of [`Harness::press_with`], kept so the existing
+    /// callers read as "press Enter" rather than "press Enter with no
+    /// modifiers".
+    pub fn press(&mut self, key: egui::Key, draw: impl FnMut(&mut egui::Ui)) -> Capture {
+        self.press_with(key, egui::Modifiers::NONE, draw)
     }
 
     /// Presses the primary button at `pos`, releases it there, then settles.
@@ -521,6 +546,29 @@ mod tests {
         assert!(
             capture.tree.is_some(),
             "enable_accesskit() must have run before the asserted passes"
+        );
+    }
+
+    /// The modifier set reaches the widget: a press that forced
+    /// `Modifiers::NONE` would make Shift+Enter unpressable.
+    ///
+    /// `consume_key` compares the event's modifiers *logically*, so this passes
+    /// only when `press_with` sent SHIFT and fails on the old hardcoded `NONE`.
+    #[test]
+    fn press_with_delivers_the_modifiers() {
+        let mut harness = Harness::new(egui::vec2(1280.0, 720.0), ThemeChoice::Dark);
+        let mut shifted_enter = false;
+        let mut draw = |ui: &mut egui::Ui| {
+            if ui.input_mut(|input| input.consume_key(egui::Modifiers::SHIFT, egui::Key::Enter)) {
+                shifted_enter = true;
+            }
+        };
+
+        harness.press_with(egui::Key::Enter, egui::Modifiers::SHIFT, &mut draw);
+
+        assert!(
+            shifted_enter,
+            "press_with did not deliver Modifiers::SHIFT with the key"
         );
     }
 
