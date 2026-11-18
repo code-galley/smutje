@@ -1053,6 +1053,36 @@ fn every_phone_hit_target_meets_the_touch_floor() {
         );
         assert_phone_floor(&capture, &case, 20, 22);
 
+        // The status bar's executor pill is the control the phone chrome had to
+        // grow for, and it is the one the `interact_size` step cannot reach at
+        // all (it is a `Frame` that only `.interact()`s). Asserted by name, so
+        // the pill's *own* node is what satisfies the floor rather than some
+        // neighbouring 44 px control (T-04-24, task 1's third criterion).
+        let pill = capture.rect_of("no executor").unwrap_or_else(|| {
+            panic!(
+                "{case}: the status bar's executor pill is not in the frame: {:?}",
+                capture.texts
+            )
+        });
+        if let Some(tree) = capture.tree.as_ref() {
+            for (id, node) in &tree.nodes {
+                let name = node.label().or_else(|| node.value()).unwrap_or("");
+                if name.contains("executor") || name.contains("desktop") {
+                    println!(
+                        "NODE {id:?} role={:?} name={name:?} bounds={:?}",
+                        node.role(),
+                        node.bounds()
+                    );
+                }
+            }
+        }
+        assert!(
+            pill.height() >= size::TOUCH_TARGET - 0.5,
+            "{case}: the status bar's pill reports {:.1} px, below the {} px floor ({pill:?})",
+            pill.height(),
+            size::TOUCH_TARGET
+        );
+
         // Sessions tab: the sidebar, whose two controls task 2 fixed.
         let mut app = fixtures::permission_pending().app();
         app.router.go(Screen::Session);

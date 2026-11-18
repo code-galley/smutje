@@ -284,33 +284,31 @@ pub fn chip(ui: &mut Ui, text: &str, fg: Color32, bg: Color32) {
 
 /// A pill with a leading status dot, e.g. the executor chip in the status bar.
 ///
-/// A pill is a [`egui::Frame`] that only `.interact()`s, so
-/// `style.spacing.interact_size` never reaches it and its node is about 20 px
-/// tall. At phone width `docs/ui-design.md` §2.3 wants a 44 px touch target, so
-/// the pill is allocated inside a `TOUCH_TARGET`-tall band and the accessible
-/// node and the click sense hang on **that band**: the bounds AccessKit reports
-/// are the bounds a thumb has to hit, not the capsule drawn inside them
-/// (SESSION-09). Attaching them to the inner frame's response instead would
-/// leave a 20 px node whose hit area merely extended.
+/// A pill is a [`egui::Frame`] that only paints, so
+/// `style.spacing.interact_size` never reaches it and its own rect is about
+/// 20 px tall. At phone width `docs/ui-design.md` §2.3 wants a 44 px touch
+/// target, so the click sense and the accessible node hang on a
+/// `TOUCH_TARGET`-tall band centred on the capsule: the bounds AccessKit
+/// reports are the bounds a thumb has to hit, not the capsule drawn inside
+/// them (SESSION-09). The band is registered with [`Ui::interact`] rather than
+/// by growing the frame's own [`Response`], because a node's bounds come from
+/// the widget rect the context registered — a mutated `Response::rect` would
+/// still report the capsule.
 pub fn pill(ui: &mut Ui, tone: StatusTone, text: &str, colors: &Colors) -> Response {
-    let phone = theme::is_phone_width(ui.ctx());
-    let response = if phone {
-        ui.scope_builder(
-            egui::UiBuilder::new()
-                .sense(egui::Sense::click())
-                .layout(egui::Layout::left_to_right(egui::Align::Center)),
-            |ui| {
-                // Reserves the band from the cursor before the frame draws, so
-                // the scope's `min_rect` — and therefore its reported bounds —
-                // is the tall rect while its width stays the pill's own.
-                ui.set_min_height(size::TOUCH_TARGET);
-                pill_body(ui, tone, text, colors);
-            },
+    let drawn = pill_body(ui, tone, text, colors);
+    let rect = if theme::is_phone_width(ui.ctx()) {
+        // 44 px centred on the capsule. Measured on the phone shell: the band
+        // sits inside the status bar, and where a 22 px capsule centres in a
+        // 44 px row the rounding is a few points into the row's padding —
+        // never over a neighbouring control.
+        egui::Rect::from_center_size(
+            drawn.rect.center(),
+            vec2(drawn.rect.width(), size::TOUCH_TARGET),
         )
-        .response
     } else {
-        pill_body(ui, tone, text, colors).interact(egui::Sense::click())
+        drawn.rect
     };
+    let response = ui.interact(rect, drawn.id.with("touch-floor"), egui::Sense::click());
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, text));
     response
 }
