@@ -64,6 +64,7 @@ impl ClientApp {
         }
 
         if let Some((session_id, result)) = task::take_ready(&mut self.send_pending) {
+            let from_queue = std::mem::take(&mut self.pending_send_from_queue);
             match result {
                 Ok(response) => {
                     self.pending_send_text = None;
@@ -73,7 +74,21 @@ impl ClientApp {
                     }
                 }
                 Err(error) => {
-                    if self.composer.is_empty()
+                    if from_queue {
+                        // T-04-13: the text came from the queue, so it returns
+                        // to the **front** of the queue — not into the draft,
+                        // where the user would post it a second time. No turn can
+                        // start from a post that never left, so the idle fallback
+                        // must stay eligible.
+                        if self.selected_session == Some(session_id)
+                            && let Some(text) = self.pending_send_text.take()
+                        {
+                            let message = self.queued_message(text);
+                            let entry = self.composers.entry(session_id).or_default();
+                            entry.queue.insert(0, message);
+                            entry.awaiting_turn_until = None;
+                        }
+                    } else if self.composer.is_empty()
                         && let Some(text) = self.pending_send_text.take()
                     {
                         self.composer = text;
@@ -118,6 +133,14 @@ impl ClientApp {
                 .iter()
                 .any(|prompt| &prompt.request_id == request)
         });
+
+        // The queue moves on the polling path because that is where every other
+        // promise is polled, and `flush_ready` makes the decision, so a frame
+        // test can exercise it without waiting for a timer. Observe first: a
+        // live turn (or a spent deadline) clears the awaiting-turn guard, and the
+        // flush then reads that fresh state.
+        self.observe_session();
+        self.flush_queue();
     }
 
     /// Draws the open session.

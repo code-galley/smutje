@@ -52,7 +52,7 @@ const SAMPLE_EDIT_PATCH: &str = "\
 use crate::{
     app::ClientApp,
     reducer::{CompactionMarker, LiveDiff, ResolvedPermission},
-    state::{Persisted, SettingsCategory},
+    state::{Persisted, QueuedMessage, SettingsCategory},
 };
 
 /// A named state a screen test can render.
@@ -162,6 +162,18 @@ pub fn checkpointed() -> Fixture {
     Fixture {
         name: "checkpointed",
         seed: seed_checkpointed,
+    }
+}
+
+/// [`mid_stream`] with one message queued while the agent is busy (SESSION-05).
+///
+/// The session is genuinely `Active` **and** streaming, so the queue and the
+/// running turn agree: a queue on an idle session would let a frame assertion
+/// pass for the wrong reason.
+pub fn queued_message() -> Fixture {
+    Fixture {
+        name: "queued_message",
+        seed: seed_queued_message,
     }
 }
 
@@ -302,6 +314,25 @@ fn seed_mid_stream(app: &mut ClientApp) {
             created_at: at(2),
         },
     ];
+}
+
+/// Seeds [`seed_mid_stream`] plus one message queued while the turn runs.
+fn seed_queued_message(app: &mut ClientApp) {
+    seed_mid_stream(app);
+    // The composer's own condition for queueing: `Active` while streaming.
+    app.session.streaming = true;
+    let Some(session_id) = app.selected_session else {
+        return;
+    };
+    app.composers
+        .entry(session_id)
+        .or_default()
+        .queue
+        .push(QueuedMessage {
+            text: "and add a changelog entry".to_owned(),
+            author: "Jonas".to_owned(),
+            device: Some("from phone".to_owned()),
+        });
 }
 
 /// Seeds [`seed_mid_stream`] plus one unanswered permission prompt.
@@ -520,13 +551,13 @@ fn seed_idle_finished(app: &mut ClientApp) {
 mod tests {
     use std::collections::BTreeSet;
 
-    use smutje_protocol::Part;
+    use smutje_protocol::{Part, SessionStatus};
 
     use crate::app::ClientApp;
 
     use super::{
         checkpointed, compacted, diff_card, empty, idle_finished, mid_stream, orphan_result,
-        permission_pending, permission_resolved, projects, settings,
+        permission_pending, permission_resolved, projects, queued_message, settings,
     };
 
     /// Every fixture builds a shell the app believes is signed in, so no screen
@@ -545,6 +576,7 @@ mod tests {
             diff_card(),
             checkpointed(),
             idle_finished(),
+            queued_message(),
         ] {
             assert!(
                 fixture.app().is_authed(),
@@ -552,6 +584,33 @@ mod tests {
                 fixture.name
             );
         }
+    }
+
+    /// The queued fixture must hold a queue **and** a running session: a queue
+    /// on an idle session would let the queued-line frame test pass for the
+    /// wrong reason (the composer would show a notice for a message it could
+    /// have posted immediately).
+    #[test]
+    fn the_queued_fixture_has_a_queue_and_a_running_session() {
+        let app = queued_message().app();
+        let session_id = app.selected_session.expect("the fixture selects a session");
+        let queued = app
+            .composers
+            .get(&session_id)
+            .map_or(0, |composer| composer.queue.len());
+        assert_eq!(
+            queued, 1,
+            "the fixture must hold exactly one queued message"
+        );
+        assert_eq!(
+            app.session.status(),
+            SessionStatus::Active,
+            "a queued message belongs to a running turn"
+        );
+        assert!(
+            app.session.is_streaming(),
+            "the fixture must be mid-stream, not merely Active"
+        );
     }
 
     /// The settled fixture carries both shapes criterion 1 can produce: one card
