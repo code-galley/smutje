@@ -22,6 +22,18 @@ pub struct ComposerAction {
     pub pick_agent: bool,
 }
 
+/// One client-local `/` command the composer can offer.
+///
+/// The name and hint are `&'static str` because the table is a constant: the
+/// composer never invents a command, and the list it paints is the list
+/// `ui_main::slash_commands()` returns.
+pub struct SlashCommand {
+    /// Command name, without the leading slash.
+    pub name: &'static str,
+    /// One-line description painted beside the name.
+    pub hint: &'static str,
+}
+
 /// The composer at the bottom of a conversation.
 pub struct Composer<'a> {
     text: &'a mut String,
@@ -31,6 +43,12 @@ pub struct Composer<'a> {
     /// Agent-chat variant: accent prompt, key hints, no "Send" button.
     prompt_style: bool,
     enabled: bool,
+    /// The session this composer writes to; the only input to its id.
+    session: Option<SessionId>,
+    /// Mention candidates: the project paths this client has loaded.
+    suggestions: &'a [String],
+    /// The client-local `/` commands.
+    slash: &'a [SlashCommand],
 }
 
 impl<'a> Composer<'a> {
@@ -44,6 +62,9 @@ impl<'a> Composer<'a> {
             model,
             prompt_style: false,
             enabled: true,
+            session: None,
+            suggestions: &[],
+            slash: &[],
         }
     }
 
@@ -68,15 +89,62 @@ impl<'a> Composer<'a> {
         self
     }
 
+    /// The session this composer belongs to.
+    ///
+    /// The id is derived from it, so two mounted composers keep separate popup
+    /// state and focus. `None` is the agent-chat prompt's own composer.
+    ///
+    /// The screen that passes a session is wired in the next plan of this
+    /// phase; until then the binary target has no caller, and the crate builds
+    /// with `-D warnings`.
+    #[must_use]
+    #[allow(dead_code)]
+    pub const fn session(mut self, session: Option<SessionId>) -> Self {
+        self.session = session;
+        self
+    }
+
+    /// The `@` mention candidates.
+    ///
+    /// Empty by default, so the gallery and every caller that has no loaded
+    /// tree keep compiling. The screen that supplies `mention_paths` is wired
+    /// in the next plan of this phase.
+    #[must_use]
+    #[allow(dead_code)]
+    pub const fn suggestions(mut self, suggestions: &'a [String]) -> Self {
+        self.suggestions = suggestions;
+        self
+    }
+
+    /// The `/` commands the popup may offer.
+    ///
+    /// Same default as [`Composer::suggestions`], and the same next-plan
+    /// wiring.
+    #[must_use]
+    #[allow(dead_code)]
+    pub const fn slash(mut self, slash: &'a [SlashCommand]) -> Self {
+        self.slash = slash;
+        self
+    }
+
     /// Paints the composer and reports what the viewer did.
     pub fn show(self, ui: &mut Ui, colors: &Colors) -> ComposerAction {
+        let Self {
+            text,
+            queued,
+            agent,
+            model,
+            prompt_style,
+            enabled,
+            session,
+            suggestions,
+            slash,
+        } = self;
         let mut action = ComposerAction::default();
         let scale = theme::type_scale(ui.ctx());
-        // Taken before the frame closure so the label capture does not borrow
-        // `self`.
-        let enabled = self.enabled;
+        let id = composer_id(session);
 
-        if let Some(queued) = self.queued {
+        if let Some(queued) = queued {
             ui.label(
                 RichText::new(format!("Queued from {queued}"))
                     .small()
@@ -85,9 +153,26 @@ impl<'a> Composer<'a> {
             ui.add_space(space::P2);
         }
 
-        if !self.prompt_style {
+        if !prompt_style {
             primitives::section_label(ui, "Message Smutje", colors);
         }
+
+        // The key decision runs once, before the widget, on the real input:
+        // `classify` mutates `input.events`, and that mutation has to land in
+        // the input the `TextEdit` reads. Last frame's popup state is keyed by
+        // the composer id, so two mounted composers cannot share it.
+        let popup_was_open = ui.data(|data| {
+            data.get_temp::<bool>(id.with("mention_open"))
+                .unwrap_or(false)
+        });
+        let submit = ui.input_mut(|input| classify(input, popup_was_open));
+        // `Newline` and `Ignore` are the widget's business; only `Send` is ours.
+        action.send |= submit == Submit::Send;
+
+        // Filled inside the frame closure, stored after it: the popup starts
+        // intercepting the frame *after* it opens.
+        let mut mention_open = false;
+        let width = ui.available_width();
 
         egui::Frame::new()
             .fill(colors.bg_raised)
@@ -96,7 +181,7 @@ impl<'a> Composer<'a> {
             .inner_margin(theme::margin(space::P8))
             .show(ui, |ui| {
                 ui.horizontal_top(|ui| {
-                    if self.prompt_style {
+                    if prompt_style {
                         ui.label(
                             scale
                                 .text(Weight::Bold, Role::Body)
@@ -104,31 +189,57 @@ impl<'a> Composer<'a> {
                                 .color(colors.accent),
                         );
                     }
-                    let response = ui.add_enabled(
-                        enabled,
-                        egui::TextEdit::multiline(self.text)
-                            .desired_rows(2)
-                            // The surrounding frame is the box.
-                            .frame(egui::Frame::NONE)
-                            .hint_text(placeholder(self.prompt_style))
-                            .desired_width(ui.available_width()),
-                    );
-                    response.widget_info(|| {
+                    // `CompletionPopup::show` takes a `TextEdit`, not a widget
+                    // response, so `ui.add_enabled` cannot express the disabled
+                    // state; `interactive` is its equivalent.
+                    let out = egui::CompletionPopup::new(id)
+                        .align(egui::RectAlign::TOP_START)
+                        .max_height(200.0)
+                        .accept_keys([egui::Key::Enter, egui::Key::Tab])
+                        .show(
+                            ui,
+                            egui::TextEdit::multiline(&mut *text)
+                                .desired_rows(2)
+                                // The surrounding frame is the box.
+                                .frame(egui::Frame::NONE)
+                                .interactive(enabled)
+                                .hint_text(placeholder(prompt_style))
+                                .desired_width(width)
+                                .font(egui::TextStyle::Monospace),
+                            |query| suggestions_for(query, suggestions, slash),
+                        );
+                    mention_open = out.is_open;
+                    out.text_edit.response.widget_info(|| {
                         egui::WidgetInfo::labeled(egui::Role::TextInput, enabled, "Message")
                     });
                 });
             });
 
+        // This frame's popup state is next frame's `popup_was_open`. Accepting
+        // needs no further work: the accepted word was replaced in place.
+        ui.data_mut(|data| data.insert_temp(id.with("mention_open"), mention_open));
+
+        // An unmatched mention must say so rather than leave the viewer staring
+        // at nothing. The copy says *loaded* on purpose: the candidate set is
+        // what this client has fetched, not the repository.
+        if let Some(word) = trailing_word(text)
+            && let Some(rest) = word.strip_prefix('@')
+            && crate::editor_util::rank_files(rest, suggestions).is_empty()
+        {
+            ui.add_space(space::P2);
+            primitives::hint(ui, &format!("no loaded file matches {word}"), colors);
+        }
+
         ui.add_space(space::P4);
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = space::P8;
-            if self.prompt_style {
-                action.pick_agent |= flat_button(ui, self.agent, colors).clicked();
+            if prompt_style {
+                action.pick_agent |= flat_button(ui, agent, colors).clicked();
             }
-            action.pick_model |= flat_button(ui, self.model, colors).clicked();
+            action.pick_model |= flat_button(ui, model, colors).clicked();
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if self.prompt_style {
+                if prompt_style {
                     // No interrupt key hint: there is no cancel route this
                     // milestone (SESSION-10 is deferred), and a key hint that
                     // does nothing is a lying control.
@@ -145,13 +256,47 @@ impl<'a> Composer<'a> {
                     .fill(colors.accent)
                     .stroke(Stroke::NONE)
                     .corner_radius(radius::CONTROL);
-                    action.send |= ui.add_enabled(self.enabled, send).clicked();
+                    action.send |= ui.add_enabled(enabled, send).clicked();
                 }
             });
         });
 
         action
     }
+}
+
+/// The suggestions for the word under the caret, from the two sources the
+/// client owns.
+///
+/// `word` includes the sigil, and accepting replaces the whole word, so every
+/// insertion re-supplies it.
+fn suggestions_for(
+    query: &egui::CompletionQuery<'_>,
+    suggestions: &[String],
+    slash: &[SlashCommand],
+) -> Vec<egui::Suggestion> {
+    if let Some(rest) = query.word.strip_prefix('@') {
+        return crate::editor_util::rank_files(rest, suggestions)
+            .into_iter()
+            .take(50)
+            .map(|path| egui::Suggestion::new(format!("@{path}")))
+            .collect();
+    }
+    if let Some(rest) = query.word.strip_prefix('/') {
+        // A command only parses at the start of the buffer: mid-sentence a
+        // slash is punctuation, and offering a command there would be a lie
+        // about what Enter does.
+        if query.is_at_start() {
+            return slash
+                .iter()
+                .filter(|command| command.name.starts_with(rest))
+                .map(|command| {
+                    egui::Suggestion::new(format!("/{}", command.name)).description(command.hint)
+                })
+                .collect();
+        }
+    }
+    Vec::new()
 }
 
 fn flat_button(ui: &mut Ui, label: &str, colors: &Colors) -> Response {
@@ -174,14 +319,8 @@ pub const fn placeholder(prompt_style: bool) -> &'static str {
     }
 }
 
-// The key decision and the two token readers are wired into `Composer::show`
-// by the next task of this plan. Until that wiring lands the binary target has
-// no caller for them, and the crate builds with `-D warnings`; the attribute
-// goes away with the wiring rather than staying as a permanent hole.
-
 /// What this frame's Enter key means for the composer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[allow(dead_code)]
 pub enum Submit {
     /// The viewer pressed Enter (or Cmd/Ctrl+Enter) to post the draft.
     ///
@@ -205,7 +344,6 @@ pub enum Submit {
 /// the newline never happens. That is the shipped bug this function replaces,
 /// and it is why nothing here calls either of them.
 #[must_use]
-#[allow(dead_code)]
 pub fn classify(input: &mut egui::InputState, popup_was_open: bool) -> Submit {
     // The popup owns Enter, the arrows, Tab and Escape while it is open, and
     // consumes them itself with exact modifiers. It starts intercepting the
@@ -265,19 +403,16 @@ pub fn classify(input: &mut egui::InputState, popup_was_open: bool) -> Submit {
 /// The Cmd/Ctrl form is what makes the keyboard submit composer-scoped: the
 /// decision lives here rather than in a global shortcut that fires from
 /// anywhere in the app.
-#[allow(dead_code)]
 fn submit_modifiers(modifiers: egui::Modifiers) -> bool {
     modifiers.is_none() || ((modifiers.command || modifiers.ctrl) && !modifiers.shift)
 }
 
 /// Shift+Enter and nothing else inserts a newline.
-#[allow(dead_code)]
 fn newline_modifiers(modifiers: egui::Modifiers) -> bool {
     modifiers.shift && !modifiers.command && !modifiers.ctrl && !modifiers.alt
 }
 
 /// Whether `event` is an Enter this function removes as a submit.
-#[allow(dead_code)]
 fn is_submit_enter(event: &egui::Event) -> bool {
     let egui::Event::Key {
         key: egui::Key::Enter,
@@ -298,7 +433,6 @@ fn is_submit_enter(event: &egui::Event) -> bool {
 /// the agent chat) cannot share a popup state or a focus slot. A counter would
 /// make the id depend on paint order.
 #[must_use]
-#[allow(dead_code)]
 pub fn composer_id(session: Option<SessionId>) -> egui::Id {
     egui::Id::unique(("composer", session))
 }
@@ -307,6 +441,10 @@ pub fn composer_id(session: Option<SessionId>) -> egui::Id {
 ///
 /// This is what lets a submitted `/settings` run a command instead of posting a
 /// message. `//`, a path, and `/ leading` are text, not commands.
+///
+/// The screen that calls this is wired in the next plan of this phase; until
+/// then the binary target has no caller, and the crate builds with
+/// `-D warnings`.
 #[must_use]
 #[allow(dead_code)]
 pub fn slash_of(text: &str) -> Option<&str> {
@@ -325,7 +463,6 @@ pub fn slash_of(text: &str) -> Option<&str> {
 /// `None` when the buffer ends with whitespace: the word is finished, and a
 /// hint or popup for it would describe text the caret has already left.
 #[must_use]
-#[allow(dead_code)]
 pub fn trailing_word(text: &str) -> Option<&str> {
     if text.ends_with(char::is_whitespace) {
         return None;
@@ -337,6 +474,11 @@ pub fn trailing_word(text: &str) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::theme::ThemeChoice;
+    use crate::ui::test_harness::Harness;
+
+    /// The frame size every composer test renders at.
+    const SIZE: egui::Vec2 = egui::vec2(1280.0, 720.0);
 
     /// A pressed Enter key event with `modifiers`.
     fn enter(modifiers: egui::Modifiers) -> egui::Event {
@@ -357,6 +499,20 @@ mod tests {
         let mut input = egui::InputState::default();
         input.events = events;
         input
+    }
+
+    #[test]
+    fn two_sessions_get_two_composer_ids() {
+        let first = SessionId::from_uuid(uuid::Uuid::from_u128(1));
+        let second = SessionId::from_uuid(uuid::Uuid::from_u128(2));
+
+        assert_eq!(composer_id(Some(first)), composer_id(Some(first)));
+        assert_ne!(composer_id(Some(first)), composer_id(Some(second)));
+        assert_ne!(
+            composer_id(Some(first)),
+            composer_id(None),
+            "the agent-chat prompt and a session composer must not share popup state"
+        );
     }
 
     #[test]
@@ -471,6 +627,187 @@ mod tests {
         assert_eq!(trailing_word("@pu "), None);
         assert_eq!(trailing_word("plain"), None);
         assert_eq!(trailing_word(""), None);
+    }
+
+    // The frame tests below assert the observable consequence of the popup's
+    // state — the accepted text and the send flag — never `is_open` itself.
+    // The popup's open/closed state is egui's own (`CompletionState` in temp
+    // memory), and the criterion is what the user gets, not which private flag
+    // produced it.
+
+    #[test]
+    fn typing_a_mention_and_pressing_enter_accepts_it() {
+        let mut harness = Harness::new(SIZE, ThemeChoice::Dark);
+        let mut text = String::new();
+        let suggestions = ["push.rs".to_owned()];
+        let mut action = ComposerAction::default();
+        let mut draw = |ui: &mut egui::Ui| {
+            let colors = crate::theme::colors(ui.ctx());
+            let frame = Composer::new(&mut text, "build", "model")
+                .suggestions(&suggestions)
+                .show(ui, &colors);
+            report(&mut action, frame);
+        };
+
+        focus_field(&mut harness, &mut draw);
+        harness.type_text("@pu", &mut draw);
+        harness.press(egui::Key::Enter, &mut draw);
+
+        assert_eq!(text, "@push.rs", "Enter did not accept the mention");
+        assert!(
+            !action.send,
+            "the accept key reached the composer as a submit as well"
+        );
+    }
+
+    #[test]
+    fn shift_enter_does_not_accept_the_mention() {
+        let mut harness = Harness::new(SIZE, ThemeChoice::Dark);
+        let mut text = String::new();
+        let suggestions = ["push.rs".to_owned()];
+        let mut action = ComposerAction::default();
+        let mut draw = |ui: &mut egui::Ui| {
+            let colors = crate::theme::colors(ui.ctx());
+            let frame = Composer::new(&mut text, "build", "model")
+                .suggestions(&suggestions)
+                .show(ui, &colors);
+            report(&mut action, frame);
+        };
+
+        focus_field(&mut harness, &mut draw);
+        harness.type_text("@pu", &mut draw);
+        harness.press_with(egui::Key::Enter, egui::Modifiers::SHIFT, &mut draw);
+
+        assert!(
+            text.ends_with('\n'),
+            "Shift+Enter did not insert a newline: {text:?}"
+        );
+        assert!(
+            text.contains("@pu"),
+            "Shift+Enter accepted the mention instead of newlining: {text:?}"
+        );
+        assert!(!action.send, "Shift+Enter must not submit");
+    }
+
+    #[test]
+    fn enter_without_a_popup_submits() {
+        let mut harness = Harness::new(SIZE, ThemeChoice::Dark);
+        let mut text = String::new();
+        let mut action = ComposerAction::default();
+        let mut draw = |ui: &mut egui::Ui| {
+            let colors = crate::theme::colors(ui.ctx());
+            let frame = Composer::new(&mut text, "build", "model").show(ui, &colors);
+            report(&mut action, frame);
+        };
+
+        focus_field(&mut harness, &mut draw);
+        harness.type_text("ship it", &mut draw);
+        harness.press(egui::Key::Enter, &mut draw);
+
+        assert_eq!(text, "ship it", "the submitted text was altered");
+        assert!(action.send, "a plain Enter with no popup must submit");
+    }
+
+    #[test]
+    fn the_slash_popup_lists_only_the_commands_it_was_given() {
+        let slash = [
+            SlashCommand {
+                name: "files",
+                hint: "panel",
+            },
+            SlashCommand {
+                name: "settings",
+                hint: "command",
+            },
+        ];
+
+        // First half: the Enter after `/` belongs to the popup, and the popup
+        // offers the first command it was given — nothing else exists.
+        let mut harness = Harness::new(SIZE, ThemeChoice::Dark);
+        let mut text = String::new();
+        let mut action = ComposerAction::default();
+        let mut draw = |ui: &mut egui::Ui| {
+            let colors = crate::theme::colors(ui.ctx());
+            let frame = Composer::new(&mut text, "build", "model")
+                .slash(&slash)
+                .show(ui, &colors);
+            report(&mut action, frame);
+        };
+
+        focus_field(&mut harness, &mut draw);
+        harness.type_text("/", &mut draw);
+        harness.press(egui::Key::Enter, &mut draw);
+
+        assert_eq!(
+            text, "/files",
+            "the popup did not offer the first command it was given"
+        );
+        assert!(
+            !action.send,
+            "the popup's Enter also submitted the bare slash"
+        );
+
+        // Second half: the prefix narrows the list to the one command that
+        // matches, and accepting inserts the whole name.
+        let mut harness = Harness::new(SIZE, ThemeChoice::Dark);
+        let mut text = String::new();
+        let mut action = ComposerAction::default();
+        let mut draw = |ui: &mut egui::Ui| {
+            let colors = crate::theme::colors(ui.ctx());
+            let frame = Composer::new(&mut text, "build", "model")
+                .slash(&slash)
+                .show(ui, &colors);
+            report(&mut action, frame);
+        };
+
+        focus_field(&mut harness, &mut draw);
+        harness.type_text("/", &mut draw);
+        // The remaining letters only: the slash is already in the buffer.
+        harness.type_text("set", &mut draw);
+        harness.press(egui::Key::Enter, &mut draw);
+
+        assert_eq!(text, "/settings", "the filtered command was not accepted");
+        assert!(!action.send, "accepting a command must not submit it");
+    }
+
+    #[test]
+    fn an_unmatched_mention_says_what_it_searched() {
+        let mut harness = Harness::new(SIZE, ThemeChoice::Dark);
+        let mut text = String::new();
+        let suggestions = ["push.rs".to_owned()];
+        let mut draw = |ui: &mut egui::Ui| {
+            let colors = crate::theme::colors(ui.ctx());
+            let _ = Composer::new(&mut text, "build", "model")
+                .suggestions(&suggestions)
+                .show(ui, &colors);
+        };
+
+        focus_field(&mut harness, &mut draw);
+        let capture = harness.type_text("@zzz", &mut draw);
+
+        capture.assert_drew("an unmatched mention", 1, &["no loaded file matches @zzz"]);
+    }
+
+    /// Focuses the composer's field through its AccessKit name.
+    ///
+    /// `type_text` routes `Event::Text` to the focused widget and nothing else,
+    /// so this click is `type_text`'s documented precondition, not decoration.
+    fn focus_field(harness: &mut Harness, draw: &mut impl FnMut(&mut egui::Ui)) {
+        let settle = harness.settle(&mut *draw);
+        let field = settle
+            .label_center("Message")
+            .expect("the composer's TextEdit is not addressable as \"Message\"");
+        harness.click(field, &mut *draw);
+    }
+
+    /// Accumulates one frame's report.
+    ///
+    /// `Harness::press` draws three passes and only the first sees the key, so
+    /// a plain assignment would erase the `send` that pass produced.
+    fn report(total: &mut ComposerAction, frame: ComposerAction) {
+        total.send |= frame.send;
+        total.pick_model |= frame.pick_model;
+        total.pick_agent |= frame.pick_agent;
     }
 
     #[test]
