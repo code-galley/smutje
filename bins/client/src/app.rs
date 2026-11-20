@@ -714,14 +714,27 @@ impl ClientApp {
             SendPlan::Queue => {
                 let message = self.queued_message(text);
                 let checkpoints = self.session.checkpoints;
+                let now = self.now;
                 let entry = self.composers.entry(session_id).or_default();
                 // Only the first enqueue arms the queue: a later message must
                 // not move the baseline the flush is measured from.
                 if entry.queue.is_empty() {
                     entry.armed_at = checkpoints;
+                    // CR-03: one rule — the first enqueue arms the same
+                    // awaiting-turn deadline a draft send arms, whichever arm
+                    // of `send_plan` queued it. A queue filled through the
+                    // `send_pending` arm (Enter, then Enter again before the
+                    // POST resolves) otherwise reaches `flush_queue` with the
+                    // status still `Idle` and no new checkpoint, and the idle
+                    // fallback posts it into the turn that POST just started;
+                    // `maybe_start` then strands it. Queueing is arm-and-hold,
+                    // not flushing: nothing is posted here. The deadline is a
+                    // liveness bound — `observe_session` clears it when the
+                    // turn goes live, and it expires on its own if no turn
+                    // starts.
+                    entry.awaiting_turn_until = Some(now + TURN_START_GRACE_SECS);
                 }
                 entry.queue.push(message);
-                // Arming is not flushing: the deadline is left alone here.
                 self.composer.clear();
             }
         }
@@ -1764,6 +1777,80 @@ mod tests {
         assert!(
             app.composers[&session_id].queue.is_empty(),
             "the second message flushes on the next checkpoint"
+        );
+    }
+
+    /// CR-03: a queue filled by the `Queue` branch is arm-and-hold.
+    ///
+    /// The repro: an idle session takes the first Enter as a send, the POST is
+    /// still on the wire when the second Enter arrives, so `send_plan` queues
+    /// it through its `send_pending` arm. The post then resolves while the
+    /// session still reads `Idle` and no checkpoint has arrived — the frame the
+    /// idle fallback used to post into the turn that post had just started.
+    #[test]
+    fn a_queue_filled_by_the_queue_branch_does_not_flush_into_the_started_turn() {
+        let mut app = offline_app(fixtures::mid_stream());
+        set_status(&mut app, SessionStatus::Idle);
+        app.session.streaming = false;
+        app.session.checkpoints = 4;
+        app.now = 100.0;
+        let session_id = app.selected_session.expect("a session is open");
+
+        // The first Enter posted "ship it"; its response is already ready but
+        // has not been polled yet.
+        let stored = app.session.messages[0].clone();
+        app.send_pending = Some(Promise::from_ready((
+            session_id,
+            Ok(PostMessageResponse {
+                message: stored.clone(),
+                event: smutje_protocol::Event {
+                    id: smutje_protocol::EventId::new(9),
+                    session_id,
+                    created_at: stored.created_at,
+                    payload: smutje_protocol::EventPayload::MessageCreated { message: stored },
+                },
+            }),
+        )));
+        app.pending_send_text = Some("ship it".to_owned());
+
+        // The second Enter, before that response is polled: a queue, through
+        // the `send_pending` arm rather than `Active`.
+        app.composer = "and then?".to_owned();
+        app.submit_composer();
+        assert_eq!(
+            send_plan(true, SessionStatus::Idle, false, true, "and then?"),
+            SendPlan::Queue,
+            "this is the send_pending queue path the repro uses"
+        );
+        assert_eq!(app.composers[&session_id].queue.len(), 1);
+        assert!(
+            app.composers[&session_id].awaiting_turn_until.is_some(),
+            "the Queue branch must arm the deadline a draft send arms"
+        );
+
+        // First half: the following frame is still `Idle` with the checkpoint
+        // count unchanged, exactly as the repro reaches it. Nothing may post.
+        app.poll_session(&Context::default());
+        assert!(app.send_pending.is_none(), "the ready post was folded");
+        assert_eq!(
+            app.session.checkpoints, 4,
+            "the resolved post left no checkpoint"
+        );
+        assert_eq!(
+            app.composers[&session_id].queue.len(),
+            1,
+            "the queued message must not be posted into the turn the resolved post started"
+        );
+        assert_eq!(app.composers[&session_id].armed_at, 4);
+
+        // Second half: the guard is a deadline, not a permanent block. The
+        // turn the resolved post started leaves a checkpoint and the message
+        // flushes on it.
+        app.session.checkpoints = 5;
+        app.poll_session(&Context::default());
+        assert!(
+            app.composers[&session_id].queue.is_empty(),
+            "the queue must still flush once the turn completes"
         );
     }
 

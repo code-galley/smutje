@@ -1082,7 +1082,20 @@ impl ClientApp {
                 if ui.selectable_label(selected, label.small()).clicked() {
                     activate = Some(path.clone());
                 }
-                if ui.small_button("×").on_hover_text("Close tab").clicked() {
+                // SESSION-09: the small class gives a button no minimum, so at
+                // phone width the close control asks for the touch floor
+                // itself. Its accessible name is the word, never the glyph.
+                let close_tab = ui
+                    .add(
+                        egui::Button::new("×")
+                            .small()
+                            .min_size(primitives::touch_min_size(ui)),
+                    )
+                    .on_hover_text("Close tab");
+                close_tab.widget_info(|| {
+                    egui::WidgetInfo::labeled(egui::Role::Button, true, "Close tab")
+                });
+                if close_tab.clicked() {
                     close = Some(path);
                 }
             }

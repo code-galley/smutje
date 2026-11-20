@@ -15,7 +15,8 @@ use chrono::{Duration, Utc};
 use smutje_protocol::{
     Author, MeResponse, Message, MessageId, MessageRole, Part, PartId, PermissionDecision,
     PermissionPrompt, Project, ProjectId, Session, SessionId, SessionStatus, SyncChange,
-    SyncCheckpointResponse, User, UserId,
+    SyncChangeStatus, SyncCheckpointResponse, SyncDiffResponse, SyncFileDiff, SyncStatus, User,
+    UserId,
 };
 
 /// One hunk with one deletion and one addition, so the diff rows a running
@@ -52,7 +53,7 @@ const SAMPLE_EDIT_PATCH: &str = "\
 use crate::{
     app::ClientApp,
     reducer::{CompactionMarker, LiveDiff, ResolvedPermission},
-    state::{Persisted, QueuedMessage, SettingsCategory},
+    state::{EditorTabState, Persisted, QueuedMessage, SettingsCategory},
 };
 
 /// A named state a screen test can render.
@@ -542,6 +543,14 @@ fn seed_orphan_result(app: &mut ClientApp) {
 /// Seeds [`seed_mid_stream`] plus a resolved `edit` call and its live diff.
 fn seed_diff_card(app: &mut ClientApp) {
     seed_mid_stream(app);
+    seed_live_diff(app);
+}
+
+/// Seeds the live diff [`seed_diff_card`] and the phone walk share.
+///
+/// The live diff belongs to an `edit` call already in the transcript, so the
+/// Diff tab's "Live agent diffs" section paints a card rather than its hint.
+fn seed_live_diff(app: &mut ClientApp) {
     let session_id = SessionId::from_uuid(uuid::Uuid::from_u128(3));
     let part = |n: u128| PartId::from_uuid(uuid::Uuid::from_u128(n));
     let path = "crates/sync/src/push.rs";
@@ -584,6 +593,112 @@ fn seed_diff_card(app: &mut ClientApp) {
             deletions: 1,
         },
     );
+}
+
+/// Opens the live diff's file with the agent's buffer and the old disk text.
+///
+/// The Diff tab's hunk controls only paint when the file is open in the editor
+/// *and* the disk copy differs from the buffer; seeding the live diff alone
+/// leaves that section on its "Open this file" hint, so the Accept/Reject
+/// buttons would never be measured at all.
+fn seed_phone_hunks(app: &mut ClientApp) {
+    let path = "crates/sync/src/push.rs";
+    let buffer = "fn push() {\n    retry_forever();\n}\n";
+    let disk = "fn push() {\n    send().unwrap();\n}\n";
+    app.editor.store.open(path, buffer);
+    let mut tab = EditorTabState::new(path.to_owned(), buffer.to_owned());
+    tab.disk_text = Some(disk.to_owned());
+    app.editor.tabs.insert(path.to_owned(), tab);
+}
+
+/// Seeds the jj status and working-copy diff the jj and Diff tabs read.
+///
+/// One changed file and one change row, with the requests marked as already
+/// attempted: an un-attempted project would make the panels spawn a request and
+/// paint their loading hint instead of the rows this walk exists to measure.
+fn seed_sync_snapshot(app: &mut ClientApp) {
+    // The tab buttons refresh jj state when clicked (`ui_main.rs:835-843`), and
+    // `load_sync`/`load_sync_diff` clear the seeded snapshot when the project
+    // they are called for differs from `sync.project`. Marking the project here
+    // keeps the seeded rows on screen through the walk's real tab click instead
+    // of handing it a state the app can never be in.
+    app.sync.project = app.selected_project;
+    let change = SyncChange {
+        change_id: "kxqzvmplwxyz".to_owned(),
+        commit_id: "a1b2c3d4e5f6".to_owned(),
+        description: "Add retry to push".to_owned(),
+        author_name: "Smutje".to_owned(),
+        author_email: "agent@smutje.local".to_owned(),
+        timestamp: Utc::now(),
+        bookmarks: vec!["main".to_owned()],
+        conflicted: false,
+    };
+    app.sync.status = Some(SyncStatus {
+        initialized: true,
+        workspace: Some("/workspace/code-galley".to_owned()),
+        remote: None,
+        bookmark: "main".to_owned(),
+        head: Some(change.clone()),
+        changes: vec![change],
+        conflicts: Vec::new(),
+        large_files: Vec::new(),
+    });
+    app.sync.attempted_status = true;
+    app.sync.diff = Some(SyncDiffResponse {
+        files: vec![SyncFileDiff {
+            path: "crates/sync/src/push.rs".to_owned(),
+            status: SyncChangeStatus::Modified,
+            patch: SAMPLE_EDIT_PATCH.to_owned(),
+            additions: 4,
+            deletions: 1,
+            binary: false,
+        }],
+    });
+    app.sync.attempted_diff = true;
+}
+
+/// Appends a finished agent message whose only part is reasoning.
+///
+/// `mid_stream` carries reasoning, but whether its block falls inside the
+/// phone's pinned-bottom transcript depends on how much of the history fits at
+/// 390×844. A reasoning part at the end is where a live turn paints one, and a
+/// collapsed [`crate::ui::thinking_block::ThinkingBlock`] is still a disclosure
+/// row — this pins the Chat pass's thinking coverage instead of leaving it to
+/// viewport arithmetic.
+fn seed_visible_thinking(app: &mut ClientApp) {
+    let Some(session_id) = app.selected_session else {
+        return;
+    };
+    let at = app
+        .session
+        .messages
+        .last()
+        .map_or_else(Utc::now, |message| message.created_at)
+        + Duration::seconds(1);
+    app.session.messages.push(Message {
+        id: MessageId::from_uuid(uuid::Uuid::from_u128(3000)),
+        session_id,
+        role: MessageRole::Assistant,
+        parts: vec![Part::Reasoning {
+            id: PartId::from_uuid(uuid::Uuid::from_u128(3001)),
+            text: "Check the retry budget before touching the caller.".to_owned(),
+        }],
+        author: None,
+        created_at: at,
+    });
+}
+
+/// Everything the phone tab walk needs to measure a populated session.
+///
+/// T1 measured six of seven tabs with an empty Diff body and no visible
+/// reasoning block, which is the false coverage this replaces: a bare state
+/// passes on the reload button alone and never measures the controls inside a
+/// card. One helper, so the walk and the fixture guard seed the same shape.
+pub fn populate_phone_session(app: &mut ClientApp) {
+    seed_live_diff(app);
+    seed_phone_hunks(app);
+    seed_sync_snapshot(app);
+    seed_visible_thinking(app);
 }
 
 /// The checkpoint shape the header reads: an opaque change id, no conflicts,
@@ -639,8 +754,8 @@ mod tests {
 
     use super::{
         checkpointed, compacted, diff_card, empty, idle_finished, long_transcript, mid_stream,
-        orphan_result, permission_pending, permission_resolved, projects, queued_message, settings,
-        two_session_apps,
+        orphan_result, permission_pending, permission_resolved, populate_phone_session, projects,
+        queued_message, settings, two_session_apps,
     };
 
     /// Every fixture builds a shell the app believes is signed in, so no screen
@@ -882,6 +997,61 @@ mod tests {
                                 == Some("crates/sync/src/push.rs")
                 )),
             "the live diff must belong to an edit call for that path"
+        );
+    }
+
+    /// The phone walk's populated state must carry every body it claims to
+    /// measure. T1's false coverage looked seeded because the test named a tab,
+    /// not because the tab had anything in it.
+    #[test]
+    fn the_phone_population_carries_a_diff_a_change_and_thinking() {
+        let mut app = permission_pending().app();
+        populate_phone_session(&mut app);
+
+        assert!(
+            !app.session.live_diffs.is_empty(),
+            "the Diff tab's live-diff card needs a live diff"
+        );
+        assert!(
+            app.sync
+                .diff
+                .as_ref()
+                .is_some_and(|diff| !diff.files.is_empty()),
+            "the Diff tab's working-copy section needs a file to paint"
+        );
+        assert!(
+            app.sync
+                .status
+                .as_ref()
+                .is_some_and(|status| !status.changes.is_empty()),
+            "the jj tab's change log needs at least one change"
+        );
+        assert_eq!(
+            app.sync.project, app.selected_project,
+            "the seeded snapshot must name the selected project, or the tab \
+             button's refresh clears it before the walk measures anything"
+        );
+        let path = "crates/sync/src/push.rs";
+        assert!(
+            app.editor.store.get(std::path::Path::new(path)).is_some()
+                && app
+                    .editor
+                    .tabs
+                    .get(path)
+                    .is_some_and(|tab| tab.disk_text.is_some()),
+            "the live diff's hunk controls only paint for an open file with a \
+             disk copy to diff against"
+        );
+        assert!(
+            matches!(
+                app.session
+                    .messages
+                    .last()
+                    .and_then(|message| message.parts.last()),
+                Some(Part::Reasoning { text, .. }) if !text.trim().is_empty()
+            ),
+            "the walk's thinking block must end the transcript, or the \
+             pinned-bottom transcript can cull it above the viewport"
         );
     }
 

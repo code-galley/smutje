@@ -106,7 +106,20 @@ impl ClientApp {
                 chosen = tab;
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.small_button("×").on_hover_text("Hide panel").clicked() {
+                // SESSION-09: the small class gives a button no minimum, so at
+                // phone width the panel's `×` asks for the touch floor itself.
+                // Its accessible name is the word, never the glyph.
+                let hide = ui
+                    .add(
+                        egui::Button::new("×")
+                            .small()
+                            .min_size(primitives::touch_min_size(ui)),
+                    )
+                    .on_hover_text("Hide panel");
+                hide.widget_info(|| {
+                    egui::WidgetInfo::labeled(egui::Role::Button, true, "Hide panel")
+                });
+                if hide.clicked() {
                     if compact {
                         self.context_overlay_open = false;
                     } else {
@@ -409,7 +422,20 @@ impl ClientApp {
                 );
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.small_button("↻").on_hover_text("Reload tree").clicked() {
+                // SESSION-09: the small class gives no minimum; the reload
+                // control is raised to the phone's touch floor where it is
+                // drawn, and named by the word rather than the glyph.
+                let reload = ui
+                    .add(
+                        egui::Button::new("↻")
+                            .small()
+                            .min_size(primitives::touch_min_size(ui)),
+                    )
+                    .on_hover_text("Reload tree");
+                reload.widget_info(|| {
+                    egui::WidgetInfo::labeled(egui::Role::Button, true, "Reload tree")
+                });
+                if reload.clicked() {
                     refresh = true;
                 }
             });
@@ -468,7 +494,15 @@ impl ClientApp {
                     Label::new(RichText::new(&path).monospace().strong().color(colors.text))
                         .truncate(),
                 );
-                if ui.small_button("Open editor").clicked() {
+                // SESSION-09: a word-labelled small button asks for the phone
+                // floor itself; at desktop width `touch_min_size` is zero and
+                // the control keeps the small class's size.
+                let open = ui.add(
+                    egui::Button::new("Open editor")
+                        .small()
+                        .min_size(primitives::touch_min_size(ui)),
+                );
+                if open.clicked() {
                     self.open_editor_path(path);
                 }
             });
@@ -497,7 +531,12 @@ impl ClientApp {
             };
             let indent = depth as f32 * space::P12;
 
-            let (response, _) = primitives::clickable_row(ui, 21.0, selected, colors, |ui| {
+            // SESSION-09: a hand-allocated row is exactly as tall as it is
+            // told, and at phone width a thumb needs the touch floor. The
+            // desktop's 21 px row is unchanged (`touch_min_size` is
+            // `Vec2::ZERO` above the phone boundary).
+            let row_height = 21.0_f32.max(primitives::touch_min_size(ui).y);
+            let (response, _) = primitives::clickable_row(ui, row_height, selected, colors, |ui| {
                 ui.horizontal(|ui| {
                     ui.add_space(indent);
                     ui.label(
@@ -551,7 +590,20 @@ impl ClientApp {
         ui.horizontal(|ui| {
             primitives::section_label(ui, "Working-copy diff", &colors);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.small_button("↻").on_hover_text("Reload diff").clicked() {
+                // SESSION-09: the small class gives no minimum; the reload
+                // control is raised to the phone's touch floor where it is
+                // drawn, and named by the word rather than the glyph.
+                let reload = ui
+                    .add(
+                        egui::Button::new("↻")
+                            .small()
+                            .min_size(primitives::touch_min_size(ui)),
+                    )
+                    .on_hover_text("Reload diff");
+                reload.widget_info(|| {
+                    egui::WidgetInfo::labeled(egui::Role::Button, true, "Reload diff")
+                });
+                if reload.clicked() {
                     refresh = true;
                 }
             });
@@ -761,11 +813,20 @@ impl ClientApp {
                 );
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui
-                    .small_button("↻")
-                    .on_hover_text("Reload jj state")
-                    .clicked()
-                {
+                // SESSION-09: the small class gives no minimum; the reload
+                // control is raised to the phone's touch floor where it is
+                // drawn, and named by the word rather than the glyph.
+                let reload = ui
+                    .add(
+                        egui::Button::new("↻")
+                            .small()
+                            .min_size(primitives::touch_min_size(ui)),
+                    )
+                    .on_hover_text("Reload jj state");
+                reload.widget_info(|| {
+                    egui::WidgetInfo::labeled(egui::Role::Button, true, "Reload jj state")
+                });
+                if reload.clicked() {
                     self.sync.status = None;
                     self.sync.attempted_status = false;
                     self.load_sync(project);

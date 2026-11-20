@@ -122,17 +122,23 @@ impl ClientApp {
             // truth across restarts and the class is part of the id salt, so
             // one width never decides another class's geometry (SESSION-08).
             let stored = self.persisted.panels(layout).right;
+            let size_range = 300.0..=760.0;
             let response = Panel::right(right_panel_salt(layout))
                 .default_size(stored)
-                .size_range(300.0..=760.0)
+                .size_range(size_range.clone())
                 .resizable(true)
                 .frame(side_panel_frame(&colors))
                 .show(ui, |ui| self.context_panel(ui, false));
+            // `Panel::show` hands back the body's response, not its resize
+            // handle's, so the gate reads the handle from the context by the
+            // same salt the panel mounted with.
+            let resize = ctx.read_response(panel_resize_id(ui, right_panel_salt(layout)));
             self.write_back_panel_size(
-                &ctx,
                 layout,
+                resize,
                 response.response.rect.width(),
                 stored,
+                size_range,
                 |prefs, size| prefs.right = size,
             );
         }
@@ -149,9 +155,10 @@ impl ClientApp {
             // its salt is already distinct.
             let role = theme::TerminalRole::Session;
             let stored = self.persisted.panels(layout).terminal;
+            let size_range = 120.0..=520.0;
             let response = Panel::bottom(terminal_panel_salt(layout, role))
                 .default_size(stored)
-                .size_range(120.0..=520.0)
+                .size_range(size_range.clone())
                 .resizable(true)
                 .frame(
                     Frame::new()
@@ -168,11 +175,13 @@ impl ClientApp {
                     ui.set_min_height(ui.available_height());
                     self.bottom_panel(ui);
                 });
+            let resize = ctx.read_response(panel_resize_id(ui, terminal_panel_salt(layout, role)));
             self.write_back_panel_size(
-                &ctx,
                 layout,
+                resize,
                 response.response.rect.height(),
                 stored,
+                size_range,
                 |prefs, size| prefs.terminal = size,
             );
         }
@@ -279,26 +288,37 @@ impl ClientApp {
         }
     }
 
-    /// Writes an observed panel size into `Persisted`, but only during a drag.
+    /// Writes an observed panel size into `Persisted`, but only while this
+    /// panel's own splitter is being dragged.
     ///
-    /// Both gates are load-bearing (T-04-21). `pointer.any_down()` is what keeps
-    /// a clamped frame — a window too small for the panel, or a panel
-    /// mid-animation — from being written back as if the user had chosen it, so
-    /// a narrow window can never silently shrink the saved size. The 0.5 point
+    /// Three gates are load-bearing (T-04-21). The first is the splitter's
+    /// response: `dragged()` while the pointer holds the handle and
+    /// `drag_stopped()` on the release frame, which is the frame egui
+    /// recomputes the size on. A press anywhere else in the window is not a
+    /// resize, so a frame clamped by a window too small for the stored size can
+    /// never be written back however many times the user clicks. The second
+    /// refuses an `observed` that is not strictly inside `size_range`, so a drag
+    /// that ends clamped at the edge is not stored either. The 0.5 point
     /// threshold keeps float noise out. `dirty_persist` is what actually reaches
     /// disk (`persist_if_dirty`), so a write without it would be lost.
     fn write_back_panel_size(
         &mut self,
-        ctx: &Context,
         layout: LayoutClass,
+        resize: Option<egui::Response>,
         observed: f32,
         stored: f32,
+        size_range: std::ops::RangeInclusive<f32>,
         store: fn(&mut crate::state::PanelPrefs, f32),
     ) {
-        if !ctx.input(|input| input.pointer.any_down()) {
+        let resizing = resize.is_some_and(|response| response.dragged() || response.drag_stopped());
+        if !resizing {
             return;
         }
         if (observed - stored).abs() <= 0.5 {
+            return;
+        }
+        let (min, max) = size_range.into_inner();
+        if observed <= min || observed >= max {
             return;
         }
         store(self.persisted.panels_mut(layout), observed);
@@ -1931,6 +1951,18 @@ pub(crate) fn terminal_panel_salt(
     ("smutje-terminal-panel", class, role)
 }
 
+/// The id of a mounted panel's resize handle.
+///
+/// `Panel::show` returns the body's response, not the handle's, so the size
+/// write-back reads the handle from the context instead of being handed it.
+/// egui derives the handle as `panel_id.with("__resize")`
+/// (`egui-0.37.0/src/containers/panel.rs:36-37`), and the panel id as
+/// `parent_ui.scope_id().with(id_salt)` (`:966-975`). The salt here is the same
+/// one the panel was mounted with, which is what makes the two ids agree.
+fn panel_resize_id(ui: &Ui, salt: impl std::hash::Hash + std::fmt::Debug) -> egui::Id {
+    ui.scope_id().with(salt).with("__resize")
+}
+
 fn nonempty(value: &str) -> Option<String> {
     let trimmed = value.trim();
     (!trimmed.is_empty()).then(|| trimmed.to_owned())
@@ -2587,6 +2619,56 @@ mod tests {
             kept.is_some(),
             "the second frame evicted a PanelState — the seeding path must run \
              once, or a drag later in the run would be undone on the next frame"
+        );
+    }
+
+    /// T-04-21: a frame clamped by the window is not a choice, so a click
+    /// anywhere must not save it.
+    ///
+    /// 900 px is Desktop but leaves only 668 px beside the 232 px sidebar, so
+    /// egui shrinks the stored 760 px context panel below the width `Persisted`
+    /// holds. The old global `pointer.any_down()` gate persisted that clamp on
+    /// the next press anywhere; only the panel's own splitter may write now, and
+    /// the click below is not on it (T2 of 04-16). The splitter assertion is the
+    /// premise, not the result: if the frame were not clamped the click would
+    /// prove nothing.
+    #[test]
+    fn a_click_on_a_clamped_panel_does_not_overwrite_the_stored_width() {
+        let size = egui::vec2(900.0, 900.0);
+        let mut app = fixtures::empty().app();
+        app.persisted.panels.desktop.right = 760.0;
+        let mut harness = Harness::new(size, theme::ThemeChoice::Dark);
+
+        let clamped = harness.settle(|ui| app.frame_ui(ui));
+        let tree = clamped.tree.as_ref().expect("AccessKit tree");
+        let splitters: Vec<f32> = tree
+            .nodes
+            .iter()
+            .filter(|(_, node)| node.role() == egui::Role::Splitter)
+            .filter_map(|(_, node)| node.bounds())
+            .map(|bounds| bounds.x0 as f32)
+            .collect();
+        assert!(
+            !splitters.is_empty(),
+            "the resizable panels registered no resize handle: {:?}",
+            clamped.texts
+        );
+        let leftmost = splitters.iter().copied().fold(f32::INFINITY, f32::min);
+        assert!(
+            leftmost > 200.0,
+            "the 900 px window did not clamp the 760 px context panel (its edge is \
+             at x={leftmost:.1}), so a click here would prove nothing: {splitters:?}"
+        );
+
+        harness.click(egui::pos2(size.x * 0.5, size.y * 0.5), |ui| {
+            app.frame_ui(ui)
+        });
+
+        let stored = app.persisted.panels(LayoutClass::Desktop).right;
+        assert!(
+            (stored - 760.0).abs() < 0.001,
+            "a click anywhere in the app persisted the width the window clamped \
+             ({stored:.1}), not the 760 the user chose"
         );
     }
 

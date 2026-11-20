@@ -18,12 +18,13 @@
 //! coverage.
 
 use smutje_protocol::{
-    EditorDiagnostic, EditorSeverity, EventPayload, ModelInfo, PermissionDecision, SessionStatus,
-    TextPosition, TextRange, UpdateSessionRequest,
+    EditorDiagnostic, EditorSeverity, EventPayload, FileEntry, FileTree, ModelInfo,
+    PermissionDecision, SessionStatus, TextPosition, TextRange, UpdateSessionRequest,
 };
 
 use crate::{
     api::ApiError,
+    app::ClientApp,
     router::{LayoutClass, Screen},
     state::{BottomTab, EditorTabState, MobileTab},
     theme::{ThemeChoice, size, space},
@@ -799,6 +800,140 @@ fn the_permission_answer_settles_the_card() {
     );
 }
 
+/// 04-16/T3: a successful answer POST must not delete the prompt the event needs.
+///
+/// The production frame is `poll_all`: `poll_session` (which polls the answer
+/// POST, `app.rs:990`) runs before `live.poll` (which folds the event, `:999`), so
+/// the 2xx can land one frame before the `PermissionResolved` that settles the
+/// card. `the_permission_answer_settles_the_card` folds the event while the
+/// prompt is still open and cannot see that ordering; this test drives it — the
+/// ready POST is polled first, and only then is the event folded through the
+/// same call `live.poll` makes (`SessionState::apply_payload_json`,
+/// `live.rs:284`), because `Live`'s socket is private to its module.
+#[test]
+fn the_post_success_arm_leaves_the_prompt_for_the_event() {
+    let size = egui::vec2(1440.0, 900.0);
+    let theme = ThemeChoice::Dark;
+    let case = "permission_pending Session 1440×900 Dark POST-then-event";
+    let ctx = egui::Context::default();
+
+    let mut app = fixtures::permission_pending().app();
+    app.router.go(Screen::Session);
+    let mut harness = Harness::new(size, theme);
+
+    let capture = harness.settle(|ui| app.frame_ui(ui));
+    let allow = capture.label_center("Allow once").unwrap_or_else(|| {
+        panic!(
+            "{case}: the open prompt offers no Allow once control: {:?}",
+            capture.texts
+        )
+    });
+    harness.click(allow, |ui| app.frame_ui(ui));
+    assert_eq!(
+        app.permission_answers.get("perm-1"),
+        Some(&PermissionDecision::AllowOnce),
+        "{case}: the click must record the decision locally"
+    );
+
+    // The POST resolves first, in `poll_session`. `answer_permission`'s spawn
+    // cannot resolve under the test runtime, so a ready success stands in for
+    // it — the same value the real promise would deliver.
+    app.permission_pending.insert(
+        "perm-1".to_owned(),
+        poll_promise::Promise::from_ready(("perm-1".to_owned(), Ok(()))),
+    );
+    app.poll_session(&ctx);
+    assert!(
+        app.permission_pending.is_empty(),
+        "{case}: the ready POST was not polled"
+    );
+    assert_eq!(
+        app.session.permissions.len(),
+        1,
+        "{case}: the successful POST deleted the prompt the event needs: {:?}",
+        app.session.permissions
+    );
+    assert_eq!(
+        app.permission_answers.get("perm-1"),
+        Some(&PermissionDecision::AllowOnce),
+        "{case}: the optimistic answer must survive the POST"
+    );
+
+    // Until the event lands, the user sees their own answer on the open card.
+    let capture = harness.settle(|ui| app.frame_ui(ui));
+    capture.assert_drew(case, 1, &["Allow once by you", "Run the test suite?"]);
+
+    // The event arrives in the following `live.poll` — the reducer settles only
+    // a prompt it still finds in `permissions`.
+    app.session.apply_payload_json(&serde_json::json!({
+        "type": "permission_resolved",
+        "request_id": "perm-1",
+        "decision": "allow_once"
+    }));
+    // The server also restores the session to `Active` when it resolves (see the
+    // neighbouring test), or the "waiting for a permission answer" banner would
+    // paint over the settled card.
+    if let Some(mut session) = app.session.session.clone() {
+        session.status = SessionStatus::Active;
+        app.session.apply(EventPayload::SessionUpdated { session });
+    }
+
+    // (a) exactly one settled card, carrying the decision the user picked.
+    assert_eq!(
+        app.session.resolved.len(),
+        1,
+        "{case}: the event must settle exactly one card: {:?}",
+        app.session.resolved
+    );
+    assert_eq!(
+        app.session.resolved[0].decision,
+        PermissionDecision::AllowOnce,
+        "{case}: the settled card must carry the user's decision"
+    );
+    // (b) no open prompt survives the event.
+    assert!(
+        app.session.permissions.is_empty(),
+        "{case}: the event must close the prompt: {:?}",
+        app.session.permissions
+    );
+    // (d) the settled card is still titled by the prompt's original text.
+    assert_eq!(
+        app.session.resolved[0].prompt.description, "Run the test suite?",
+        "{case}: the settled card lost the prompt that titles it"
+    );
+
+    // The pruning rule now keys on the event: the next `poll_session` drops the
+    // optimistic answer because the prompt has left `permissions` — and only
+    // because of that.
+    app.poll_session(&ctx);
+    assert!(
+        !app.permission_answers.contains_key("perm-1"),
+        "{case}: the settled prompt's optimistic answer must be pruned"
+    );
+
+    let capture = harness.settle(|ui| app.frame_ui(ui));
+    capture.assert_drew(
+        case,
+        1,
+        &["Allow once · who is not reported", "Run the test suite?"],
+    );
+    // (c) no answer button is left behind.
+    let tree = capture
+        .tree
+        .as_ref()
+        .expect("the capture must carry an AccessKit tree");
+    for (id, node) in &tree.nodes {
+        if node.role() == egui::Role::Button
+            && let Some(label) = node.label()
+        {
+            assert!(
+                !label.contains("Allow") && !label.contains("Deny"),
+                "{case}: the settled card still offers {label:?} ({id:?})"
+            );
+        }
+    }
+}
+
 /// Two mounted session views must not share focus, scroll offset, or composer.///
 /// The frame harness disables egui's id-clash warning (`test_harness.rs`), so a
 /// missing salt fails **silently** and only a cross-instance assertion can see
@@ -1236,30 +1371,260 @@ fn phone_targets(capture: &Capture) -> Vec<(String, egui::Rect)> {
         .collect()
 }
 
-/// SESSION-09 / T-04-24: every interactive node at 390×844 is ≥44 px tall.
+/// The accessible labels of every disclosure in the frame, in tree order.
 ///
-/// The walk runs over the widest control set (`permission_pending`: header,
-/// prompt buttons, composer) and then over the Sessions tab (the sidebar's two
-/// controls), in both themes — a palette swap must not change geometry.
+/// The Diff and Chat passes assert against this rather than trusting the
+/// non-vacuity count alone: T1 measured both tabs on an empty body, and a count
+/// the shell's own buttons can satisfy cannot tell a populated screen from a
+/// bare one.
+fn phone_disclosures(capture: &Capture) -> Vec<String> {
+    capture
+        .tree
+        .as_ref()
+        .map(|tree| {
+            tree.nodes
+                .iter()
+                .filter(|(_, node)| node.role() == egui::Role::DisclosureTriangle)
+                .filter_map(|(_, node)| node.label().or_else(|| node.value()).map(str::to_owned))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The seven tabs the phone's session screen mounts, in the strip's own order
+/// (`ui_main.rs:774-782`).
 ///
-/// **Non-vacuity is part of the assertion.** Each pass demands a minimum number
-/// of *checked* nodes, because the failure Pitfall 7 names is a walk that
-/// silently measures nothing and reports success. The floors are set just below
-/// the counts measured at the time of writing (**22** on Chat, **16** on
-/// Sessions), so an unrelated row leaving the viewport does not make the test
-/// flaky while a tree that collapsed still falls far below them.
+/// One list, so a new `MobileTab` variant cannot be added without this walk
+/// either reaching it or failing to compile.
+const PHONE_TABS: [MobileTab; 7] = [
+    MobileTab::Sessions,
+    MobileTab::Chat,
+    MobileTab::Files,
+    MobileTab::Editor,
+    MobileTab::Terminal,
+    MobileTab::Diff,
+    MobileTab::Sync,
+];
+
+/// The window every phone assertion runs in, as a rect.
+fn phone_frame() -> egui::Rect {
+    egui::Rect::from_min_size(egui::Pos2::ZERO, PHONE)
+}
+
+/// The fixture the tab walk renders: `permission_pending` plus the bodies its
+/// tabs need to paint a populated screen.
+///
+/// Files, Editor, Terminal, Diff and jj paint their header controls without
+/// data, but the controls this walk exists for are inside the bodies: the file
+/// tree's `clickable_row`s, the Editor's per-tab `×`, and — the gap T1 left —
+/// the Diff tab's diff cards and hunk buttons. A bare fixture would let those
+/// tabs pass on their reload button alone, which is the vacuous coverage this
+/// test replaces. The Diff, jj and Chat bodies come from
+/// [`fixtures::populate_phone_session`], so the walk and the fixture guard seed
+/// the same shape.
+fn phone_session_app() -> ClientApp {
+    let mut app = fixtures::permission_pending().app();
+    app.router.go(Screen::Session);
+
+    // Files: a root with one directory expanded and one file selected, so the
+    // walk sees a directory row, a nested file row and the "Open editor"
+    // control beside the selected path.
+    app.files.root = Some(FileTree {
+        path: String::new(),
+        entries: vec![
+            FileEntry {
+                path: "src".to_owned(),
+                name: "src".to_owned(),
+                is_dir: true,
+                size: 0,
+            },
+            FileEntry {
+                path: "README.md".to_owned(),
+                name: "README.md".to_owned(),
+                is_dir: false,
+                size: 12,
+            },
+        ],
+    });
+    app.files.expanded.insert("src".to_owned());
+    app.files.dirs.insert(
+        "src".to_owned(),
+        FileTree {
+            path: "src".to_owned(),
+            entries: vec![FileEntry {
+                path: "src/lib.rs".to_owned(),
+                name: "lib.rs".to_owned(),
+                is_dir: false,
+                size: 20,
+            }],
+        },
+    );
+    app.files.selected = Some("src/lib.rs".to_owned());
+
+    // Editor: an open document (the populate step adds the live diff's file as
+    // a second), so the tab strip paints a close `×` per tab rather than only
+    // the empty-state finder button.
+    app.editor.store.open("src/lib.rs", "fn main() {}\n");
+    app.editor.tabs.insert(
+        "src/lib.rs".to_owned(),
+        EditorTabState::new("src/lib.rs".to_owned(), "fn main() {}\n".to_owned()),
+    );
+
+    // Diff, jj and Chat: the working-copy diff, the jj change log and a
+    // reasoning block at the end of the transcript. Without these the Diff and
+    // Chat tabs paint an empty body and their controls go unmeasured — the
+    // false coverage this walk replaces.
+    fixtures::populate_phone_session(&mut app);
+    app
+}
+
+/// Switches the app to `tab` by clicking the shell's own tab button.
+///
+/// The strip is a horizontal `ScrollArea` (`ui_main.rs:784`), so at 390 px the
+/// last tabs paint past the viewport. A thumb reaches them by scrolling the
+/// strip, and so does this: the click is the app's switch in both cases. The
+/// test never writes `mobile_tab` itself, so a tab that only mounts when the
+/// field is set directly cannot pass.
+fn click_phone_tab(
+    app: &mut ClientApp,
+    harness: &mut Harness,
+    capture: Capture,
+    tab: MobileTab,
+) -> Capture {
+    let mut capture = capture;
+    for _ in 0..4 {
+        let target = capture.rect_of(tab.label()).unwrap_or_else(|| {
+            panic!(
+                "the mobile tab bar has no {:?} button: {:?}",
+                tab.label(),
+                capture.texts
+            )
+        });
+        if phone_frame().contains_rect(target) {
+            return harness.click(target.center(), |ui| app.frame_ui(ui));
+        }
+        // Scroll the strip to the right by a few buttons and re-read. The
+        // horizontal axis is the one a horizontal `ScrollArea` consumes, so the
+        // delta is horizontal: a vertical delta is a no-op here and is what
+        // made this helper fail to reach `Terminal` the first time it ran.
+        let strip = capture.rect_of(MobileTab::Chat.label()).unwrap_or_else(|| {
+            panic!(
+                "the mobile tab bar's Chat button is not in the frame: {:?}",
+                capture.texts
+            )
+        });
+        capture = harness.wheel(
+            egui::pos2(PHONE.x * 0.5, strip.center().y),
+            egui::vec2(-target.width() * 4.0, 0.0),
+            |ui| app.frame_ui(ui),
+        );
+    }
+    panic!(
+        "could not reach the {:?} tab by scrolling the tab strip",
+        tab.label()
+    );
+}
+
+/// The non-vacuity floor for one tab, and the count measured at the time of
+/// writing.
+///
+/// The floors sit two below the measured counts, so a row leaving the viewport
+/// does not make the test flaky while a body that stopped mounting — or a tab
+/// that silently fell back to Chat — falls far below them.
+fn phone_tab_floor(tab: MobileTab) -> (usize, usize) {
+    match tab {
+        MobileTab::Sessions => (14, 16),
+        MobileTab::Chat => (21, 23),
+        MobileTab::Files => (15, 17),
+        MobileTab::Editor => (19, 21),
+        MobileTab::Terminal => (11, 13),
+        MobileTab::Diff => (15, 17),
+        MobileTab::Sync => (15, 17),
+    }
+}
+
+/// SESSION-09 / T-04-24: every interactive node at 390×844 is ≥44 px tall, on
+/// **every** tab the phone's session screen mounts.
+///
+/// The walk visits all seven `MobileTab` variants — Sessions, Chat, Files,
+/// Editor, Terminal, Diff and jj — in both themes, because the tab bar decides
+/// which body the phone paints (`ui_main.rs:91-99`) and a palette swap must not
+/// change geometry. Each tab is reached by clicking the shell's own button
+/// (`click_phone_tab`), never by writing `mobile_tab` in the test.
+///
+/// **Non-vacuity is part of the assertion, per tab.** Each pass demands a
+/// minimum number of *checked* nodes, because the failure Pitfall 7 names is a
+/// walk that silently measures nothing and reports success. `phone_tab_floor`
+/// holds the measured count for the tab the case names; a tab whose body failed
+/// to mount cannot reach its floor.
+///
+/// **The screen is populated, not bare.** `phone_session_app` seeds a live
+/// diff, a working-copy diff, a jj change and a reasoning block, and the Diff
+/// and Chat passes assert their disclosures by label as well as by count: T1
+/// measured the Diff tab with an empty body (13 nodes, reload button only) and
+/// reported a floor it had not actually checked.
+///
+/// **What it does not measure:** each diff *line row* is one selectable `Label`,
+/// not an input, so the walk sees the card's disclosure and hunk controls but
+/// not the rows themselves; the reasoning prose sits inside the header it
+/// measured. The disclosure headers need no site-local `min_size`: egui grows a
+/// `CollapsingHeader` header to `spacing.interact_size`
+/// (`egui/src/containers/collapsing_header.rs:568`), which the phone theme sets
+/// to the touch floor, so they pass by the same step as a stock button.
+///
+/// The two shapes this walk exists for are the ones egui's phone `interact_size`
+/// step cannot reach: a `.small_button` (the small class gets `min_size:
+/// Vec2::ZERO`, `theme.rs:972-980`) and `primitives::clickable_row`'s exact
+/// `allocate_exact_size`. Both are fixed where they are drawn with
+/// `primitives::touch_min_size`, never by widening this assertion.
 #[test]
 fn every_phone_hit_target_meets_the_touch_floor() {
-    // Chat tab: the widest control set the phone can paint.
     for theme in [ThemeChoice::Dark, ThemeChoice::Light] {
-        let case = format!("permission_pending Session Chat 390×844 {theme:?}");
-        let capture = Harness::render(
-            &fixtures::permission_pending(),
-            Screen::Session,
-            PHONE,
-            theme,
-        );
-        assert_phone_floor(&capture, &case, 20, 22);
+        for tab in PHONE_TABS {
+            let case = format!(
+                "permission_pending Session {} 390×844 {theme:?}",
+                tab.label()
+            );
+            let mut app = phone_session_app();
+            let mut harness = Harness::new(PHONE, theme);
+            let capture = harness.settle(|ui| app.frame_ui(ui));
+            let capture = click_phone_tab(&mut app, &mut harness, capture, tab);
+            assert_eq!(
+                app.mobile_tab, tab,
+                "{case}: clicking the tab bar did not switch the app to {tab:?}"
+            );
+            let (floor, measured) = phone_tab_floor(tab);
+            assert_phone_floor(&capture, &case, floor, measured);
+
+            // Coverage, not just a floor. The Diff body is only populated when
+            // the fixture seeds a working-copy diff *and* a live diff, and the
+            // Chat pass must still see a reasoning block; a node count the
+            // shell's own buttons can reach would let either go unmeasured
+            // again — the false coverage T1's unseeded Diff left behind.
+            let disclosures = phone_disclosures(&capture);
+            match tab {
+                MobileTab::Diff => {
+                    let patch = disclosures
+                        .iter()
+                        .filter(|label| label.as_str() == "patch")
+                        .count();
+                    assert!(
+                        patch >= 2,
+                        "{case}: the Diff walk measured {patch} `patch` disclosure(s), \
+                         expected the working-copy card and the live-diff card: {disclosures:?}"
+                    );
+                }
+                MobileTab::Chat => assert!(
+                    disclosures.iter().any(|label| label == "Thinking"),
+                    "{case}: the Chat walk measured no thinking disclosure: {disclosures:?}"
+                ),
+                _ => {}
+            }
+        }
+
+        // The named controls the floor walk cannot identify on its own. The
+        // Chat pass above already walked their tree; these assert the specific
+        // labels.
 
         // The status bar's executor pill is the control the phone chrome had to
         // grow for, and it is the one the `interact_size` step cannot reach at
@@ -1267,6 +1632,13 @@ fn every_phone_hit_target_meets_the_touch_floor() {
         // by name, so the pill's *own* node is what satisfies the floor rather
         // than some neighbouring 44 px control (T-04-24, task 1's third
         // criterion).
+        let capture = Harness::render(
+            &fixtures::permission_pending(),
+            Screen::Session,
+            PHONE,
+            theme,
+        );
+        let case = format!("permission_pending Session Chat 390×844 {theme:?}");
         let pill = capture.rect_of("no executor").unwrap_or_else(|| {
             panic!(
                 "{case}: the status bar's executor pill is not in the frame: {:?}",
@@ -1279,14 +1651,6 @@ fn every_phone_hit_target_meets_the_touch_floor() {
             pill.height(),
             size::TOUCH_TARGET
         );
-
-        // Sessions tab: the sidebar, whose two controls task 2 fixed.
-        let mut app = fixtures::permission_pending().app();
-        app.router.go(Screen::Session);
-        app.mobile_tab = MobileTab::Sessions;
-        let case = format!("permission_pending Session Sessions 390×844 {theme:?}");
-        let capture = Harness::render_with(PHONE, theme, |ui| app.frame_ui(ui));
-        assert_phone_floor(&capture, &case, 14, 16);
 
         // 04-15: the composer's model button and every row of the picker it
         // opens. The trigger asks for the floor itself via `touch_min_size`
@@ -1333,7 +1697,7 @@ fn every_phone_hit_target_meets_the_touch_floor() {
     }
 }
 
-/// The walk itself, shared by the Chat and Sessions passes.
+/// The walk itself, shared by every tab's pass.
 fn assert_phone_floor(capture: &Capture, case: &str, min_checked: usize, measured: usize) {
     let targets = phone_targets(capture);
     let checked = targets.len();

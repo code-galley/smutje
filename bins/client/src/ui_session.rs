@@ -127,12 +127,20 @@ impl ClientApp {
                 continue;
             };
             match promise.try_take() {
-                Ok((request_id, Ok(()))) => {
-                    self.session
-                        .permissions
-                        .retain(|prompt| prompt.request_id != request_id);
-                }
+                // 04-16/T3: a 2xx is an *acceptance*, not a resolution, so
+                // nothing is removed here. The prompt must stay in `permissions`
+                // for `PermissionResolved` to move it into `resolved` with the
+                // decision — it is the only thing that can title the settled
+                // card. Until that event lands, `permissions_ui` keeps the
+                // user's own answer on screen. If the event never arrives the
+                // prompt stays open with that answer shown: visible rather than
+                // silently settled, which is the deliberate trade.
+                Ok((_, Ok(()))) => {}
                 Ok((_, Err(error))) => {
+                    // A failed POST removes nothing either: the prompt stays
+                    // open, still showing the optimistic answer, and the toast
+                    // below is the only thing that says the POST failed. A
+                    // retry or a later event can still settle it.
                     self.toast_error(format!("Permission answer failed: {error}"));
                 }
                 Err(pending) => {
@@ -142,8 +150,10 @@ impl ClientApp {
         }
 
         // Keep the optimistic map no larger than the open prompts: an answer is
-        // dropped as soon as its prompt leaves `permissions` (the event, or the
-        // POST response, is the authority), so a long session cannot grow it.
+        // dropped as soon as its prompt leaves `permissions`, and only the
+        // `PermissionResolved` event removes it (04-16/T3) — a POST's success no
+        // longer does. So a long session cannot grow the map, and a prompt whose
+        // event is lost keeps its answer visible instead of losing it.
         self.permission_answers.retain(|request, _| {
             self.session
                 .permissions
