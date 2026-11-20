@@ -309,7 +309,12 @@ async fn an_accepted_turn_is_marked_active_before_it_runs() {
     assert_eq!(status, StatusCode::CREATED, "{created}");
     let session_id: SessionId = created["id"].as_str().unwrap().parse().unwrap();
 
-    let session = harness.store.get_session(session_id).await.unwrap().unwrap();
+    let session = harness
+        .store
+        .get_session(session_id)
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(
         session.status,
         SessionStatus::Idle,
@@ -330,6 +335,118 @@ async fn an_accepted_turn_is_marked_active_before_it_runs() {
         ),
         other => panic!("expected session_updated, got {other:?}"),
     }
+}
+
+/// The loop a real client depends on: the status that makes it queue and the
+/// status that releases the queue, both arriving over the wire.
+///
+/// The event log is durable, so the poll is race-free; the deadline is only a
+/// liveness bound, not a timing assertion.
+#[tokio::test]
+async fn a_turn_moves_the_session_from_idle_to_active_and_back() {
+    // The model id pins every call to the mock provider below, so no test path
+    // can reach a real API.
+    let dir = tempfile::tempdir().unwrap();
+    let script = dir.path().join("one-turn.json");
+    std::fs::write(
+        &script,
+        r#"{"models":[{"id":"mock-model"}],"turns":[[{"type":"text","text":"Done."}]]}"#,
+    )
+    .unwrap();
+
+    let Some(harness) = harness_with_settings(None, |settings| {
+        settings.mock_script = Some(script.clone());
+        settings.default_model = Some("mock/mock-model".into());
+    })
+    .await
+    else {
+        return;
+    };
+
+    let (status, project) = call(
+        &harness.app,
+        Method::POST,
+        "/api/v1/projects",
+        Some(TOKEN),
+        Some(json!({ "name": "lifecycle" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{project}");
+    let project_id = project["id"].as_str().unwrap().to_string();
+
+    let (status, created) = call(
+        &harness.app,
+        Method::POST,
+        "/api/v1/sessions",
+        Some(TOKEN),
+        Some(json!({ "project_id": project_id, "title": "lifecycle" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    assert_eq!(created["status"], "idle", "a new session has never run");
+    let session_id: SessionId = created["id"].as_str().unwrap().parse().unwrap();
+
+    let messages_uri = format!("/api/v1/sessions/{session_id}/messages");
+    let (status, posted) = call(
+        &harness.app,
+        Method::POST,
+        &messages_uri,
+        Some(TOKEN),
+        Some(json!({ "text": "say done" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{posted}");
+
+    let events_uri = format!("/api/v1/sessions/{session_id}/events");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    let mut seen_active = false;
+    let mut finished = false;
+    while std::time::Instant::now() < deadline {
+        let (status, events) =
+            call(&harness.app, Method::GET, &events_uri, Some(TOKEN), None).await;
+        assert_eq!(status, StatusCode::OK, "{events}");
+        for item in events["items"].as_array().unwrap() {
+            if item["payload"]["type"] != "session_updated" {
+                continue;
+            }
+            match item["payload"]["session"]["status"].as_str() {
+                Some("active") => seen_active = true,
+                Some("idle") if seen_active => finished = true,
+                _ => {}
+            }
+        }
+        if finished {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+
+    assert!(seen_active, "the turn never published an active status");
+    assert!(
+        finished,
+        "the turn never returned the session to idle, so a queued message could never flush"
+    );
+
+    // A turn that errored before producing output must not satisfy the status
+    // half of this test.
+    let (status, messages) =
+        call(&harness.app, Method::GET, &messages_uri, Some(TOKEN), None).await;
+    assert_eq!(status, StatusCode::OK, "{messages}");
+    let answered = messages["items"].as_array().unwrap().iter().any(|message| {
+        message["role"] == "assistant"
+            && message["parts"].as_array().is_some_and(|parts| {
+                parts.iter().any(|part| {
+                    part["type"] == "text"
+                        && part["text"]
+                            .as_str()
+                            .is_some_and(|text| text.contains("Done."))
+                })
+            })
+    });
+    assert!(
+        answered,
+        "the turn must answer, not merely return to idle: {messages}"
+    );
 }
 
 #[tokio::test]
