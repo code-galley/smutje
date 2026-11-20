@@ -1,5 +1,5 @@
 ---
-status: partial
+status: diagnosed
 phase: 04-session-interaction-and-shell
 source: [04-01-SUMMARY.md, 04-02-SUMMARY.md, 04-03-SUMMARY.md, 04-04-SUMMARY.md, 04-05-SUMMARY.md, 04-06-SUMMARY.md, 04-07-SUMMARY.md, 04-08-SUMMARY.md, 04-09-SUMMARY.md, 04-VERIFICATION.md, 04-VALIDATION.md]
 started: 2026-11-20T00:00:00Z
@@ -95,9 +95,11 @@ blocked: 1
     - path: "bins/client/src/ui_main.rs"
       issue: "lines 1049-1058: the CONVERSATIONS Open arm calls select_session only, with no route change"
   missing:
-    - "Add self.router.go(Screen::Session) after select_session in the conversations card arm, mirroring the sidebar SelectSession arm"
-    - "Add a frame test that clicks Open and asserts Screen::Session"
-  root_cause: ""
+    - "Call self.router.go(Screen::Session) in the Open arm — and at the other three incomplete sites (session created ui_main.rs:1224, startup restore :1262, palette Open session :1627) — or make the route call the first statement of select_session, before its early return"
+    - "Never place the route call after the already-selected early return: that leaves the reported repro broken"
+    - "Add a harness test that clicks Open, asserts Screen::Session, then routes back to Projects with the session still selected and clicks Open again"
+  root_cause: "select_session never writes the route: Screen is private to Router and Router::go is its only writer, yet the CONVERSATIONS Open arm calls select_session alone. select_session also early-returns when the session is already selected, which is the reported repro — the breadcrumb back to Projects keeps selected_session, so not one field changes. The sidebar arm is the only complete pair (select_session + router.go)."
+  debug_session: .planning/debug/open-conversation-button-does-not-navigate.md
 
 - truth: "The first message to a new session is sent, not queued"
   status: failed
@@ -113,7 +115,11 @@ blocked: 1
     - path: "bins/client/src/app.rs"
       issue: "flush_ready (FlushState) refuses Active, so a queued first message can never flush"
   missing:
-    - "Separate 'session accepts messages' from 'a turn is running' — either create sessions Idle and set Active when a turn starts, or gate the queue on a real in-flight signal"
-    - "Add a test that a freshly created (Active) session sends its first message instead of queueing it"
-  root_cause: ""
+    - "Write status = 'idle' explicitly in create_session and change the column default in a new migration"
+    - "Reconcile at startup: reset server-executed sessions (executor_device_id IS NULL) from active/waiting_for_permission/migrating to idle, before active_sessions and the broker exist"
+    - "Have maybe_start write Active (publishing SessionUpdated) synchronously when it accepts a turn, before spawning run_turn, closing the setup-latency window"
+    - "Correct Active's protocol doc to 'a turn is in flight' and record the invariant (no protocol bump)"
+    - "Flip bins/server/tests/api.rs:198 and crates/storage/tests/postgres.rs:121 to idle; add a turnless-POST-stays-idle test, an idle->active->idle event-log test, and a restart-reconciliation test"
+  root_cause: "PgStore::create_session omits status, so a new session takes the schema default 'active' (migrations/0001_init.sql:38) — the only case where Active exists without a turn. Every reader takes Active as 'in flight': send_plan queues, flush_ready needs Idle, and the only writer of Idle is the end of a turn (crates/agent/src/run.rs:138-145). No turn can start, so the queue never flushes and the session never leaves Active. maybe_start also fails to mark acceptance, and nothing reconciles sessions left mid-flight by a restart."
+  debug_session: .planning/debug/first-message-queued-forever.md
 
