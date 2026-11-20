@@ -3,14 +3,14 @@ gsd_state_version: 1.0
 milestone: v1.0
 milestone_name: milestone
 status: executing
-stopped_at: Completed 04-10-PLAN.md
-last_updated: "2026-11-20T17:28:22.906Z"
+stopped_at: Completed 04-11-PLAN.md
+last_updated: "2026-11-20T17:29:13.489Z"
 last_activity: 2026-11-20
 progress:
   total_phases: 9
   completed_phases: 3
   total_plans: 40
-  completed_plans: 36
+  completed_plans: 37
   percent: 33
 ---
 
@@ -38,7 +38,7 @@ See: .planning/PROJECT.md (updated 2026-11-16)
 ## Current Position
 
 Phase: 04 (Session interaction and shell) — EXECUTING
-Plan: 2 of 14
+Plan: 3 of 14
 Status: Ready to execute
 Last activity: 2026-11-20
 
@@ -73,6 +73,7 @@ Progress: [░░░░░░░░░░] 0%
 | Phase 01 P01 | 10min | 3 tasks | 9 files |
 | Phase 01 P02 | 4min | 2 tasks | 12 files |
 | Phase 04 P10 | 2min | 2 tasks | 2 files |
+| Phase 04 P11 | 3min | 2 tasks | 4 files |
 
 ## Accumulated Context
 
@@ -94,6 +95,8 @@ Decisions are logged in PROJECT.md Key Decisions table. Recent decisions affecti
 - [Phase 04]: Plan 04-10: select_session writes Screen::Session as its first statement, before the already-selected guard, so the Open button, palette row, new-session path and startup restore all navigate from one writer (UAT test 12).
 - [Phase 04]: Plan 04-10: the palette's Project arm routes to Screen::Projects at its call site, not inside select_project, because that method is also the reconcile path.
 - [Phase 04]: Plan 04-10: a startup restore that selects the last session now lands on the session screen instead of the project screen — accepted; the decision entry for 04-14 records it.
+- [Phase 04]: Plan 04-11: create_session writes status explicitly and migration 0005 defaults sessions.status to idle — the fix belongs in storage, not the client, because send_plan's queue on Active is load-bearing (UAT test 13).
+- [Phase 04]: Plan 04-11: the 0005 backfill and 04-13's reset_orphaned_sessions share one predicate (active/waiting_for_permission/migrating AND executor_device_id IS NULL), never touching updated_at, because a boot repair is not user-visible activity and a device owns its session's status.
 
 ### Pending Todos
 
@@ -116,6 +119,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-11-20T17:28:22.903Z
-Stopped at: Completed 04-10-PLAN.md
+Last session: 2026-11-20T17:29:13.486Z
+Stopped at: Completed 04-11-PLAN.md
 Resume file: None

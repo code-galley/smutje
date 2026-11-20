@@ -186,7 +186,7 @@ Plans:
 
 **Gap closure** *(from `04-UAT.md` — 2 blockers, tests 12 and 13)*
 - [x] 04-10-PLAN.md — Open on a conversation row opens that session (gap 1; pre-existing since spec phase 6, `6af4d84`)
-- [ ] 04-11-PLAN.md — A new session is idle by construction and by default (gap 2; introduced by plan 04-04)
+- [x] 04-11-PLAN.md — A new session is idle by construction and by default (gap 2; introduced by plan 04-04)
 - [ ] 04-12-PLAN.md — An accepted turn is marked active before it starts (gap 2)
 - [ ] 04-13-PLAN.md — A restart heals sessions left mid-turn, and never a device-assigned one (gap 2)
 - [ ] 04-14-PLAN.md — Both invariants recorded, and the phase gate
@@ -278,7 +278,7 @@ Phases execute in numeric order: 1 → 2 → 3 → 4 → 5 → 6 → 7 → 8 →
 | 1. Typography and design tokens | 8/8 | Complete    | 2026-11-17 |
 | 2. Routing, layout class and frame-test harness | 10/10 | Complete    | 2026-11-17 |
 | 3. Session transcript | 8/8 | Complete    | 2026-11-18 |
-| 4. Session interaction and shell | 10/14 | In Progress|  |
+| 4. Session interaction and shell | 11/14 | In Progress|  |
 | 5. Agent chat focus mode | 0/TBD | Not started | - |
 | 6. Settings | 0/TBD | Not started | - |
 | 7. First run | 0/TBD | Not started | - |

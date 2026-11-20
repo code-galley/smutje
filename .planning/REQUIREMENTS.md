@@ -28,7 +28,7 @@ Scope: `docs/ui-design.md` §8 steps 2, 3, 4 and 7, delivered as nine phases (ty
 - [x] **SESSION-02**: Tool calls pair with their results in one derived stream model, including orphan results and compaction placement
 - [x] **SESSION-03**: Agent prose renders as markdown for the documented subset
 - [ ] **SESSION-04**: User can answer a permission prompt inline, and the answered state survives history reload
-- [ ] **SESSION-05**: Composer supports `@` file mentions, `/` commands for client-local actions, and queues a message while the agent runs with the author shown
+- [x] **SESSION-05**: Composer supports `@` file mentions, `/` commands for client-local actions, and queues a message while the agent runs with the author shown
 - [x] **SESSION-06**: The chat header reports real state (`turn N · jj <change>` from the last checkpoint) and never invents activity
 - [x] **SESSION-07**: The stream sticks to the bottom only when already at the bottom, with a jump-to-latest affordance
 - [ ] **SESSION-08**: Context panel (Files / Diff / jj log / Todo) and bottom panel (Terminal / Problems) are resizable, collapsible and persisted per device class
@@ -142,7 +142,7 @@ The research's seven phases were split into nine at roadmap time (granularity `f
 | SESSION-02 | Phase 3 — Session transcript | Complete |
 | SESSION-03 | Phase 3 — Session transcript | Complete |
 | SESSION-04 | Phase 4 — Session interaction and shell | Pending |
-| SESSION-05 | Phase 4 — Session interaction and shell | Pending |
+| SESSION-05 | Phase 4 — Session interaction and shell | Complete |
 | SESSION-06 | Phase 3 — Session transcript | Complete |
 | SESSION-07 | Phase 3 — Session transcript | Complete |
 | SESSION-08 | Phase 4 — Session interaction and shell | Pending |
