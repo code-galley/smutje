@@ -3,14 +3,14 @@ gsd_state_version: 1.0
 milestone: v1.0
 milestone_name: milestone
 status: executing
-stopped_at: Completed 05-01 (focus route, density, entry/exit, panel drop, in-flight status line); wave 2 next
-last_updated: "2026-11-20T23:08:10.889Z"
+stopped_at: Completed 05-02 (honest header figure, five-section fact sheet, Desktop right panel / stacked below it); 05-04 next
+last_updated: "2026-11-20T23:16:11.111Z"
 last_activity: 2026-11-20
 progress:
   total_phases: 9
   completed_phases: 4
   total_plans: 48
-  completed_plans: 43
+  completed_plans: 45
   percent: 33
 ---
 
@@ -38,8 +38,8 @@ See: .planning/PROJECT.md (updated 2026-11-16)
 ## Current Position
 
 Phase: 05 (Agent chat focus mode) — EXECUTING (plan 1 of 6 complete)
-Plan: 01 of 6 executed (`.planning/phases/05-agent-chat-focus-mode/05-01-SUMMARY.md`)
-Status: Plan 05-01 complete — the focus route, Density, the session-header entry point, the shell-panel drop and the in-flight status line all ship with their frame tests. Next: wave 2 (05-02 sidebar, 05-03 thinking auto-collapse) against this route.
+Plan: 2 of 6 executed (`.planning/phases/05-agent-chat-focus-mode/05-01-SUMMARY.md`)
+Status: Ready to execute
 Last activity: 2026-11-20
 
 Progress: [████████░░] 90%
@@ -80,6 +80,7 @@ Progress: [████████░░] 90%
 | Phase 04 P15 | 35min | 2 tasks | 18 files |
 | Phase 04 P16 | 50min | 4 tasks | 10 files |
 | Phase 05 P01 | 40min | 4 tasks | 5 files |
+| Phase 05 P02 | 65min | 3 tasks | 3 files |
 
 ## Accumulated Context
 
@@ -116,6 +117,8 @@ Decisions are logged in PROJECT.md Key Decisions table. Recent decisions affecti
 - [Phase 05]: Plan 05-01: the collapsed row's open state lives in egui temp memory under Id::unique(("focus-row-open", ItemKey)); Id::new is deprecated in egui 0.37 and a route-salted id would key two routes' rows apart (D-50).
 - [Phase 05]: Plan 05-01: the focus header body is horizontal_centered, not horizontal — egui 0.37's horizontal allocates only interact_size.y (24 pt) and sits at the band's top, which measured 13 pt off the 44 px band.
 - [Phase 05]: Plan 05-01: the D-47 source scan reads ui_agent_chat.rs's production half (before #[cfg(test)]), because this plan's own frame tests must construct Part variants to reach a frame; a second walk would live in the production half.
+- [Phase 05]: Plan 05-02: model_window resolves last_model whenever usage.total_tokens() > 0 and the session selection only before any usage — no cross-fallback, because printing usage(model A) / window(model B) after a mid-session change is the fabrication D-45 bans (unit test case: selection B + last_model A + usage > 0 → A's window).
+- [Phase 05]: Plan 05-02: a sidebar Row carries tone: Option<StatusTone>, and the None arm paints a plain label with no dot painter, so LSP/MCP and presence cannot wear a dot; ChatSidebar::new enforces D-52's one plain line at the section seam and Offline maps to StatusTone::Idle, not Bad (§2.1).
 
 ### Pending Todos
 
@@ -138,6 +141,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-11-20T23:08:10.886Z
-Stopped at: Completed 05-01 (focus route, density, entry/exit, panel drop, in-flight status line); wave 2 next
+Last session: 2026-11-20T23:16:11.108Z
+Stopped at: Completed 05-02 (honest header figure, five-section fact sheet, Desktop right panel / stacked below it); 05-04 next
 Resume file: None
