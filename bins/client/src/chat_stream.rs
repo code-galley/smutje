@@ -375,6 +375,79 @@ pub fn items(state: &SessionState) -> Vec<StreamItem<'_>> {
     items
 }
 
+/// A tool call the transcript has not resolved yet (D-56).
+#[derive(Debug, Clone, Copy)]
+pub struct InFlight<'a> {
+    /// The tool's own name, e.g. `edit` or `bash`.
+    pub tool: &'a str,
+    /// The input the model supplied — the only source of the line's subject.
+    pub input: &'a serde_json::Value,
+}
+
+/// The call running right now, or `None` (D-56).
+///
+/// Three facts must agree, and each is load-bearing:
+/// - the newest `Part::ToolCall` (todo calls included) has no
+///   `Part::ToolResult` carrying its `call_id` — nothing has answered it yet;
+/// - **no `Part::Text` and no `Part::Reasoning` comes after that call.** A turn
+///   can end with a call whose result never arrived; the session goes `Idle`
+///   (the line correctly silent), and the next turn flips it back to `Active`
+///   — so without this clause, the first frames of that next turn would claim
+///   `Writing …` over prose the model is only just starting to write. A prose
+///   part after the call means the call's moment has passed;
+/// - the server still reports the session `Active`. A call with no result on
+///   an `Idle` session is a lost result, not activity, and
+///   `WaitingForPermission` is a person being asked, not the agent working.
+///
+/// A todo call still counts as the *newest* call, so an unresolved one means no
+/// line at all rather than a line naming an older, probably-finished call —
+/// and it is never named, because the todo list is chrome and
+/// "Running todowrite…" would describe a row that never paints.
+#[must_use]
+pub fn in_flight(state: &SessionState) -> Option<InFlight<'_>> {
+    use smutje_protocol::SessionStatus;
+    if state.status() != SessionStatus::Active {
+        return None;
+    }
+    let mut answered: HashSet<&str> = HashSet::new();
+    let mut newest: Option<(&str, &str, &serde_json::Value)> = None;
+    // Set when prose follows the newest call. Reset by a newer call, because
+    // the question is about *the* call in flight, not about the transcript.
+    let mut prose_after = false;
+    for message in &state.messages {
+        for part in &message.parts {
+            match part {
+                Part::ToolResult { call_id, .. } => {
+                    answered.insert(call_id.as_str());
+                }
+                Part::ToolCall {
+                    call_id,
+                    tool,
+                    input,
+                    ..
+                } => {
+                    // Every call is recorded, todo calls included: the newest
+                    // call is what "in flight" means, even when it cannot be
+                    // named.
+                    newest = Some((tool.as_str(), call_id.as_str(), input));
+                    prose_after = false;
+                }
+                Part::Text { .. } | Part::Reasoning { .. } if newest.is_some() => {
+                    prose_after = true;
+                }
+                _ => {}
+            }
+        }
+    }
+    let (tool, call_id, input) = newest?;
+    // A later result answers an earlier call, so the checks are after the walk,
+    // not inside it. Checking as you go would report every call as in flight.
+    if answered.contains(call_id) || prose_after || tool == "todowrite" || tool == "todoread" {
+        return None;
+    }
+    Some(InFlight { tool, input })
+}
+
 /// Projects a [`Part`] into a [`ToolResultRef`], or `None` for any other part.
 fn tool_result_ref(part: &Part) -> Option<ToolResultRef<'_>> {
     match part {
@@ -902,6 +975,150 @@ mod tests {
         assert!(
             items[1].message().is_some(),
             "the message after it still carries its own header facts: {items:?}"
+        );
+    }
+
+    /// One state at `status`, so a table row can vary exactly one fact.
+    fn state_with_status(status: SessionStatus, messages: Vec<Message>) -> SessionState {
+        let mut state = state(messages);
+        if let Some(session) = state.session.as_mut() {
+            session.status = status;
+        }
+        state
+    }
+
+    /// D-56: the line names a call only while that call is the newest thing
+    /// that happened, on an active session, with nothing answering it.
+    ///
+    /// One row per way the answer can be "no", because each is a different
+    /// clause: a later result, prose after the call (the stale call that
+    /// outlives its turn), reasoning after it, an idle session, a permission
+    /// wait, prose with no call at all, and a todo call. The `Text`-after and
+    /// `Reasoning`-after rows are both kept even though they look redundant:
+    /// they are the two prose kinds the reducer produces and the clause matches
+    /// both.
+    #[test]
+    fn in_flight_is_only_a_call_no_result_answers_on_an_active_session() {
+        let call = || {
+            message(
+                1,
+                MessageRole::Assistant,
+                vec![tool_call(10, "call-1", "read")],
+            )
+        };
+
+        let running = state_with_status(SessionStatus::Active, vec![call()]);
+        let found =
+            in_flight(&running).expect("an unanswered call on an active session is in flight");
+        assert_eq!(found.tool, "read");
+        assert_eq!(
+            found.input.get("path").and_then(serde_json::Value::as_str),
+            Some("src/lib.rs"),
+            "the line's subject must be the call's own input"
+        );
+
+        // Prose *before* the call does not silence it: the question is about
+        // what happened after the call. `mid_stream` is this shape.
+        let prose_before = state_with_status(
+            SessionStatus::Active,
+            vec![message(
+                1,
+                MessageRole::Assistant,
+                vec![text(20, "let me look"), tool_call(10, "call-1", "read")],
+            )],
+        );
+        assert!(
+            in_flight(&prose_before).is_some(),
+            "prose that arrives before the call must not silence it"
+        );
+
+        let answered = state_with_status(
+            SessionStatus::Active,
+            vec![
+                call(),
+                message(
+                    2,
+                    MessageRole::Tool,
+                    vec![tool_result(11, "call-1", "read", "contents")],
+                ),
+            ],
+        );
+        assert!(
+            in_flight(&answered).is_none(),
+            "a result answering the call ends the activity"
+        );
+
+        let text_after = state_with_status(
+            SessionStatus::Active,
+            vec![
+                call(),
+                message(
+                    2,
+                    MessageRole::Assistant,
+                    vec![text(21, "and then the retry lands")],
+                ),
+            ],
+        );
+        assert!(
+            in_flight(&text_after).is_none(),
+            "a call left unanswered by a finished turn must not claim the next turn's prose"
+        );
+
+        let reasoning_after = state_with_status(
+            SessionStatus::Active,
+            vec![
+                call(),
+                message(
+                    2,
+                    MessageRole::Assistant,
+                    vec![Part::Reasoning {
+                        id: part(22),
+                        text: "the retry needs backoff".into(),
+                    }],
+                ),
+            ],
+        );
+        assert!(
+            in_flight(&reasoning_after).is_none(),
+            "reasoning after the call means its moment has passed"
+        );
+
+        let idle = state_with_status(SessionStatus::Idle, vec![call()]);
+        assert!(
+            in_flight(&idle).is_none(),
+            "a call with no result on an idle session is a lost result, not activity"
+        );
+
+        let waiting = state_with_status(SessionStatus::WaitingForPermission, vec![call()]);
+        assert!(
+            in_flight(&waiting).is_none(),
+            "waiting for a person is not the agent working"
+        );
+
+        let prose_only = state_with_status(
+            SessionStatus::Active,
+            vec![message(
+                1,
+                MessageRole::Assistant,
+                vec![text(23, "still writing")],
+            )],
+        );
+        assert!(
+            in_flight(&prose_only).is_none(),
+            "streamed prose with no call claims nothing"
+        );
+
+        let todo = state_with_status(
+            SessionStatus::Active,
+            vec![message(
+                1,
+                MessageRole::Assistant,
+                vec![tool_call(12, "call-todo", "todowrite")],
+            )],
+        );
+        assert!(
+            in_flight(&todo).is_none(),
+            "the todo list is chrome and is never named"
         );
     }
 

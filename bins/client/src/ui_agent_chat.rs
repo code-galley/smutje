@@ -127,6 +127,21 @@ impl ClientApp {
         // area, exactly as on the session screen — the same two functions, so
         // the submit path and the prompt path cannot fork.
         Panel::bottom(("focus-composer", self.selected_session)).show(ui, |ui| {
+            // §4.2's live status line. It is **chrome, not a row**: it is not a
+            // `StreamItem`, so the item walk and D-47's scan are untouched, and
+            // the session screen keeps its own header facts. It sits above the
+            // prompts because a pending permission makes the session
+            // `WaitingForPermission`, which alone silences `in_flight` — the two
+            // can never co-exist, and the order keeps the line next to the
+            // transcript it describes.
+            if let Some(call) = crate::chat_stream::in_flight(&self.session) {
+                activity_line(
+                    ui,
+                    &activity_label(call.tool, call_target(call.input)),
+                    colors,
+                );
+                ui.add_space(space::P4);
+            }
             self.permissions_ui(ui, colors);
             self.composer_ui(ui, colors);
         });
@@ -153,9 +168,74 @@ impl ClientApp {
     }
 }
 
+/// The call's own target, or `None` when its input carries none (D-56).
+///
+/// Deliberately **not** `ui_session::tool_target`, which falls back to the
+/// tool's own name: that fallback would turn an opaque input into
+/// `Writing edit…`, a path the input never carried.
+#[must_use]
+fn call_target(input: &serde_json::Value) -> Option<&str> {
+    const KEYS: [&str; 4] = ["path", "filePath", "command", "pattern"];
+    KEYS.iter()
+        .find_map(|key| input.get(*key).and_then(serde_json::Value::as_str))
+        .filter(|value| !value.trim().is_empty())
+}
+
+/// The live status line's sentence (D-56, §4.2).
+///
+/// The write family and `read` name what they act on; a shell call is named by
+/// its tool, because its command line is long, changes as the agent retries,
+/// and the design's own copy reads "Running bash…". Everything else, and any
+/// call whose input carries no usable target, falls back to the tool's name —
+/// never to a path derived from anywhere else.
+#[must_use]
+pub(crate) fn activity_label(tool: &str, target: Option<&str>) -> String {
+    match tool {
+        "edit" | "write" | "multiedit" | "patch" => match target {
+            Some(path) => format!("Writing {path}…"),
+            None => format!("Running {tool}…"),
+        },
+        "read" => match target {
+            Some(path) => format!("Reading {path}…"),
+            None => "Running read…".to_owned(),
+        },
+        _ => format!("Running {tool}…"),
+    }
+}
+
+/// Paints the line through the component the client already owns (D-56).
+///
+/// [`live_status`](crate::ui::message::live_status) **is** the live status line
+/// in this codebase — "A live status line with a pulsing dot"
+/// (`ui/message.rs:123-135`), drawn by the gallery and, until now, by nothing
+/// else. A second renderer here would be exactly the fork this phase exists to
+/// prevent (D-47), so the row is that function and not a copy of it: it paints
+/// the accent circle and the sentence in one call, which is what makes a dot
+/// without a word unreachable.
+///
+/// `phase` is a constant. §4.2 draws the dot pulsing; motion is A11Y-05's
+/// (Phase 9) and this is the parameter reduced motion will drive. `0.25` is
+/// deliberately not `0.0`: the component's alpha is
+/// `0.45 + 0.55 * |sin(phase * TAU)|`, so `0.25` lands on full accent — the
+/// static dot §4.2 asks for — while `0.0` would paint the dimmest phase (45 %)
+/// and read as a disabled control.
+///
+/// An empty label returns early: the component would still paint the circle,
+/// and a circle with no sentence is precisely the claim §1 forbids.
+pub(crate) fn activity_line(ui: &mut Ui, label: &str, colors: &Colors) {
+    if label.trim().is_empty() {
+        return;
+    }
+    crate::ui::message::live_status(ui, label, 0.25, colors);
+}
+
 #[cfg(test)]
 mod tests {
+    use chrono::{Duration, Utc};
     use egui::vec2;
+    use serde_json::json;
+    use smutje_protocol::{Message, MessageId, MessageRole, Part, PartId, SessionStatus};
+    use uuid::Uuid;
 
     use super::*;
     use crate::{
@@ -402,6 +482,262 @@ mod tests {
         );
     }
 
+    /// Appends one message to the open session's transcript.
+    ///
+    /// The timestamps ascend so the transcript's order is the push order — the
+    /// reducer sorts by `created_at` and this bypasses it deliberately, because
+    /// the point is to reach one specific frame, not to exercise the fold.
+    fn append(app: &mut ClientApp, id: u128, role: MessageRole, parts: Vec<Part>) {
+        let session_id = app.selected_session.expect("the fixture selects a session");
+        let at = app
+            .session
+            .messages
+            .last()
+            .map_or_else(Utc::now, |message| message.created_at)
+            + Duration::seconds(30);
+        app.session.messages.push(Message {
+            id: MessageId::from_uuid(Uuid::from_u128(id)),
+            session_id,
+            role,
+            parts,
+            author: None,
+            created_at: at,
+        });
+    }
+
+    /// Every non-text primitive the frame drew.
+    ///
+    /// `Capture::shapes` counts clipped shapes and `text_shapes` counts the text
+    /// primitives inside them, so the difference is what is not a word — the
+    /// accent circle is one of them. This is the measured baseline a glyph
+    /// search cannot give: §1 forbids a dot with no word, and a `"●"` literal
+    /// would be *text*, so it could never satisfy this count.
+    fn nontext(capture: &Capture) -> usize {
+        capture.shapes.saturating_sub(capture.text_shapes)
+    }
+
+    /// Asserts the frame claims no activity at all.
+    fn silent(capture: &Capture, case: &str) {
+        for prefix in ["Writing ", "Reading ", "Running "] {
+            assert!(
+                !capture.texts.iter().any(|text| text.contains(prefix)),
+                "{case}: a frame with no activity in flight must claim none, found \
+                 {prefix:?} in {:?}",
+                capture.texts
+            );
+        }
+    }
+
+    /// D-56: the sentence is the call's own tool and target, never a guess.
+    ///
+    /// What this catches: a `bash` line that names the command line (it is long
+    /// and changes as the agent retries), a `read`/write line that invents a path
+    /// the input never carried, and a fallback that reaches for
+    /// `ui_session::tool_target`'s tool-name default.
+    #[test]
+    fn an_activity_label_uses_the_tools_own_target_and_never_a_guess() {
+        for (tool, target, expected) in [
+            (
+                "edit",
+                Some("crates/sync/src/push.rs"),
+                "Writing crates/sync/src/push.rs…",
+            ),
+            (
+                "write",
+                Some("docs/decisions.md"),
+                "Writing docs/decisions.md…",
+            ),
+            (
+                "read",
+                Some("crates/sync/src/push.rs"),
+                "Reading crates/sync/src/push.rs…",
+            ),
+            // The command is not the subject: the design's own copy is
+            // "Running bash…".
+            ("bash", Some("cargo test -p sync"), "Running bash…"),
+            // Never `Writing …` with an invented path.
+            ("edit", None, "Running edit…"),
+            ("read", None, "Running read…"),
+            ("unknown_mcp_tool", Some("x"), "Running unknown_mcp_tool…"),
+        ] {
+            assert_eq!(
+                activity_label(tool, target),
+                expected,
+                "{tool} with target {target:?} must read as {expected:?}"
+            );
+        }
+    }
+
+    /// §4.2/D-56, both sides: the line names the newest unanswered call on an
+    /// active session, and only that.
+    ///
+    /// `mid_stream` is the wave-1 fixture whose newest call is `read call-1`
+    /// with nothing answering it (the `FileDiff` row that follows is not prose),
+    /// so the line is there by construction. The dot is **measured**, not
+    /// searched for: exactly one non-text primitive leaves the frame with the
+    /// sentence, which is what tells the accent circle apart from a `"●"` glyph.
+    #[test]
+    fn the_activity_line_names_the_tool_in_flight() {
+        let mut app = fixtures::mid_stream().app();
+        app.router.go(Screen::AgentChat);
+        let mut harness = Harness::new(DESKTOP, ThemeChoice::Dark);
+
+        let with_line = harness.settle(|ui| app.frame_ui(ui));
+        with_line.assert_drew(
+            "mid_stream AgentChat 1440×900 with a call in flight",
+            1,
+            &["Reading crates/sync/src/push.rs…"],
+        );
+        let with_dot = nontext(&with_line);
+
+        // Fold the answer to `call-1`. An empty output keeps the resolved row's
+        // own detail from appearing, so the only change is the line leaving.
+        append(
+            &mut app,
+            40,
+            MessageRole::Tool,
+            vec![Part::ToolResult {
+                id: PartId::from_uuid(Uuid::from_u128(41)),
+                call_id: "call-1".to_owned(),
+                tool: "read".to_owned(),
+                output: String::new(),
+                is_error: false,
+                metadata: None,
+            }],
+        );
+        let without = harness.settle(|ui| app.frame_ui(ui));
+        silent(&without, "mid_stream AgentChat after the result landed");
+        assert_eq!(
+            with_dot,
+            nontext(&without) + 1,
+            "exactly one non-text shape (the accent circle) must leave with the sentence: \
+             with {with_dot} ({} shapes, {} texts) against {} ({} shapes, {} texts)",
+            with_line.shapes,
+            with_line.text_shapes,
+            nontext(&without),
+            without.shapes,
+            without.text_shapes
+        );
+
+        // A newer call claims the line: it follows the newest call, not the
+        // first one.
+        append(
+            &mut app,
+            42,
+            MessageRole::Assistant,
+            vec![Part::ToolCall {
+                id: PartId::from_uuid(Uuid::from_u128(43)),
+                call_id: "call-9".to_owned(),
+                tool: "edit".to_owned(),
+                input: json!({ "path": "crates/sync/src/push.rs" }),
+            }],
+        );
+        let newest = harness.settle(|ui| app.frame_ui(ui));
+        newest.assert_drew(
+            "mid_stream AgentChat with a newer edit in flight",
+            1,
+            &["Writing crates/sync/src/push.rs…"],
+        );
+    }
+
+    /// D-56's "no activity, no claim" from four directions.
+    ///
+    /// The milestone's one ban is a status that claims work that is not
+    /// happening, and these are the four ways the line could lie: prose arriving
+    /// after a call whose turn ended (the stale call), the gap after a result
+    /// landed, an idle session carrying a lost result, and a person being asked
+    /// for permission. Cases 1–3 also measure the shape delta, so a dot left
+    /// behind without its sentence fails as well as a wrong sentence.
+    #[test]
+    fn an_idle_or_prose_only_frame_paints_no_activity_line() {
+        // The baseline: the same fixture with the line present.
+        let active = focus(&fixtures::mid_stream(), DESKTOP);
+        active.assert_drew(
+            "mid_stream AgentChat with a call in flight",
+            1,
+            &["Reading crates/sync/src/push.rs…"],
+        );
+        let with_dot = nontext(&active);
+
+        // 1. Prose after the call: the turn ended unanswered and the next turn
+        //    is only just writing.
+        let mut prose = fixtures::mid_stream().app();
+        prose.router.go(Screen::AgentChat);
+        append(
+            &mut prose,
+            50,
+            MessageRole::Assistant,
+            vec![Part::Text {
+                id: PartId::from_uuid(Uuid::from_u128(51)),
+                text: "and then the retry lands".to_owned(),
+            }],
+        );
+        let prose_frame = Harness::new(DESKTOP, ThemeChoice::Dark).settle(|ui| prose.frame_ui(ui));
+        silent(&prose_frame, "prose after the call");
+        assert_eq!(
+            with_dot,
+            nontext(&prose_frame) + 1,
+            "the appended paragraph adds text, not shapes, so only the circle may \
+             vanish: with {with_dot}, without {} ({} shapes, {} texts)",
+            nontext(&prose_frame),
+            prose_frame.shapes,
+            prose_frame.text_shapes
+        );
+
+        // 2. Completed: the gap between two steps.
+        let mut done = fixtures::mid_stream().app();
+        done.router.go(Screen::AgentChat);
+        append(
+            &mut done,
+            60,
+            MessageRole::Tool,
+            vec![Part::ToolResult {
+                id: PartId::from_uuid(Uuid::from_u128(61)),
+                call_id: "call-1".to_owned(),
+                tool: "read".to_owned(),
+                output: String::new(),
+                is_error: false,
+                metadata: None,
+            }],
+        );
+        let done_frame = Harness::new(DESKTOP, ThemeChoice::Dark).settle(|ui| done.frame_ui(ui));
+        silent(&done_frame, "the call completed");
+        assert_eq!(
+            with_dot,
+            nontext(&done_frame) + 1,
+            "the resolved call must take the circle with it: with {with_dot}, without {} \
+             ({} shapes, {} texts)",
+            nontext(&done_frame),
+            done_frame.shapes,
+            done_frame.text_shapes
+        );
+
+        // 3. Idle carrying a lost result.
+        let mut idle = fixtures::mid_stream().app();
+        idle.router.go(Screen::AgentChat);
+        if let Some(session) = idle.session.session.as_mut() {
+            session.status = SessionStatus::Idle;
+        }
+        let idle_frame = Harness::new(DESKTOP, ThemeChoice::Dark).settle(|ui| idle.frame_ui(ui));
+        silent(&idle_frame, "idle with an unanswered call");
+        assert_eq!(
+            with_dot,
+            nontext(&idle_frame) + 1,
+            "an idle session's unanswered call is a lost result, not activity: \
+             with {with_dot}, without {} ({} shapes, {} texts)",
+            nontext(&idle_frame),
+            idle_frame.shapes,
+            idle_frame.text_shapes
+        );
+
+        // 4. Waiting for a person. Text only: this frame mounts the prompt card
+        //    and its buttons, so a shape delta would not be attributable to the
+        //    dot. The dot's absence here rests on `activity_line` being the only
+        //    caller of `live_status` plus the three measured pairs above.
+        let waiting = focus(&fixtures::permission_pending(), DESKTOP);
+        silent(&waiting, "waiting for permission");
+    }
+
     /// D-45/§4.2: the header band is exactly 44 px, measured rather than
     /// contained.
     ///
@@ -445,22 +781,37 @@ mod tests {
     /// would have to re-match `StreamItem` variants here; this scan is the alarm
     /// for exactly that. The needles are built from fragments so this module —
     /// which is inside the tree it reads — does not count itself.
+    ///
+    /// The scan covers the **production half** of the file, everything before
+    /// `#[cfg(test)]`: a frame test legitimately folds a `Part::ToolResult` into
+    /// the app to reach one specific frame, and that is the app's state, not a
+    /// row this module paints. The painter half is what D-47 governs, and a
+    /// split that landed nowhere fails the premise assertion below rather than
+    /// passing vacuously.
     #[test]
     fn the_focus_route_matches_no_stream_item_variant() {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("src")
             .join("ui_agent_chat.rs");
         let source = std::fs::read_to_string(&path).expect("read ui_agent_chat.rs");
+        let production = source
+            .split(concat!("#[cfg(", "test)]"))
+            .next()
+            .unwrap_or_default();
+        assert!(
+            production.contains(concat!("fn agent_chat", "_route")),
+            "the scan must read the route's own source, not an empty prefix of it"
+        );
         for needle in [concat!("StreamItem", "::"), concat!("Part", "::")] {
             assert!(
-                !source.contains(needle),
+                !production.contains(needle),
                 "{} must not paint a row itself: found {needle:?} — the item walk belongs to \
                  ui_session::chat_items_ui (D-47)",
                 path.display()
             );
         }
         assert!(
-            source.contains(concat!("chat_items_ui", "(")),
+            production.contains(concat!("chat_items_ui", "(")),
             "the focus route must paint through ui_session::chat_items_ui"
         );
     }
