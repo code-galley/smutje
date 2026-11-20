@@ -151,7 +151,7 @@ The research's seven phases were split into nine at roadmap time (granularity `f
 | SESSION-11 | Phase 4 — Session interaction and shell (inserted 04-15) | Complete |
 | CHAT-01 | Phase 5 — Agent chat focus mode | Complete |
 | CHAT-02 | Phase 5 — Agent chat focus mode | Complete |
-| CHAT-03 | Phase 5 — Agent chat focus mode | Pending |
+| CHAT-03 | Phase 5 — Agent chat focus mode | Complete |
 | CHAT-04 | Phase 5 — Agent chat focus mode | Complete |
 | CHAT-05 | Phase 5 — Agent chat focus mode | Complete |
 | SETTINGS-01 | Phase 6 — Settings | Pending |

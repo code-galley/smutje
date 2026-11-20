@@ -211,7 +211,7 @@ Plans:
   3. A thinking block collapses on its own when the answer starts, and stays open when the user opened it.
   4. A message sent in focus mode appears in the session screen (and vice versa) with no second renderer behind it — one stream implementation serves both.
   5. Both a populated and a sparse sidebar draw correctly in both themes and at phone width.
-**Plans**: 6 plans
+**Plans**: 7 plans
 
 **Wave 1**
 - [x] 05-01-PLAN.md — The route, one painter at two densities, the collapsed tool row, the exit pair, the shell chrome it must not paint and the live status line
@@ -227,7 +227,10 @@ Plans:
 - [x] 05-05-PLAN.md — The phone floor walk over the focus route, the compressed header and the pinned composer
 
 **Wave 5** *(blocked on Wave 4 completion)*
-- [ ] 05-06-PLAN.md — The gate, the nine decisions (including D-56, the status line and its honest source) and the acceptance table
+- [x] 05-06-PLAN.md — The gate, the nine decisions (including D-56, the status line and its honest source) and the acceptance table
+
+**Gap closure** *(from `05-VERIFICATION.md` — 26/27)*
+- [ ] 05-07-PLAN.md — The context figure measures the last call, not the session: cumulative usage divided by one model's window printed `usage(A) / window(B)` after a model switch
 **UI hint**: yes
 **Notes**: This phase is a recomposition of Phase 3/4's exports, not new rendering. If it starts needing a second message walk, stop — that is the failure this phase exists to prevent.
 

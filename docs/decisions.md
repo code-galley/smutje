@@ -2313,6 +2313,13 @@ a fact about neither.
   and `context_rows` repeats the rule so the header and the sheet cannot disagree
   (D-51). A known window with no price says `cost not reported`
   (`cost_phrase`, `:253-259`) rather than `format_cost(None)`'s `$—` or `$0.000`.
+- **The numerator was still wrong here, and verification found it.** This entry
+  fixed the denominator (`last_model`'s window) while the numerator stayed the
+  session-cumulative `usage` — so a switch to a *smaller* window still produced
+  a plausible, larger percentage. 05-07 separates the accumulators; see the
+  entry below. A percentage above 100 is now at worst one call's genuine
+  overrun (its own doc says a call that overran reads `104 %`); what it can no
+  longer be is a session sum divided by one model's window.
 - **`$0.210` where §4.2 prints `$0.21`.** The third decimal is
   `ui::text::format_cost`'s (`ui/text.rs:31-37`), which every other cost in the
   client already uses; a second money formatter for one header would be exactly
@@ -2439,3 +2446,30 @@ one.
   mounts buttons), and
   `in_flight_is_only_a_call_no_result_answers_on_an_active_session` for the
   source's own rule.
+
+## 2026-11-21 — The context figure is the last call's occupancy; the money is the session's spend
+
+CHAT-02 / gap-closure plan 05-07, found by `05-VERIFICATION.md` (26/27). The
+percentage had the right denominator and the wrong numerator: `SessionState.usage`
+adds **every** `Usage` event, and the server emits one per provider call, so after
+the mid-session model switch shipped in 04-15 the header divided model A's spent
+tokens by model B's window. Every test passed because every fixture folded one
+`Usage` event — the suite agreed with the bug.
+
+- **Two accumulators, deliberately.** `SessionState.usage` adds (the session's
+  spend, used by `spent $…` and the status bar's meter); `SessionState.last_usage`
+  is **assigned** (`reducer.rs`'s `Usage` arm). A session's spend is a session
+  fact; a call's context is a call fact, and mixing them is how a measurement
+  becomes a fabrication.
+- **Occupancy reads `last_usage`.** The header's percentage, the `X of Y tokens`
+  row and the `% of window` row all take `last_usage.total_tokens()`;
+  `model_window` resolves its denominator from the same event, so both halves
+  describe one call. `context_percent` is pure over `(tokens, window)` so every
+  call site must name its accumulator — a caller cannot silently pass the sum.
+- **Money stays cumulative.** `spent $0.710` and the header's money half read
+  `usage.cost_usd`. The two halves of `42% · $0.210` may come from different
+  accumulators; a seam test pins that they do (`context_rows_keep_the_live_context_and_the_cumulative_cost_apart`).
+- **A percentage above 100 now means this call overran its own window.** The fixture
+  `focus_after_model_switch` (A 84k/200k, then B 5k/100k) prints `5% · $0.710`,
+  and reverting the caller to the session sum prints `89% · $0.710` — the
+  observed must-fail in `05-07-SUMMARY.md`.
