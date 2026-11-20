@@ -211,7 +211,23 @@ Plans:
   3. A thinking block collapses on its own when the answer starts, and stays open when the user opened it.
   4. A message sent in focus mode appears in the session screen (and vice versa) with no second renderer behind it — one stream implementation serves both.
   5. Both a populated and a sparse sidebar draw correctly in both themes and at phone width.
-**Plans**: TBD
+**Plans**: 6 plans
+
+**Wave 1**
+- [ ] 05-01-PLAN.md — The route, one painter at two densities, the collapsed tool row and the entry/exit pair
+
+**Wave 2** *(blocked on Wave 1 completion)*
+- [ ] 05-02-PLAN.md — The 44 px header's one honest figure and the five-section sidebar, at desktop and stacked
+- [ ] 05-03-PLAN.md — Thinking collapses when the answer starts and stays open once the user opens it, per part, in memory
+
+**Wave 3** *(blocked on Wave 2 completion)*
+- [ ] 05-04-PLAN.md — The populated and sparse focus fixtures, the eight-pass sidebar matrix and the one-renderer proofs
+
+**Wave 4** *(blocked on Wave 3 completion)*
+- [ ] 05-05-PLAN.md — The phone floor walk over the focus route, the compressed header and the pinned composer
+
+**Wave 5** *(blocked on Wave 4 completion)*
+- [ ] 05-06-PLAN.md — The gate, the eight decisions and the acceptance table
 **UI hint**: yes
 **Notes**: This phase is a recomposition of Phase 3/4's exports, not new rendering. If it starts needing a second message walk, stop — that is the failure this phase exists to prevent.
 
