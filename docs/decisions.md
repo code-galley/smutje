@@ -2213,3 +2213,229 @@ refused and the message was stored but never answered.
   response lost) can retry into the turn that POST started. Recorded in
   `deferred-items.md` under 04-16 rather than fixed here, because it is a second
   site with its own reproduction.
+
+## 2026-11-21 — Focus mode unmounts the shell's side chrome, and that is an inference
+
+The phase goal says "drop the surrounding chrome" (`.planning/ROADMAP.md` §Phase
+5) and D-24 calls a full-screen destination a replacement, but `05-CONTEXT.md`
+never says in so many words which panels go. An 880 px column beside a 300 px
+sheet at 900 px leaves a sliver, so this is a judgement with tests rather than a
+reading of the decision list.
+
+- **One predicate, five mounts.** `ui_main.rs:49` sets `full_screen =
+  self.router.screen() == Screen::AgentChat`; that one bool suppresses the left
+  sidebar (`:126`), the right context panel (`:134`), the terminal (`:164`), the
+  phone tab bar (`:70`) and the inline context strip and its overlay (`:213`,
+  `:227`). The top bar stays because it carries the breadcrumb — the only exit
+  (D-25) — and the status bar stays because it reports the server.
+- **The absence is proved against a premise.**
+  `the_compact_focus_frame_stacks_and_paints_no_context_strip` first shows
+  `Screen::Session` at 800×900 painting `FILES` and a seeded-open `TODO` drawer,
+  then asserts neither appears on `AgentChat`; without the premise the absence
+  could pass because nothing had ever drawn there.
+- **The geometry is the second witness.** `the_focus_column_is_clamped_and_centred`
+  fails if the left panel is still mounted — its 40 px tolerance is stated so a
+  route that kept the shell's sidebar (centre ≈ 690) cannot pass — and
+  `the_focus_route_paints_no_panel_toggles` closes the other half: no control
+  that would act on a panel this route does not mount.
+
+## 2026-11-21 — Density is an argument to one painter, never a layout class
+
+D-47 forbids a second walk and D-48 forbids a second style; a density that were
+derived from width would have made the session screen compact by being narrow,
+which D-30 refuses.
+
+- **`Density::{Roomy, Compact}`** (`ui_session.rs:30-47`) is a `Copy` argument on
+  `chat_items_ui`. Only two things read it: `row_gap()` (`space::P8` against
+  `space::P4`) and the collapse decision in `tool_run_ui`. Type scale, roles,
+  colours and the composer take no density argument, so compactness cannot leak
+  into them.
+- **Two call sites, one painter.** The session route passes `Density::Roomy`
+  (`ui_session.rs:402`); the focus route passes `Density::Compact`
+  (`ui_agent_chat.rs:254`). There is no `Density` on `ClientApp` to be set by a
+  caller and forgotten.
+- **Tests.** `a_compact_row_gap_is_tighter_than_the_roomy_one` fails if the two
+  gaps coincide, and `the_session_route_keeps_its_roomy_card` fails if the default
+  flips: `diff_card`'s body must paint on `Screen::Session` with nothing to click.
+
+## 2026-11-21 — Only the two boxed presentations collapse, and `task` is exempt by name
+
+D-49 says tool cards, tool lines and shell blocks render as one line in focus
+mode, and that prose, thinking headers, task cards and the diff row keep their
+shape. Read against `chat_stream::presentation`, that is three presentations and
+one named exception — which is an ambiguity resolved by content, not preference.
+
+- **A `Line` has nothing behind it.** `tool_run_ui` paints the full component for
+  `Presentation::Line` at either density, so D-49's "tool lines become one-line
+  summaries" is satisfied by leaving them alone; adding an expand affordance
+  would invent a body that does not exist.
+- **`task` is excluded by name, not by presentation.** `presentation("task", true)`
+  is `Card`, so a presentation-only rule would have collapsed the subagent card —
+  content this view exists to show. `collapses_in_compact`
+  (`ui_session.rs:1326-1334`) asks `(tool, presentation)` and names `task`.
+- **Tests.** `a_task_card_keeps_its_card_shape_in_compact_density` is the
+  exception's proof; `a_click_on_a_collapsed_row_expands_the_full_component`
+  covers the `Card` side (collapsed summary, click, the same component in place,
+  click again), and the `Shell` side shares that branch.
+
+## 2026-11-21 — A collapsed row's open state is an absolute egui id keyed by `ItemKey`, and dies with the process
+
+D-50 and D-53 want per-row state that survives scrolling, a commit, a route
+change and a session switch inside the process, and resets on relaunch.
+
+- **Absolute, not route-salted.** `ui.make_persistent_id` is salted by the route
+  root's `push_id(screen)`, which would key two routes' rows apart and lose the
+  state on the very route change D-50 asks it to survive. Both rules use
+  `egui::Id::unique(("focus-row-open", key))` (`ui_session.rs:1053`) and
+  `Id::unique(("thinking-open", key))` (`ui_session.rs:900`) — `Id::new` is
+  deprecated in egui 0.37 and is literally `Id::unique`.
+- **Temp storage only.** Both use `get_temp`/`insert_temp`, and nothing in
+  `state.rs` names either key: the value is never written to `Persisted`, so a
+  relaunch begins with every block folded.
+- **Tests.** `a_click_on_a_collapsed_row_expands_the_full_component` opens,
+  closes and reopens inside one harness (a fresh harness would forget the state,
+  which is the lifetime being asserted), and
+  `a_relaunched_app_starts_with_every_thinking_block_collapsed` builds a new app
+  over the same session and finds no remembered openness.
+
+## 2026-11-21 — "Usage has arrived" is `total_tokens() > 0`, and the window belongs to the model that spent the tokens
+
+D-45 bans an invented percentage, and a plausible one is easiest to invent after a
+mid-session model change: `usage` from model A printed against model B's window is
+a fact about neither.
+
+- **One rule, no cross-fallback.** `model_window` (`ui/chat_sidebar.rs:107-141`)
+  resolves `last_model` whenever `usage.total_tokens() > 0`, and the session
+  selection only before any usage has arrived. A `last_model` that no longer
+  resolves yields `None`, not the selection's window.
+- **Both halves are required.** `context_label` (`ui/chat_sidebar.rs:157-163`)
+  returns `context not reported` unless the window *and* a usage event resolve,
+  and `context_rows` repeats the rule so the header and the sheet cannot disagree
+  (D-51). A known window with no price says `cost not reported`
+  (`cost_phrase`, `:253-259`) rather than `format_cost(None)`'s `$—` or `$0.000`.
+- **`$0.210` where §4.2 prints `$0.21`.** The third decimal is
+  `ui::text::format_cost`'s (`ui/text.rs:31-37`), which every other cost in the
+  client already uses; a second money formatter for one header would be exactly
+  the drift this milestone keeps paying for, and the extra digit rounds the same
+  number rather than claiming a different one.
+- **Tests.** `context_label_says_not_reported_without_both_halves`,
+  `model_window_follows_the_model_that_spent_the_tokens` (selection B,
+  `last_model` A, usage > 0 → A's window), and
+  `the_focus_header_reports_context_or_says_it_is_not_reported`, which pins the
+  literal `42% · $0.210` inside the header band and a `not reported` frame with no
+  `%` anywhere.
+
+## 2026-11-21 — An empty live-diff map is `not reported`, and a reported state's dot carries §2.1's tone
+
+Absence and presence are both claims, and this milestone bans a claim the system
+cannot make: a blank where nothing changed reads as "no changes", and a red dot
+beside "offline" reads as "failed".
+
+- **An empty map is not evidence.** `live_diffs` is in-memory and per-turn, so a
+  session whose changes were not streamed here looks identical to one that
+  changed nothing. `modified_rows` (`ui/chat_sidebar.rs:234-249`) returns one
+  `Row::not_reported()` rather than "no files changed".
+- **The same rule drops two §4.2 rows.** Nothing reports an auto-compact
+  threshold (the model's window is not it) and nothing reports a sandbox meta
+  line, so both are absent rather than hard-coded — recorded in `context_rows`'
+  own doc (`ui/chat_sidebar.rs:170-173`), with
+  `the_sparse_focus_frame_prints_no_percentage` failing if a `0%` appears.
+- **A dot is a live claim, so its tone is §2.1's.** `Offline` is
+  `StatusTone::Idle`, **not** `Bad` (`running_rows`, `ui/chat_sidebar.rs:208-226`):
+  §2.1 draws offline at `text.faint` and reserves `danger` for a failure; an
+  executor that is simply not attached has not failed, and a red dot would say it
+  had.
+- **Tests.** `modified_rows_count_the_live_diffs`,
+  `the_sparse_focus_fixture_has_nothing_to_report`,
+  `running_rows_name_the_device_and_the_state` (all three executor states plus
+  the tone each carries), and `the_blind_sections_carry_no_status_tone` for
+  LSP/MCP and presence, whose rows are words with no dot painter at all.
+
+## 2026-11-21 — The sheet stacks below the conversation below 900 px, not only below 600
+
+The design says the sidebar "wraps below on narrow windows"; `05-CONTEXT.md`
+fixes the 390 case (D-54) and leaves the breakpoint to planning. This is the
+second inference, and the one most likely to be re-litigated.
+
+- **One breakpoint, the shell's own.** `agent_chat_route`
+  (`ui_agent_chat.rs:107-124`) asks `LayoutClass::from_width`, and only
+  `Desktop` gets a `Panel::right`; `Compact` and `Phone` stack the sheet inside
+  the transcript's `ScrollArea`. `router.rs:64` fixes 900 as the boundary and
+  `layout_class_splits_at_600_and_900` pins 900 → `Desktop`.
+- **Why not 600.** With a 300 px sheet mounted, a 900 px window leaves the column
+  600 px — less than its 880 px clamp — so every width from 600 to 899 would
+  carry a sheet that shrinks the conversation it describes. Stacking at the class
+  boundary reuses D-28's derivation instead of inventing a threshold.
+- **Tests.** `the_compact_focus_frame_stacks_and_paints_no_context_strip` asserts
+  the 800×900 case is `LayoutClass::Compact` and the sheet sits at the composer's
+  gutter; `the_sidebar_sits_right_of_the_column_at_desktop_and_below_it_at_phone`
+  asserts beside at 1440 and below at 390.
+
+## 2026-11-21 — The session-header control says `FOCUS` and is named "Focus mode"
+
+D-44 needs a control in the session header, and the agent's discretion was "an
+icon with an accessible name or a labelled control, as long as it meets the 44 px
+floor at phone width".
+
+- **Code.** `ui_session.rs:325-339`: a `.small()` button reading `FOCUS` with
+  `.min_size(primitives::touch_min_size(ui))`, announced as `"Focus mode"` through
+  `widget_info`, clicking through to `router.go(Screen::AgentChat)`. The visible
+  word is short because the phone header already carries two reconnect controls
+  and a status chip; the accessible name is the full phrase so the frame test and
+  a screen reader address one control.
+- **The second entry point stays the palette's.** `PaletteActionKind::AgentChat`
+  (`ui_main.rs:1704`) already routed here; it is covered by `ui_main::tests` and
+  named rather than duplicated.
+- **Test.** `focus_mode_opens_from_the_session_header_and_escape_does_not_close_it`
+  finds the control by its accessible name (`label_center("Focus mode")`) at both
+  1440 and 390 and requires the click to land on `Screen::AgentChat`. Plan 05-06
+  repaired its Escape half: `frame_ui` never calls `handle_shortcuts` (its owner
+  is `eframe::App::ui`), so the press now drives `app.handle_shortcuts(ui.ctx())`
+  first; with Escape temporarily wired to leave the route the test fails with
+  `1440×900: Escape must not close focus mode … left: Session, right: AgentChat`.
+
+## 2026-11-21 — §4.2's live status line ships from a call in flight, and that is not the claim SESSION-06 removed
+
+`05-CONTEXT.md` never decided this row. The design draws "● Writing
+docs/decisions.md…" at the end of the focus column, and Phase 5 paints it, so it
+is recorded as a decision rather than left as a silent addition. Its source is
+`chat_stream::in_flight` (`chat_stream.rs:407-447`): the newest `Part::ToolCall`
+that no `Part::ToolResult` answers, that **no `Part::Text` or `Part::Reasoning`
+has overtaken** (the flag resets on a newer call), and that belongs to a session
+the server still reports `Active`. The prose clause is what stops a call left
+unanswered by a finished turn from claiming the line at the start of the next
+one.
+
+- **The sentence is the call's own tool and target** (`activity_label`,
+  `ui_agent_chat.rs:302-314`): `Writing <path>…` for the write family, `Reading
+  <path>…` for `read`, `Running bash…` for a shell call (its command line is long
+  and changes as the agent retries), and `Running <tool>…` when the input carries
+  no usable target — never a path derived from anywhere else. Deliberately not
+  `ui_session::tool_target`, whose tool-name fallback would turn an opaque input
+  into `Writing edit…`.
+- **One renderer, not two.** The row is `ui::message::live_status`
+  (`ui/message.rs:123-135`), the gallery's "live status line with a pulsing dot":
+  it paints the accent circle and the sentence in one call, and `activity_line`
+  returns before either when the label is empty, so a dot without a sentence is
+  unreachable. `phase` is the constant `0.25`, which lands on full accent through
+  the component's own `0.45 + 0.55·|sin(phase·τ)|` — §4.2's pulse is motion, and
+  A11Y-05 (Phase 9) owns motion and reduced motion.
+- **Absence is painted by not painting.** Idle, between steps, completed,
+  prose-only and waiting-for-permission frames draw neither the sentence nor the
+  dot. Because `in_flight` is `None` while the session is
+  `WaitingForPermission`, the line and a permission prompt can never co-exist,
+  which is why it sits above the prompt in the composer panel.
+- **Why this is not SESSION-06's removed `· streaming`.** That suffix was inferred
+  *from streamed prose* — true before the first token, false while text arrived
+  (the entry above, 2026-11-17). This line is derived from a part that exists on
+  the wire (a call with no result) and gated on the server's `Active` status: a
+  fact about a request, not a guess about typing.
+- **Tests.** `an_activity_label_uses_the_tools_own_target_and_never_a_guess`
+  (seven cases, including both `None` targets and an unknown MCP tool),
+  `the_activity_line_names_the_tool_in_flight` (the dot is measured as exactly
+  one non-text shape leaving with the sentence, and a newer `edit` call takes the
+  line), `an_idle_or_prose_only_frame_paints_no_activity_line` (four frames; the
+  shape delta in three, text-only in the permission frame because that frame
+  mounts buttons), and
+  `in_flight_is_only_a_call_no_result_answers_on_an_active_session` for the
+  source's own rule.
