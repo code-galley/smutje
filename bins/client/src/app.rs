@@ -15,7 +15,7 @@ use crate::{
     api::{Api, ApiError, ApiResult, is_valid_base, normalize_base},
     live::Live,
     platform,
-    router::Router,
+    router::{Router, Screen},
     state::{
         BottomTab, ConnectionState, ContextTab, Dialog, FilesState, LoginState, MobileTab,
         NewProjectForm, NewSessionForm, PaletteState, Persisted, QueuedMessage, STORAGE_KEY,
@@ -583,8 +583,17 @@ impl ClientApp {
         self.load_terminals(project);
     }
 
-    /// Selects a session and opens its event stream.
+    /// Selects a session, opens its event stream, and shows the session screen.
+    ///
+    /// The route is written **before** the already-selected guard: the project
+    /// screen's Open button, the palette and the startup restore all call this
+    /// for a session that may already be selected (the breadcrumb keeps
+    /// `selected_session`, D-24), and a route call after the guard left that
+    /// click with no field changed and no screen drawn (UAT test 12).
+    /// `Router::go` is idempotent, so the sidebar arm's own call beside this one
+    /// is harmless.
     pub fn select_session(&mut self, ctx: &Context, session_id: SessionId) {
+        self.router.go(Screen::Session);
         if self.selected_session == Some(session_id) {
             return;
         }

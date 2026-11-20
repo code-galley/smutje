@@ -1623,7 +1623,10 @@ impl ClientApp {
 
     pub(crate) fn run_palette(&mut self, ctx: &Context, kind: PaletteActionKind) {
         match kind {
-            PaletteActionKind::Project(project) => self.select_project(ctx, project),
+            PaletteActionKind::Project(project) => {
+                self.select_project(ctx, project);
+                self.router.go(Screen::Projects);
+            }
             PaletteActionKind::Session(session) => self.select_session(ctx, session),
             PaletteActionKind::NewProject => self.open_new_project(),
             PaletteActionKind::NewSession => self.open_new_session(),
