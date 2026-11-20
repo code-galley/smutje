@@ -18,8 +18,10 @@ use egui::{Frame, Label, Layout, Panel, RichText, ScrollArea, Stroke, Ui, vec2};
 
 use crate::{
     app::ClientApp,
-    theme::{Colors, space},
-    ui::primitives,
+    reducer::LiveDiff,
+    router::LayoutClass,
+    theme::{self, Colors, space},
+    ui::{chat_sidebar, primitives},
     ui_session::Density,
 };
 
@@ -27,6 +29,8 @@ use crate::{
 pub(crate) const HEADER_HEIGHT: f32 = 44.0;
 /// The centred conversation column's maximum width, §4.2.
 pub(crate) const COLUMN_MAX: f32 = 880.0;
+/// The fact sheet's width as a right panel at Desktop, §4.2.
+pub(crate) const SIDEBAR_WIDTH: f32 = 300.0;
 
 impl ClientApp {
     /// The focus-mode body (`docs/ui-design.md` §4.2).
@@ -48,7 +52,76 @@ impl ClientApp {
             return;
         }
 
-        self.focus_header(ui, &colors);
+        // One computation of the denominator (D-45): the header figure and the
+        // Context section read the same window, so the two can never disagree
+        // about the same session.
+        let window = chat_sidebar::model_window(
+            self.models(),
+            &self.session.usage,
+            self.selected_model_row().as_deref(),
+            self.session.last_model.as_deref(),
+        );
+        self.focus_header(ui, &colors, window);
+
+        // The sheet's three answerable sections. Everything here is read, never
+        // fetched: the phase boundary is "nothing new is fetched", and each
+        // source that has not loaded becomes `not reported` rather than a
+        // request fired from a route that is only supposed to report.
+        let device_label = self
+            .session
+            .executor
+            .as_ref()
+            .and_then(|status| status.device_id)
+            .or_else(|| {
+                self.session
+                    .session
+                    .as_ref()
+                    .and_then(|session| session.executor_device_id)
+            })
+            .or_else(|| {
+                self.selected_session_meta()
+                    .and_then(|session| session.executor_device_id)
+            })
+            .map(|id| {
+                self.settings_data
+                    .devices
+                    .as_ref()
+                    .and_then(|devices| devices.iter().find(|device| device.id == id))
+                    .map_or_else(|| short_device_id(&id), |device| device.name.clone())
+            });
+        // `BTreeMap::values()` is path order, which is the order the rows are
+        // painted in — no second sort, and no order that differs per frame.
+        let diffs: Vec<&LiveDiff> = self.session.live_diffs.values().collect();
+        let sidebar = chat_sidebar::ChatSidebar::new(
+            chat_sidebar::context_rows(&self.session.usage, window),
+            chat_sidebar::running_rows(
+                device_label.as_deref(),
+                self.session.executor.as_ref().map(|status| status.state),
+            ),
+            chat_sidebar::modified_rows(&diffs),
+        );
+
+        // D-54: at Desktop the sheet is a right panel; below it, it stacks under
+        // the conversation inside the page scroll. The class is the shell's own
+        // derivation (D-28), never a second breakpoint.
+        let layout = LayoutClass::from_width(ui.ctx().viewport_rect().width());
+        let stacked_sidebar = if layout == LayoutClass::Desktop {
+            // Created *before* the column: taking the 300 px here is what
+            // confines the composer to the space the panel leaves, so the two
+            // are beside each other rather than on top of one another.
+            Panel::right("smutje-focus-side")
+                .exact_size(SIDEBAR_WIDTH)
+                .frame(
+                    Frame::new()
+                        .fill(colors.bg_panel)
+                        .stroke(Stroke::new(1.0, colors.border))
+                        .inner_margin(theme::margin(space::P12)),
+                )
+                .show(ui, |ui| sidebar.show(ui, &colors));
+            None
+        } else {
+            Some(sidebar)
+        };
 
         // The clamp is computed, not delegated to `vertical_centered`: the pad
         // is the slack on one side, so the column's centre is the viewport's
@@ -67,18 +140,19 @@ impl ClientApp {
             ui.allocate_ui_with_layout(
                 vec2(column, height),
                 Layout::top_down(egui::Align::Min),
-                |ui| self.focus_column(ui, &colors),
+                |ui| self.focus_column(ui, &colors, stacked_sidebar),
             );
         });
     }
 
     /// The 44 px band above the column (D-45).
     ///
-    /// Plan 05-02 fills it with the logo, the title and `context% · $cost`;
-    /// this plan paints the emblem and the truncated title, and paints **no**
-    /// Share control at all — a greyed control the backend cannot answer is the
-    /// failure this milestone bans.
-    fn focus_header(&self, ui: &mut Ui, colors: &Colors) {
+    /// It carries the logo, the truncated `# title` and exactly one figure:
+    /// `42% · $0.210` when both halves resolve, `context not reported` when
+    /// either does not. It paints **no** Share control at all — no share
+    /// endpoint exists, so a control would be a greyed promise this milestone
+    /// bans (D-45). The temptation to add a Share icon lives exactly here.
+    fn focus_header(&self, ui: &mut Ui, colors: &Colors, window: Option<u64>) {
         let title = self
             .session
             .session
@@ -88,6 +162,7 @@ impl ClientApp {
                 || "untitled session".to_owned(),
                 |session| session.title.clone(),
             );
+        let figure = chat_sidebar::context_label(&self.session.usage, window);
         // `show`, never `show_inside`: the latter is deprecated in egui 0.37 and
         // `-D warnings` compiles this module.
         Panel::top("smutje-focus-header")
@@ -116,13 +191,29 @@ impl ClientApp {
                         )
                         .truncate(),
                     );
+                    // The figure sits at the band's trailing edge and takes the
+                    // room the title left, so a long title truncates instead of
+                    // pushing the figure out of the band (D-55).
+                    ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.label(RichText::new(figure).small().color(colors.text_muted));
+                    });
                 });
             });
     }
 
     /// The column's contents: prompts and composer pinned to the bottom, the
     /// transcript above them.
-    fn focus_column(&mut self, ui: &mut Ui, colors: &Colors) {
+    ///
+    /// `stacked_sidebar` is `Some` below Desktop, where the fact sheet is
+    /// painted at the end of this scroll area so one scroll reaches both the
+    /// conversation and the sheet (D-54). At Desktop the panel has already been
+    /// mounted beside the column and the sheet arrives as `None`.
+    fn focus_column(
+        &mut self,
+        ui: &mut Ui,
+        colors: &Colors,
+        stacked_sidebar: Option<chat_sidebar::ChatSidebar>,
+    ) {
         // D-41: the prompt is chrome above the composer and outside the scroll
         // area, exactly as on the session screen — the same two functions, so
         // the submit path and the prompt path cannot fork.
@@ -164,8 +255,27 @@ impl ClientApp {
                 // Keep the last row clear of the composer edge, at this route's
                 // density.
                 ui.add_space(Density::Compact.row_gap());
+                // D-54: below Desktop the sheet wraps under the conversation
+                // inside this one scroll area, so both are reachable by
+                // scrolling. A toggle would be a second navigation vocabulary
+                // beside the breadcrumb, and omitting the sheet would lose the
+                // sparse state CHAT-05 asks for at phone width.
+                if let Some(sidebar) = stacked_sidebar {
+                    ui.separator();
+                    ui.add_space(space::P16);
+                    sidebar.show(ui, colors);
+                }
             });
     }
+}
+
+/// The device's own id, shortened, when the device list has not been loaded.
+///
+/// A real fact beats `not reported` here: the executor named a device, so the id
+/// is what we know. The name arrives with the device list, and this route
+/// fetches nothing (the phase boundary).
+fn short_device_id(id: &smutje_protocol::DeviceId) -> String {
+    id.to_string().chars().take(8).collect()
 }
 
 /// The call's own target, or `None` when its input carries none (D-56).
@@ -234,7 +344,10 @@ mod tests {
     use chrono::{Duration, Utc};
     use egui::vec2;
     use serde_json::json;
-    use smutje_protocol::{Message, MessageId, MessageRole, Part, PartId, SessionStatus};
+    use smutje_protocol::{
+        EventPayload, Message, MessageId, MessageRole, ModelInfo, Part, PartId, SessionStatus,
+        TokenUsage,
+    };
     use uuid::Uuid;
 
     use super::*;
@@ -285,13 +398,20 @@ mod tests {
     }
 
     /// §4.2: the conversation column is clamped to 880 px and centred in the
-    /// space the route owns.
+    /// space the sheet leaves.
     ///
     /// What this catches: a column that stretches with the window (the composer
-    /// would be ~1400 px wide) and a column that is not centred (a stray left
-    /// panel, or a pad applied twice). The centre is asserted against the
-    /// viewport, because this plan's route has no sidebar yet — plan 05-02
-    /// replaces that half with the sidebar-relative form.
+    /// would be ~1400 px wide) and a column that is not centred in its own
+    /// area (a pad applied twice, a second panel still mounted on the left, or
+    /// the sheet mounted after the column so it is drawn on top of it instead
+    /// of beside it).
+    ///
+    /// The 40 px tolerance is stated as 40 on purpose. With a 300 px right
+    /// panel the column's centre and the viewport's centre differ by 150 px, so
+    /// any layout that lost the panel (centre 720), kept the shell's left panel
+    /// (centre ≈ 690) or applied the pad twice (centre ≈ 840) lands far outside
+    /// it. The central panel's `P12` margin and the panel's own `P12` inner
+    /// margin are the only slack left, which is why the bound is not tighter.
     #[test]
     fn the_focus_column_is_clamped_and_centred() {
         let capture = focus(&fixtures::mid_stream(), DESKTOP);
@@ -308,12 +428,295 @@ mod tests {
             "the clamp must not leave a sliver: the composer is {} px of {COLUMN_MAX}",
             composer.width()
         );
+
+        // The sheet's own heading is the panel's left edge plus its `P12` inner
+        // margin, so half of it is the centre of the space the column inhabits.
+        let sidebar_left = capture
+            .rect_of("CONTEXT")
+            .expect("the sidebar's CONTEXT heading must be painted at Desktop")
+            .left();
         assert!(
-            (composer.center().x - DESKTOP.x / 2.0).abs() <= 40.0,
-            "the column must be centred in the viewport: composer centre x is {} against {}",
+            (composer.center().x - sidebar_left / 2.0).abs() <= 40.0,
+            "the column must be centred in the space the sheet leaves: composer \
+             centre x is {} against half the sheet's left edge {}",
             composer.center().x,
-            DESKTOP.x / 2.0
+            sidebar_left / 2.0
         );
+    }
+
+    /// D-54/D-55: beside the column at Desktop, under it below 900 px.
+    ///
+    /// What this catches: a sheet painted *over* the column (it would start
+    /// before the composer's right edge at Desktop), a sheet left off the frame
+    /// at phone width (the panel form would put it at x ≈ 90 with a 90 px
+    /// column, and the wheel would never find it), and a phone layout that
+    /// opened a second column instead of wrapping (the sheet's left would be
+    /// its panel x rather than the conversation's gutter).
+    #[test]
+    fn the_sidebar_sits_right_of_the_column_at_desktop_and_below_it_at_phone() {
+        let desktop = focus(&fixtures::mid_stream(), DESKTOP);
+        let composer = desktop
+            .rect_of("Message")
+            .expect("the desktop composer must be in the frame");
+        let sidebar_left = desktop
+            .rect_of("CONTEXT")
+            .expect("the sheet must be painted at Desktop")
+            .left();
+        assert!(
+            sidebar_left > composer.right(),
+            "at Desktop the sheet is a right panel beside the column, not over it: \
+             sheet left {sidebar_left} against composer right {}",
+            composer.right()
+        );
+
+        let mut app = fixtures::mid_stream().app();
+        app.router.go(Screen::AgentChat);
+        let mut harness = Harness::new(PHONE, ThemeChoice::Dark);
+        let capture = wheel_until_sidebar(&mut harness, &mut app, PHONE);
+        let composer = capture
+            .rect_of("Message")
+            .expect("the phone composer must stay in the frame");
+        let sidebar_left = capture
+            .rect_of("CONTEXT")
+            .expect("scrolling to the bottom must reach the sheet at 390 px")
+            .left();
+        assert!(
+            (sidebar_left - composer.left()).abs() <= 40.0,
+            "at 390 px the sheet wraps below the conversation at the same gutter, \
+             not into a second column: sheet left {sidebar_left} against composer \
+             left {}",
+            composer.left()
+        );
+    }
+
+    /// Renders `app` on the focus route and scrolls until the sheet's heading is
+    /// on screen.
+    ///
+    /// The sheet is the last content in the scroll area, so `stick_to_bottom`
+    /// usually opens on it; the wheel is the fallback for a viewport short enough
+    /// that the sheet starts above it. It scrolls *up* (a positive y delta),
+    /// because the sheet begins the last block of content.
+    fn wheel_until_sidebar(
+        harness: &mut Harness,
+        app: &mut ClientApp,
+        size: egui::Vec2,
+    ) -> Capture {
+        let frame = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
+        let mut capture = harness.settle(|ui| app.frame_ui(ui));
+        for _ in 0..8 {
+            if let Some(rect) = capture.rect_of("CONTEXT")
+                && rect.width() > 0.0
+                && frame.contains(rect.center())
+            {
+                break;
+            }
+            capture = harness.wheel(
+                egui::pos2(size.x * 0.5, size.y * 0.4),
+                egui::vec2(0.0, 400.0),
+                |ui| app.frame_ui(ui),
+            );
+        }
+        capture
+    }
+
+    /// D-51/D-52: the sheet's five sections ship at Compact too, and the shell's
+    /// context strip and its overlay drawer do not paint on this route.
+    ///
+    /// The premise is asserted in the same test, on the route that *does* mount
+    /// the panel: at 800×900 with `context_overlay_open` seeded true,
+    /// `Screen::Session` paints the strip and the drawer. Without that half the
+    /// absence below could pass because nothing was ever drawn there — the
+    /// drawer is seeded open precisely so its suppression can fail.
+    #[test]
+    fn the_compact_focus_frame_stacks_and_paints_no_context_strip() {
+        const COMPACT: egui::Vec2 = vec2(800.0, 900.0);
+        assert_eq!(
+            LayoutClass::from_width(COMPACT.x),
+            LayoutClass::Compact,
+            "800 px must be the Compact class this case is about"
+        );
+
+        let mut session = fixtures::mid_stream().app();
+        session.context_overlay_open = true;
+        session.router.go(Screen::Session);
+        let premise = Harness::new(COMPACT, ThemeChoice::Dark).settle(|ui| session.frame_ui(ui));
+        assert!(
+            premise.rect_of("FILES").is_some(),
+            "the premise: at 800 px the session route mounts the context strip: {:?}",
+            premise.texts
+        );
+        assert!(
+            premise.rect_of("TODO").is_some(),
+            "the premise: with context_overlay_open seeded true the drawer paints on a \
+             route that mounts it, so its absence on AgentChat is suppression: {:?}",
+            premise.texts
+        );
+
+        let mut app = fixtures::mid_stream().app();
+        app.context_overlay_open = true;
+        app.router.go(Screen::AgentChat);
+        let mut harness = Harness::new(COMPACT, ThemeChoice::Dark);
+        let capture = wheel_until_sidebar(&mut harness, &mut app, COMPACT);
+
+        for label in ["FILES", "EDITOR", "DIFF", "JJ", "TODO"] {
+            assert!(
+                capture.rect_of(label).is_none(),
+                "the focus route at 800×900 must mount no context strip or drawer, \
+                 found the {label} control: {:?}",
+                capture.texts
+            );
+            assert!(
+                !capture.texts.iter().any(|text| text == label),
+                "the focus route at 800×900 must paint no {label} label: {:?}",
+                capture.texts
+            );
+        }
+
+        // Compact stacks like Phone: the sheet wraps below the conversation at
+        // the column's own gutter rather than opening a second column.
+        let composer = capture
+            .rect_of("Message")
+            .expect("the compact composer must stay in the frame");
+        let sidebar_left = capture
+            .rect_of("CONTEXT")
+            .expect("the sheet must be reachable at 800×900 by scrolling")
+            .left();
+        assert!(
+            (sidebar_left - composer.left()).abs() <= 40.0,
+            "at 800 px the sheet stacks under the conversation: sheet left \
+             {sidebar_left} against composer left {}",
+            composer.left()
+        );
+
+        // "No strip" is not "no route": the conversation and the composer are
+        // still this screen's content.
+        capture.assert_drew(
+            "mid_stream AgentChat 800×900 Compact",
+            1,
+            &["# Fix sync push retries"],
+        );
+        assert!(
+            capture.rect_of("Message").is_some(),
+            "the compact focus route must still paint the composer input: {:?}",
+            capture.texts
+        );
+    }
+
+    /// D-45: one figure, and it is a measurement or the absence.
+    ///
+    /// What this catches: `0%` for a session that has spent nothing, a
+    /// percentage with no window behind it, and a header that keeps a stale
+    /// figure after the data goes away.
+    #[test]
+    fn the_focus_header_reports_context_or_says_it_is_not_reported() {
+        // Seeded inline rather than in `fixtures.rs`: the fixture set is plan
+        // 05-04's surface, and this state is one test's.
+        let mut app = fixtures::mid_stream().app();
+        app.settings_data.models = Some(vec![ModelInfo {
+            provider: "anthropic".into(),
+            id: "claude-sonnet-4".into(),
+            name: "Sonnet 4".into(),
+            context_window: 200_000,
+            max_output_tokens: 8_192,
+            supports_tools: true,
+            supports_reasoning: true,
+            cost: None,
+        }]);
+        let Some(session) = app.session.session.as_mut() else {
+            panic!("mid_stream opens a session");
+        };
+        session.model = Some("anthropic/claude-sonnet-4".into());
+        app.session.apply(EventPayload::Usage {
+            model: "anthropic/claude-sonnet-4".into(),
+            usage: TokenUsage {
+                input_tokens: 70_000,
+                output_tokens: 14_000,
+                cost_usd: Some(0.21),
+            },
+        });
+        app.router.go(Screen::AgentChat);
+        let resolved = Harness::new(DESKTOP, ThemeChoice::Dark).settle(|ui| app.frame_ui(ui));
+        resolved.assert_drew(
+            "mid_stream AgentChat with a resolved window",
+            1,
+            &["42% · $0.210", "# Fix sync push retries"],
+        );
+        // The figure must be *the band's*, not the Context section's: the same
+        // session paints `42% of window` below, so a substring search alone
+        // could pass with a header that printed nothing. The node's rect is what
+        // says which one this is.
+        let band_top = size::TOP_BAR + space::P12;
+        let figure = resolved
+            .rect_of("42% · $0.210")
+            .expect("the header's figure must be a painted label");
+        assert!(
+            figure.top() >= band_top - 1.0 && figure.bottom() <= band_top + HEADER_HEIGHT + 1.0,
+            "the figure belongs to the {HEADER_HEIGHT} px header band (top {band_top}), \
+             measured {figure:?}"
+        );
+
+        // The untouched fixture has no model list and no usage event: the same
+        // route must say so rather than print a number.
+        let absent = focus(&fixtures::mid_stream(), DESKTOP);
+        absent.assert_drew(
+            "mid_stream AgentChat without a window",
+            1,
+            &["context not reported"],
+        );
+        for text in &absent.texts {
+            assert!(
+                !text.contains('%'),
+                "a frame with no usage event and no model list must print no \
+                 percentage at all: {text:?}"
+            );
+        }
+        // `rect_of` keeps the topmost match, and the header sits above the
+        // sheet, so this is the header's own copy of the words.
+        let words = absent
+            .rect_of("context not reported")
+            .expect("the header must say the figure is not reported");
+        assert!(
+            words.top() >= band_top - 1.0 && words.bottom() <= band_top + HEADER_HEIGHT + 1.0,
+            "the absence must be said in the header band, not only in the sheet: \
+             measured {words:?}"
+        );
+    }
+
+    /// D-45: no share endpoint exists, so no Share control is painted — not even
+    /// a disabled one.
+    ///
+    /// The match is case-sensitive on `hare`, which catches `Share`, `share
+    /// session` and `ShareSmutje` in one go. Both halves are checked: painted
+    /// text and the AccessKit tree, because a control can announce a name it
+    /// never draws as glyphs.
+    #[test]
+    fn the_focus_header_offers_no_share_control() {
+        let capture = focus(&fixtures::mid_stream(), DESKTOP);
+        // The premise: this is the focus frame, so an absent Share is the
+        // header's choice and not a screen that painted nothing.
+        assert!(
+            capture.rect_of("# Fix sync push retries").is_some(),
+            "the focus header's title must be in the frame the search reads: {:?}",
+            capture.texts
+        );
+        for text in &capture.texts {
+            assert!(
+                !text.contains("hare"),
+                "the focus header must paint no Share control: {text:?}"
+            );
+        }
+        let tree = capture
+            .tree
+            .as_ref()
+            .expect("enable_accesskit must have run before the asserted pass");
+        for (id, node) in &tree.nodes {
+            for name in [node.label(), node.value()].into_iter().flatten() {
+                assert!(
+                    !name.contains("hare"),
+                    "an AccessKit node announces a Share control: {id:?} — {name:?}"
+                );
+            }
+        }
     }
 
     /// D-30: the session route still paints the roomy card, with nothing to
