@@ -29,7 +29,10 @@ pub fn build_app(state: AppState) -> Router {
             "/api/v1/sessions",
             get(routes::sessions::list).post(routes::sessions::create),
         )
-        .route("/api/v1/sessions/{session_id}", get(routes::sessions::get))
+        .route(
+            "/api/v1/sessions/{session_id}",
+            get(routes::sessions::get).patch(routes::sessions::update),
+        )
         .route(
             "/api/v1/sessions/{session_id}/messages",
             get(routes::messages::list).post(routes::messages::create),

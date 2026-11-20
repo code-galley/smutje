@@ -624,10 +624,9 @@ impl ClientApp {
             (None, _) => (StatusTone::Idle, "no session".to_owned()),
         };
 
-        let model = session
-            .and_then(|session| session.model.clone())
-            .or_else(|| self.session.last_model.clone())
-            .unwrap_or_else(|| "server default".to_owned());
+        // The selection, from the session row — not `last_model`, which is
+        // evidence of what ran (04-15).
+        let model = self.selected_model_label();
 
         let (connection_tone, connection_word) = connection_status(&self.connection);
         let mut left = vec![StatusText {

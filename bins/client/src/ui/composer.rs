@@ -12,7 +12,7 @@ use crate::theme::{self, Colors, Role, Weight, radius, space};
 use crate::ui::primitives;
 
 /// What the composer did this frame.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct ComposerAction {
     /// The viewer asked to send the current text.
     pub send: bool,
@@ -20,6 +20,12 @@ pub struct ComposerAction {
     pub pick_model: bool,
     /// The viewer clicked the agent button.
     pub pick_agent: bool,
+    /// The model button this frame, so the caller can anchor the picker on the
+    /// affordance the design names (`docs/ui-design.md` §4.1).
+    ///
+    /// `Some` on every frame the composer draws its buttons, whether or not one
+    /// was clicked: the popup needs an anchor while it stays open.
+    pub model_button: Option<egui::Rect>,
 }
 
 /// One client-local `/` command the composer can offer.
@@ -264,7 +270,20 @@ impl<'a> Composer<'a> {
             if prompt_style {
                 action.pick_agent |= flat_button(ui, agent, colors).clicked();
             }
-            action.pick_model |= flat_button(ui, model, colors).clicked();
+            // The design names this button, so the picker hangs off it. Its
+            // accessible name says what the control does rather than echoing
+            // the current value the header already shows (04-15); the visible
+            // label stays the selection itself.
+            let model_button = flat_button(ui, model, colors);
+            model_button.widget_info(|| {
+                egui::WidgetInfo::labeled(
+                    egui::Role::Button,
+                    true,
+                    format!("Change model · {model}"),
+                )
+            });
+            action.pick_model |= model_button.clicked();
+            action.model_button = Some(model_button.rect);
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if prompt_style {
@@ -336,7 +355,14 @@ fn flat_button(ui: &mut Ui, label: &str, colors: &Colors) -> Response {
         egui::Button::new(RichText::new(label).small().color(colors.text_muted))
             .fill(colors.bg_panel)
             .stroke(Stroke::new(1.0, colors.border))
-            .corner_radius(radius::CHIP),
+            .corner_radius(radius::CHIP)
+            // The theme's phone step already lifts a button to 44 px through
+            // `interact_size.y`, but this is the composer's hand-drawn control
+            // and the one `04-VERIFICATION.md` gap 1 is about: its floor is
+            // asked for here, so the control cannot fall below it because a
+            // later class or style change stops reaching it. At desktop width
+            // `touch_min_size` is `Vec2::ZERO`, a no-op.
+            .min_size(primitives::touch_min_size(ui)),
     )
 }
 

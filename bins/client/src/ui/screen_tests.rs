@@ -18,11 +18,12 @@
 //! coverage.
 
 use smutje_protocol::{
-    EditorDiagnostic, EditorSeverity, EventPayload, PermissionDecision, SessionStatus,
-    TextPosition, TextRange,
+    EditorDiagnostic, EditorSeverity, EventPayload, ModelInfo, PermissionDecision, SessionStatus,
+    TextPosition, TextRange, UpdateSessionRequest,
 };
 
 use crate::{
+    api::ApiError,
     router::{LayoutClass, Screen},
     state::{BottomTab, EditorTabState, MobileTab},
     theme::{ThemeChoice, size, space},
@@ -1286,6 +1287,49 @@ fn every_phone_hit_target_meets_the_touch_floor() {
         let case = format!("permission_pending Session Sessions 390×844 {theme:?}");
         let capture = Harness::render_with(PHONE, theme, |ui| app.frame_ui(ui));
         assert_phone_floor(&capture, &case, 14, 16);
+
+        // 04-15: the composer's model button and every row of the picker it
+        // opens. The trigger asks for the floor itself via `touch_min_size`
+        // rather than relying on the class's `interact_size` step; the rows are
+        // allocated at the same floor by `model_row`.
+        let mut app = fixtures::permission_pending().app();
+        app.settings_data.models = Some(picker_models());
+        app.router.go(Screen::Session);
+        let mut harness = Harness::new(PHONE, theme);
+        let case = format!("permission_pending Session Chat 390×844 {theme:?} model picker");
+        let capture = harness.settle(|ui| app.frame_ui(ui));
+        let trigger = capture
+            .rect_of("Change model · server default")
+            .unwrap_or_else(|| {
+                panic!(
+                    "{case}: the composer's model button is not in the frame: {:?}",
+                    capture.texts
+                )
+            });
+        assert!(
+            trigger.height() >= size::TOUCH_TARGET - 0.5,
+            "{case}: the model button reports {:.1} px, below the {} px floor ({trigger:?})",
+            trigger.height(),
+            size::TOUCH_TARGET
+        );
+        let opened = harness.click(trigger.center(), |ui| app.frame_ui(ui));
+        // The open picker adds its three rows to the walked tree; the floor
+        // guard keeps the walk from measuring none of them.
+        assert_phone_floor(&opened, &case, 22, 26);
+        for label in ["Use server default", OPUS_ROW, GPT_ROW] {
+            let row = opened.rect_of(label).unwrap_or_else(|| {
+                panic!(
+                    "{case}: the picker row {label:?} is not in the frame: {:?}",
+                    opened.texts
+                )
+            });
+            assert!(
+                row.height() >= size::TOUCH_TARGET - 0.5,
+                "{case}: the row {label:?} reports {:.1} px, below the {} px floor ({row:?})",
+                row.height(),
+                size::TOUCH_TARGET
+            );
+        }
     }
 }
 
@@ -1486,4 +1530,360 @@ fn the_phone_glyph_controls_are_named_by_words() {
             capture.texts
         );
     }
+}
+
+/// Two reported models, so the picker is non-vacuous and marks a choice.
+fn picker_models() -> Vec<ModelInfo> {
+    vec![
+        ModelInfo {
+            provider: "anthropic".to_owned(),
+            id: "claude-opus-5".to_owned(),
+            name: "Claude Opus 5".to_owned(),
+            context_window: 200_000,
+            max_output_tokens: 64_000,
+            supports_tools: true,
+            supports_reasoning: true,
+            cost: None,
+        },
+        ModelInfo {
+            provider: "openai".to_owned(),
+            id: "gpt-9".to_owned(),
+            name: "GPT-9".to_owned(),
+            context_window: 128_000,
+            max_output_tokens: 32_000,
+            supports_tools: true,
+            supports_reasoning: false,
+            cost: None,
+        },
+    ]
+}
+
+/// The picker's row label for a reported model, in the ComboBox vocabulary.
+const OPUS_ROW: &str = "Use anthropic/claude-opus-5 · Claude Opus 5";
+const GPT_ROW: &str = "Use openai/gpt-9 · GPT-9";
+
+/// 04-15: picking a model issues one PATCH with the qualified id, and the
+/// labels read the returned row.
+///
+/// The promise is `unreachable_promise()` under the test runtime and `frame_ui`
+/// never polls promises, so the slot still holds the request when this returns
+/// — the same seam the permission-answer test documents. "Exactly one" is
+/// proved by clearing the recorded body and settling: a frame that re-issued
+/// the PATCH would fill it again.
+#[test]
+fn picking_a_model_patches_once_and_the_header_reads_it() {
+    let size = egui::vec2(1440.0, 900.0);
+    let theme = ThemeChoice::Dark;
+    let case = "mid_stream Session 1440×900 Dark model pick";
+
+    let mut app = fixtures::mid_stream().app();
+    let session_id = app.selected_session.expect("mid_stream selects a session");
+    app.settings_data.models = Some(picker_models());
+    app.router.go(Screen::Session);
+
+    let mut harness = Harness::new(size, theme);
+    let before = harness.settle(|ui| app.frame_ui(ui));
+    let trigger = before
+        .label_center("Change model · server default")
+        .unwrap_or_else(|| {
+            panic!(
+                "{case}: the composer's model button has no \"Change model · …\" name: {:?}",
+                before.texts
+            )
+        });
+    let opened = harness.click(trigger, |ui| app.frame_ui(ui));
+
+    for label in ["Use server default", OPUS_ROW, GPT_ROW] {
+        assert!(
+            opened.rect_of(label).is_some(),
+            "{case}: the open picker is missing the row {label:?}: {:?}",
+            opened.texts
+        );
+    }
+    assert!(
+        opened
+            .texts
+            .iter()
+            .any(|text| text.contains("MODEL FOR THE NEXT TURN")),
+        "{case}: the picker must say the choice applies to the next turn: {:?}",
+        opened.texts
+    );
+
+    let row = opened.label_center(OPUS_ROW).unwrap_or_else(|| {
+        panic!(
+            "{case}: the reported model's row is not clickable: {:?}",
+            opened.texts
+        )
+    });
+    let after = harness.click(row, |ui| app.frame_ui(ui));
+
+    // One request, with the qualified id, and no optimistic write.
+    assert_eq!(
+        app.last_model_request,
+        Some((
+            session_id,
+            UpdateSessionRequest {
+                model: Some(Some("anthropic/claude-opus-5".to_owned())),
+            },
+        )),
+        "{case}: the pick must issue exactly one PATCH with the qualified id"
+    );
+    assert!(
+        app.model_pending.is_some(),
+        "{case}: the PATCH was built but not handed to the async call"
+    );
+    assert_eq!(
+        app.session
+            .session
+            .as_ref()
+            .and_then(|session| session.model.clone()),
+        None,
+        "{case}: the selection must not flip before the server answers"
+    );
+    assert!(
+        after.rect_of("Use server default").is_none(),
+        "{case}: the picker must close on a pick: {:?}",
+        after.texts
+    );
+
+    // No frame after the click issues it again.
+    app.last_model_request = None;
+    harness.settle(|ui| app.frame_ui(ui));
+    assert!(
+        app.last_model_request.is_none(),
+        "{case}: a later frame re-issued the PATCH"
+    );
+
+    // The returned row is the authority: feed it through the poll path that
+    // ships, and the header, composer and list must all read it.
+    let mut returned = app
+        .session
+        .session
+        .clone()
+        .expect("mid_stream carries the session row");
+    returned.model = Some("anthropic/claude-opus-5".to_owned());
+    app.model_pending = Some(poll_promise::Promise::from_ready((
+        session_id,
+        Ok(returned),
+    )));
+    app.poll_session(&egui::Context::default());
+    assert_eq!(
+        app.sessions
+            .iter()
+            .find(|session| session.id == session_id)
+            .and_then(|session| session.model.clone()),
+        Some("anthropic/claude-opus-5".to_owned()),
+        "{case}: the reply must also reach the session list"
+    );
+    let capture = harness.settle(|ui| app.frame_ui(ui));
+    assert!(
+        capture
+            .texts
+            .iter()
+            .any(|text| text.contains("build · anthropic/claude-opus-5 ·")),
+        "{case}: the header did not read the returned model: {:?}",
+        capture.texts
+    );
+    assert!(
+        capture
+            .texts
+            .iter()
+            .any(|text| text == "anthropic/claude-opus-5"),
+        "{case}: the composer's model button did not read the returned model: {:?}",
+        capture.texts
+    );
+}
+
+/// 04-15: `server default` sends JSON `null`, and after the row comes back the
+/// header must not keep claiming the last turn's model.
+///
+/// `last_model` is evidence of what ran, so it may still appear in the agent
+/// message header — labelled "last ran …". What it may not do is masquerade as
+/// the selection the header and composer show.
+#[test]
+fn clearing_to_the_server_default_patches_null_and_stops_showing_the_last_model() {
+    let size = egui::vec2(1440.0, 900.0);
+    let theme = ThemeChoice::Dark;
+    let case = "mid_stream Session 1440×900 Dark model clear";
+
+    let mut app = fixtures::mid_stream().app();
+    let session_id = app.selected_session.expect("mid_stream selects a session");
+    app.settings_data.models = Some(picker_models());
+    if let Some(session) = app.session.session.as_mut() {
+        session.model = Some("openai/gpt-9".to_owned());
+    }
+    app.session.last_model = Some("openai/gpt-9".to_owned());
+    app.router.go(Screen::Session);
+
+    let mut harness = Harness::new(size, theme);
+    let before = harness.settle(|ui| app.frame_ui(ui));
+    assert!(
+        before
+            .texts
+            .iter()
+            .any(|text| text.contains("build · openai/gpt-9 ·")),
+        "{case}: the header must show the session's selection: {:?}",
+        before.texts
+    );
+    let trigger = before
+        .label_center("Change model · openai/gpt-9")
+        .unwrap_or_else(|| {
+            panic!(
+                "{case}: the composer's button does not name the selection: {:?}",
+                before.texts
+            )
+        });
+    let opened = harness.click(trigger, |ui| app.frame_ui(ui));
+    let row = opened
+        .label_center("Use server default")
+        .unwrap_or_else(|| {
+            panic!(
+                "{case}: the server-default row is not clickable: {:?}",
+                opened.texts
+            )
+        });
+    harness.click(row, |ui| app.frame_ui(ui));
+
+    assert_eq!(
+        app.last_model_request,
+        Some((session_id, UpdateSessionRequest { model: Some(None) })),
+        "{case}: clearing must send an explicit null"
+    );
+
+    let mut returned = app
+        .session
+        .session
+        .clone()
+        .expect("mid_stream carries the session row");
+    returned.model = None;
+    app.apply_session_row(returned);
+    let capture = harness.settle(|ui| app.frame_ui(ui));
+
+    assert!(
+        capture
+            .texts
+            .iter()
+            .any(|text| text.contains("build · server default ·")),
+        "{case}: the header must read server default after the clear: {:?}",
+        capture.texts
+    );
+    assert!(
+        capture.texts.iter().any(|text| text == "server default"),
+        "{case}: the composer's button must read server default: {:?}",
+        capture.texts
+    );
+    assert!(
+        !capture.texts.iter().any(|text| text == "openai/gpt-9"),
+        "{case}: last_model is masquerading as the selection: {:?}",
+        capture.texts
+    );
+    assert!(
+        capture
+            .texts
+            .iter()
+            .any(|text| text.contains("last ran openai/gpt-9")),
+        "{case}: the transcript should keep what ran, labelled as such: {:?}",
+        capture.texts
+    );
+}
+
+/// 04-15: Escape closes the picker and issues nothing.
+#[test]
+fn escape_closes_the_model_picker_without_patching() {
+    let mut app = fixtures::mid_stream().app();
+    app.settings_data.models = Some(picker_models());
+    app.router.go(Screen::Session);
+
+    let mut harness = Harness::new(egui::vec2(1440.0, 900.0), ThemeChoice::Dark);
+    let before = harness.settle(|ui| app.frame_ui(ui));
+    let trigger = before
+        .label_center("Change model · server default")
+        .expect("the composer's model button is not addressable");
+    let opened = harness.click(trigger, |ui| app.frame_ui(ui));
+    assert!(
+        opened.rect_of("Use server default").is_some(),
+        "the picker did not open: {:?}",
+        opened.texts
+    );
+
+    let after = harness.press(egui::Key::Escape, |ui| app.frame_ui(ui));
+    assert!(
+        after.rect_of("Use server default").is_none(),
+        "Escape did not close the picker: {:?}",
+        after.texts
+    );
+    assert!(
+        app.last_model_request.is_none(),
+        "closing the picker must not issue a PATCH"
+    );
+}
+
+/// 04-15: an empty model list is an honest sentence, not an empty popup, and
+/// the clear row is still offered.
+#[test]
+fn an_empty_model_list_says_so_instead_of_an_empty_popup() {
+    let mut app = fixtures::mid_stream().app();
+    app.settings_data.models = Some(Vec::new());
+    app.router.go(Screen::Session);
+
+    let mut harness = Harness::new(egui::vec2(1440.0, 900.0), ThemeChoice::Dark);
+    let before = harness.settle(|ui| app.frame_ui(ui));
+    let trigger = before
+        .label_center("Change model · server default")
+        .expect("the composer's model button is not addressable");
+    let opened = harness.click(trigger, |ui| app.frame_ui(ui));
+
+    assert!(
+        opened.texts.iter().any(|text| text == "no models reported"),
+        "an empty list must say so: {:?}",
+        opened.texts
+    );
+    assert!(
+        opened.rect_of("Use server default").is_some(),
+        "the clear row must survive an empty list: {:?}",
+        opened.texts
+    );
+}
+
+/// 04-15: a failed PATCH leaves the selection alone and takes the existing
+/// composer/network error path (a toast plus the connection state).
+#[test]
+fn a_failed_model_change_leaves_the_selection_and_surfaces_the_error() {
+    let mut app = fixtures::mid_stream().app();
+    let session_id = app.selected_session.expect("mid_stream selects a session");
+    if let Some(session) = app.session.session.as_mut() {
+        session.model = Some("openai/gpt-9".to_owned());
+    }
+    app.now = 100.0;
+
+    // A ready error stands in for the server's reply, the same way
+    // `unreachable_promise` stands in for an unanswered POST.
+    app.model_pending = Some(poll_promise::Promise::from_ready((
+        session_id,
+        Err(ApiError::network("no route to server")),
+    )));
+    app.poll_session(&egui::Context::default());
+
+    assert_eq!(
+        app.session
+            .session
+            .as_ref()
+            .and_then(|session| session.model.as_deref()),
+        Some("openai/gpt-9"),
+        "a failed PATCH must leave the selection unchanged"
+    );
+    assert!(
+        app.model_pending.is_none(),
+        "the failed promise must be taken, not left to fire again"
+    );
+    assert!(
+        app.toasts
+            .iter()
+            .any(|toast| toast.text.contains("Could not change model")),
+        "the failure must be surfaced like the other composer errors: {:?}",
+        app.toasts
+            .iter()
+            .map(|toast| &toast.text)
+            .collect::<Vec<_>>()
+    );
 }

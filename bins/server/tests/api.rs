@@ -12,9 +12,14 @@ use axum::{
 };
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
-use smutje_protocol::{DeviceCapabilities, EventPayload, Platform, SessionId, SessionStatus};
+use smutje_protocol::{
+    DeviceCapabilities, EventPayload, Platform, SessionId, SessionStatus, UserId,
+};
 use smutje_server::{Settings, build_app, state::AppState, turn};
-use smutje_storage::{DeviceRepository, NewDevice, PgStore, SessionRepository};
+use smutje_storage::{
+    DeviceRepository, NewDevice, NewProject, NewSession, PgStore, ProjectRepository,
+    SessionRepository, UserRepository,
+};
 use testcontainers::ContainerAsync;
 use testcontainers::runners::AsyncRunner;
 use testcontainers_modules::postgres::Postgres;
@@ -596,6 +601,225 @@ async fn invalid_input_is_rejected() {
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
     assert_eq!(body["code"], "not_found");
+}
+
+/// A model chosen on an existing session is persisted on the row, returned to
+/// the caller, announced as `SessionUpdated` on the hub, and kept in the
+/// event log so a controller that reconnects sees the same choice.
+#[tokio::test]
+async fn updating_a_session_model_sets_clears_and_announces_it() {
+    let Some(harness) = harness().await else {
+        return;
+    };
+    let app = &harness.app;
+
+    let (status, project) = call(
+        app,
+        Method::POST,
+        "/api/v1/projects",
+        Some(TOKEN),
+        Some(json!({ "name": "model-picker" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{project}");
+    let project_id = project["id"].as_str().unwrap().to_string();
+
+    let (status, session) = call(
+        app,
+        Method::POST,
+        "/api/v1/sessions",
+        Some(TOKEN),
+        Some(json!({ "project_id": project_id, "title": "choose" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{session}");
+    let session_id = session["id"].as_str().unwrap().to_string();
+    assert_eq!(
+        session["model"],
+        Value::Null,
+        "a new session uses the default until one is chosen"
+    );
+
+    let uri = format!("/api/v1/sessions/{session_id}");
+    let mut events = harness.state.hub.subscribe();
+    let (status, updated) = call(
+        app,
+        Method::PATCH,
+        &uri,
+        Some(TOKEN),
+        Some(json!({ "model": "  provider/model  " })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{updated}");
+    assert_eq!(updated["model"], "provider/model", "the handler trims");
+    assert_eq!(updated["id"], session_id);
+
+    let event = events
+        .try_recv()
+        .expect("a model change must publish SessionUpdated");
+    match event.payload {
+        EventPayload::SessionUpdated { session } => {
+            assert_eq!(session.id, session_id.parse::<SessionId>().unwrap());
+            assert_eq!(
+                session.model.as_deref(),
+                Some("provider/model"),
+                "the published row must carry the new model, not the old one"
+            );
+        }
+        other => panic!("expected session_updated, got {other:?}"),
+    }
+
+    let events_uri = format!("/api/v1/sessions/{session_id}/events");
+    let (status, log) = call(app, Method::GET, &events_uri, Some(TOKEN), None).await;
+    assert_eq!(status, StatusCode::OK, "{log}");
+    assert!(
+        log["items"].as_array().unwrap().iter().any(|item| {
+            item["payload"]["type"] == "session_updated"
+                && item["payload"]["session"]["model"] == "provider/model"
+        }),
+        "the event log must record the new model for reconnecting controllers: {log}"
+    );
+
+    let (status, reloaded) = call(app, Method::GET, &uri, Some(TOKEN), None).await;
+    assert_eq!(status, StatusCode::OK, "{reloaded}");
+    assert_eq!(reloaded["model"], "provider/model");
+
+    let (status, cleared) = call(
+        app,
+        Method::PATCH,
+        &uri,
+        Some(TOKEN),
+        Some(json!({ "model": null })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{cleared}");
+    assert_eq!(
+        cleared["model"],
+        Value::Null,
+        "an explicit null clears the session choice back to the server default"
+    );
+
+    let (status, reloaded) = call(app, Method::GET, &uri, Some(TOKEN), None).await;
+    assert_eq!(status, StatusCode::OK, "{reloaded}");
+    assert_eq!(reloaded["model"], Value::Null);
+}
+
+#[tokio::test]
+async fn updating_a_session_rejects_empty_bodies_and_unknown_sessions() {
+    let Some(harness) = harness().await else {
+        return;
+    };
+    let app = &harness.app;
+
+    let (status, project) = call(
+        app,
+        Method::POST,
+        "/api/v1/projects",
+        Some(TOKEN),
+        Some(json!({ "name": "model-validation" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{project}");
+    let project_id = project["id"].as_str().unwrap().to_string();
+
+    let (status, session) = call(
+        app,
+        Method::POST,
+        "/api/v1/sessions",
+        Some(TOKEN),
+        Some(json!({ "project_id": project_id })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{session}");
+    let uri = format!("/api/v1/sessions/{}", session["id"].as_str().unwrap());
+
+    let (status, body) = call(app, Method::PATCH, &uri, Some(TOKEN), Some(json!({}))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["code"], "bad_request");
+    assert_eq!(body["message"], "no updatable fields");
+
+    let (status, body) = call(
+        app,
+        Method::PATCH,
+        &uri,
+        Some(TOKEN),
+        Some(json!({ "model": "   " })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["code"], "bad_request");
+    assert_eq!(body["message"], "model must not be empty");
+
+    let missing = format!("/api/v1/sessions/{}", uuid::Uuid::new_v4());
+    let (status, body) = call(
+        app,
+        Method::PATCH,
+        &missing,
+        Some(TOKEN),
+        Some(json!({ "model": "provider/model" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(body["code"], "not_found");
+}
+
+/// Another user's project must read as absent, never as forbidden, matching
+/// `load_owned_session` on the GET route.
+#[tokio::test]
+async fn updating_a_session_in_another_users_project_is_not_found() {
+    let Some(harness) = harness().await else {
+        return;
+    };
+
+    let other_user = harness
+        .store
+        .upsert_user(UserId::from_uuid(uuid::Uuid::new_v4()), "other-user")
+        .await
+        .unwrap();
+    let project = harness
+        .store
+        .create_project(
+            other_user.id,
+            NewProject {
+                name: "theirs".into(),
+                description: None,
+                sandbox_image: None,
+            },
+        )
+        .await
+        .unwrap();
+    let session = harness
+        .store
+        .create_session(NewSession {
+            project_id: project.id,
+            title: Some("theirs".into()),
+            agent: None,
+            model: None,
+        })
+        .await
+        .unwrap();
+
+    let (status, body) = call(
+        &harness.app,
+        Method::PATCH,
+        &format!("/api/v1/sessions/{}", session.id),
+        Some(TOKEN),
+        Some(json!({ "model": "provider/model" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    assert_eq!(body["code"], "not_found");
+
+    let untouched = harness
+        .store
+        .get_session(session.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        untouched.model, None,
+        "a rejected request must not have written the row"
+    );
 }
 
 #[tokio::test]

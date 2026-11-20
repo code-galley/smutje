@@ -191,6 +191,20 @@ pub trait SessionRepository: Send + Sync {
         device: Option<DeviceId>,
     ) -> Result<Session>;
 
+    /// Sets the session's model, or clears it with `None` so the
+    /// agent/config/default chain applies again, and returns the new state.
+    ///
+    /// `updated_at` moves because this is a user action, exactly like
+    /// [`SessionRepository::set_session_status`] and
+    /// [`SessionRepository::set_session_executor`]; `list_sessions` orders by
+    /// `created_at`, so the session list does not reorder.
+    ///
+    /// This is the only writer of `sessions.model` after creation. The agent
+    /// loop reads the row once per turn (`resolve_model_id`) and never writes
+    /// it, so choosing a model mid-turn applies to the next turn and cannot
+    /// overwrite the user's choice with whatever model happened to run last.
+    async fn set_session_model(&self, id: SessionId, model: Option<String>) -> Result<Session>;
+
     /// Lists sessions currently assigned to an executor device.
     ///
     /// Used when a device disappears and its work has to be reclaimed.
@@ -484,6 +498,22 @@ impl SessionRepository for PgStore {
         )
         .bind(id.as_uuid())
         .bind(device.map(DeviceId::as_uuid))
+        .fetch_optional(&self.pool)
+        .await?;
+        row.as_ref()
+            .map(map_session)
+            .transpose()?
+            .ok_or(StorageError::NotFound("session"))
+    }
+
+    async fn set_session_model(&self, id: SessionId, model: Option<String>) -> Result<Session> {
+        let row = sqlx::query(
+            "UPDATE sessions SET model = $2, updated_at = now() WHERE id = $1 \
+             RETURNING id, project_id, title, status, executor_device_id, agent, model, \
+                       created_at, updated_at",
+        )
+        .bind(id.as_uuid())
+        .bind(model)
         .fetch_optional(&self.pool)
         .await?;
         row.as_ref()

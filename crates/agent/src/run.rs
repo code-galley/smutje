@@ -372,13 +372,13 @@ impl AgentLoop {
     }
 
     fn resolve_model_id(&self, agent: &AgentDefinition) -> Result<String> {
-        self.session
-            .model
-            .clone()
-            .or_else(|| agent.model.clone())
-            .or_else(|| self.runtime.config.config.model.clone())
-            .or_else(|| self.runtime.settings.default_model.clone())
-            .ok_or(AgentError::NoModel)
+        pick_model_id(
+            self.session.model.as_deref(),
+            agent.model.as_deref(),
+            self.runtime.config.config.model.as_deref(),
+            self.runtime.settings.default_model.as_deref(),
+        )
+        .ok_or(AgentError::NoModel)
     }
 
     fn system_prompt(
@@ -948,6 +948,21 @@ fn provider_tool_definition(definition: LocalToolDefinition) -> ProviderToolDefi
     }
 }
 
+/// Model resolution precedence: the session's own choice, then the agent's,
+/// then the config's, then the server default.
+///
+/// The session wins so a model written by `PATCH /api/v1/sessions/{id}` applies
+/// to the next turn. The running turn resolved its model once at start and
+/// does not read the row again, so a mid-turn choice cannot change it.
+fn pick_model_id(
+    session: Option<&str>,
+    agent: Option<&str>,
+    config: Option<&str>,
+    default: Option<&str>,
+) -> Option<String> {
+    session.or(agent).or(config).or(default).map(str::to_owned)
+}
+
 #[cfg(test)]
 mod tests {
     use smutje_config::AgentMode;
@@ -965,6 +980,42 @@ mod tests {
             vec!["src/lib.rs"]
         );
         assert!(permission_patterns("todowrite", &serde_json::json!({})).is_empty());
+    }
+
+    #[test]
+    fn session_model_outranks_agent_config_and_default() {
+        assert_eq!(
+            pick_model_id(
+                Some("session/model"),
+                Some("agent/model"),
+                Some("config/model"),
+                Some("default/model"),
+            ),
+            Some("session/model".to_owned()),
+            "a model chosen for the session must win over every fallback"
+        );
+        assert_eq!(
+            pick_model_id(
+                None,
+                Some("agent/model"),
+                Some("config/model"),
+                Some("default/model"),
+            ),
+            Some("agent/model".to_owned())
+        );
+        assert_eq!(
+            pick_model_id(None, None, Some("config/model"), Some("default/model")),
+            Some("config/model".to_owned())
+        );
+        assert_eq!(
+            pick_model_id(None, None, None, Some("default/model")),
+            Some("default/model".to_owned())
+        );
+        assert_eq!(
+            pick_model_id(None, None, None, None),
+            None,
+            "no level naming a model is NoModel"
+        );
     }
 
     #[test]

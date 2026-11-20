@@ -200,6 +200,67 @@ async fn create_session_writes_idle_explicitly() {
 }
 
 #[tokio::test]
+async fn set_session_model_writes_clears_and_bumps_updated_at() {
+    let Some(harness) = harness().await else {
+        return;
+    };
+    let store = &harness.store;
+    let user = seed_user(store).await;
+    let project = store
+        .create_project(
+            user,
+            NewProject {
+                name: "model".into(),
+                description: None,
+                sandbox_image: None,
+            },
+        )
+        .await
+        .unwrap();
+    let session = store
+        .create_session(NewSession {
+            project_id: project.id,
+            title: Some("picker".into()),
+            agent: None,
+            model: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(session.model, None, "a new session inherits the default");
+
+    // `updated_at` uses `now()`, whose resolution is the microsecond; a tiny
+    // pause keeps the ordering assertion from racing the clock.
+    tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+    let selected = store
+        .set_session_model(session.id, Some("provider/model".into()))
+        .await
+        .unwrap();
+    assert_eq!(selected.model.as_deref(), Some("provider/model"));
+    assert!(
+        selected.updated_at > session.updated_at,
+        "choosing a model is a user action and must move updated_at"
+    );
+
+    let cleared = store.set_session_model(session.id, None).await.unwrap();
+    assert_eq!(
+        cleared.model, None,
+        "clearing must write NULL, not leave the chosen model in place"
+    );
+    assert!(cleared.updated_at > selected.updated_at);
+
+    let reloaded = store.get_session(session.id).await.unwrap().unwrap();
+    assert_eq!(reloaded, cleared);
+
+    let missing = store
+        .set_session_model(SessionId::from_uuid(Uuid::new_v4()), Some("x/y".into()))
+        .await;
+    assert!(matches!(
+        missing,
+        Err(smutje_storage::StorageError::NotFound("session"))
+    ));
+}
+
+#[tokio::test]
 async fn creating_a_session_for_a_missing_project_fails() {
     let Some(harness) = harness().await else {
         return;

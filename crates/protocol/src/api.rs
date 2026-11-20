@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! REST request/response DTOs.
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::{
     PROTOCOL_VERSION,
@@ -62,6 +62,32 @@ pub struct PostMessageResponse {
     pub message: Message,
     /// The event appended to the session log.
     pub event: Event,
+}
+
+/// Request body for `PATCH /api/v1/sessions/{id}`.
+///
+/// `model` is double-optional on purpose: an absent field leaves the value
+/// alone, JSON `null` clears it back to the server default, and a string sets
+/// it. A bare `Option<String>` cannot tell "absent" from "null", and clearing a
+/// session back to `SMUTJE_MODEL` is a real choice in the composer's picker.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpdateSessionRequest {
+    /// Model identifier in `provider/model` form; `null` clears it.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "double_option"
+    )]
+    pub model: Option<Option<String>>,
+}
+
+/// Distinguishes an absent field from an explicit `null`.
+fn double_option<'de, D, T>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::<T>::deserialize(deserializer).map(Some)
 }
 
 /// Query parameters for `GET /api/v1/sessions`.
@@ -287,6 +313,29 @@ mod tests {
         let req: CreateProjectRequest = serde_json::from_str(r#"{"name":"demo"}"#).unwrap();
         assert_eq!(req.name, "demo");
         assert_eq!(req.description, None);
+    }
+
+    #[test]
+    fn update_session_request_distinguishes_absent_null_and_value() {
+        let absent: UpdateSessionRequest = serde_json::from_str("{}").unwrap();
+        assert_eq!(absent.model, None, "an absent field must not clear");
+
+        let cleared: UpdateSessionRequest = serde_json::from_str(r#"{"model":null}"#).unwrap();
+        assert_eq!(cleared.model, Some(None), "null must clear to the default");
+
+        let set: UpdateSessionRequest =
+            serde_json::from_str(r#"{"model":"openai/gpt-5"}"#).unwrap();
+        assert_eq!(set.model, Some(Some("openai/gpt-5".to_owned())));
+
+        assert_eq!(serde_json::to_string(&absent).unwrap(), "{}");
+        assert_eq!(
+            serde_json::to_string(&cleared).unwrap(),
+            r#"{"model":null}"#
+        );
+        assert_eq!(
+            serde_json::to_string(&set).unwrap(),
+            r#"{"model":"openai/gpt-5"}"#
+        );
     }
 
     #[test]

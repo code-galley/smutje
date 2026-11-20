@@ -7,7 +7,8 @@ use axum::{
     http::StatusCode,
 };
 use smutje_protocol::{
-    CreateSessionRequest, ListSessionsQuery, Session, SessionId, SessionList, UserId,
+    CreateSessionRequest, ListSessionsQuery, Session, SessionId, SessionList, UpdateSessionRequest,
+    UserId,
 };
 use smutje_storage::{NewSession, ProjectRepository, SessionRepository};
 
@@ -54,6 +55,41 @@ pub async fn get(
     Path(session_id): Path<SessionId>,
 ) -> Result<Json<Session>, ApiError> {
     let session = load_owned_session(&state, session_id, context.user.id).await?;
+    Ok(Json(session))
+}
+
+/// `PATCH /api/v1/sessions/{session_id}`
+///
+/// Writes through `ServerAgentStore` so the `SessionUpdated` event reaches
+/// every controller; the row is authoritative and the caller applies the
+/// returned session to its own state.
+pub async fn update(
+    State(state): State<AppState>,
+    Extension(context): Extension<AuthContext>,
+    Path(session_id): Path<SessionId>,
+    Json(request): Json<UpdateSessionRequest>,
+) -> Result<Json<Session>, ApiError> {
+    load_owned_session(&state, session_id, context.user.id).await?;
+
+    let Some(model) = request.model else {
+        return Err(ApiError::BadRequest("no updatable fields".into()));
+    };
+
+    let model = match model {
+        Some(model) => {
+            let trimmed = model.trim();
+            if trimmed.is_empty() {
+                return Err(ApiError::BadRequest("model must not be empty".into()));
+            }
+            Some(trimmed.to_owned())
+        }
+        None => None,
+    };
+
+    let session = state
+        .agent_store
+        .set_session_model(session_id, model)
+        .await?;
     Ok(Json(session))
 }
 

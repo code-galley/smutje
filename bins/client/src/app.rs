@@ -8,7 +8,7 @@ use egui::{Context, Key, Modifiers};
 use poll_promise::Promise;
 use smutje_protocol::{
     HealthResponse, MeResponse, Message, PermissionDecision, PostMessageResponse,
-    ProviderCredentialStatus, Session, SessionId, SessionStatus,
+    ProviderCredentialStatus, Session, SessionId, SessionStatus, UpdateSessionRequest,
 };
 
 use crate::{
@@ -243,6 +243,18 @@ pub struct ClientApp {
     pub messages_pending: Option<Promise<(SessionId, ApiResult<Vec<Message>>)>>,
     /// Message send request in flight.
     pub send_pending: Option<Promise<(SessionId, ApiResult<PostMessageResponse>)>>,
+    /// A session model change in flight (04-15).
+    ///
+    /// The reply is the updated [`Session`], not an event: the caller applies
+    /// the returned row, so the labels can never show a model the server did
+    /// not store.
+    pub model_pending: Option<Promise<(SessionId, ApiResult<Session>)>>,
+    /// The body of the last model change this client issued.
+    ///
+    /// Kept so a frame test can read what the server would receive, the same
+    /// way `permission_answers` proves a decision before its promise resolves.
+    /// It is volatile and never persisted.
+    pub last_model_request: Option<(SessionId, UpdateSessionRequest)>,
     /// Permission answers in flight, keyed by request id.
     pub permission_pending: HashMap<String, Promise<(String, ApiResult<()>)>>,
     /// The decision this client picked for a prompt, keyed by request id.
@@ -408,6 +420,8 @@ impl ClientApp {
             live: Live::default(),
             messages_pending: None,
             send_pending: None,
+            model_pending: None,
+            last_model_request: None,
             permission_pending: HashMap::new(),
             permission_answers: HashMap::new(),
             composer: String::new(),
@@ -861,6 +875,49 @@ impl ClientApp {
         );
     }
 
+    /// Issues one `PATCH /api/v1/sessions/{id}` setting the session's model.
+    ///
+    /// `None` clears it back to the server default; `Some(id)` sets it. There
+    /// is no optimistic write: the reply is the updated row and
+    /// [`ClientApp::apply_session_row`] is what changes any label, so a failed
+    /// PATCH leaves the selection exactly as it was (04-15).
+    pub fn set_session_model(&mut self, session_id: SessionId, model: Option<String>) {
+        let request = UpdateSessionRequest { model: Some(model) };
+        self.last_model_request = Some((session_id, request.clone()));
+        let api = self.api.clone();
+        self.model_pending = Some(
+            task::spawn(async move {
+                let result = api.patch_session(session_id, &request).await;
+                (session_id, result)
+            })
+            .unwrap_or_else(|| {
+                Promise::from_ready((
+                    session_id,
+                    Err(ApiError::network("async runtime unavailable")),
+                ))
+            }),
+        );
+    }
+
+    /// Folds a server-returned session into the open view and the session list.
+    ///
+    /// The one place a PATCH reply becomes the selection: the header, the
+    /// composer and the status bar all read these two fields, so they cannot
+    /// disagree about what is set. A live `SessionUpdated` reaches the same
+    /// fields through the reducer and the list sync in `poll_all`.
+    pub fn apply_session_row(&mut self, session: Session) {
+        if self.selected_session == Some(session.id) {
+            self.session.session = Some(session.clone());
+        }
+        if let Some(existing) = self
+            .sessions
+            .iter_mut()
+            .find(|existing| existing.id == session.id)
+        {
+            *existing = session;
+        }
+    }
+
     /// Whether the Escape keystroke belongs to the shell rather than to whatever
     /// holds focus.
     ///
@@ -973,6 +1030,7 @@ impl ClientApp {
             || self.sessions_pending.is_some()
             || self.messages_pending.is_some()
             || self.send_pending.is_some()
+            || self.model_pending.is_some()
             || self.new_project.pending.is_some()
             || self.new_session.pending.is_some()
             || !self.editor.pending_read.is_empty()

@@ -10,7 +10,9 @@ use smutje_protocol::{
     Event, EventPayload, Message, MessageId, Part, Session, SessionId, SessionStatus,
     event::{PermissionDecision, PermissionPrompt},
 };
-use smutje_storage::{EventRepository, MessageRepository, NewMessage, PgStore, SessionRepository};
+use smutje_storage::{
+    EventRepository, MessageRepository, NewMessage, PgStore, SessionRepository, StorageError,
+};
 use tokio::sync::{Mutex, oneshot};
 use uuid::Uuid;
 
@@ -28,6 +30,46 @@ impl ServerAgentStore {
     #[must_use]
     pub fn new(store: Arc<PgStore>, hub: Arc<EventHub>) -> Self {
         Self { store, hub }
+    }
+
+    /// Sets or clears the session's model and announces the new row.
+    ///
+    /// This is an inherent method, not part of the [`AgentStore`] trait: only
+    /// the HTTP layer chooses a model, and keeping it off the trait leaves the
+    /// agent crate's test doubles untouched. It goes through this type rather
+    /// than `PgStore` directly so the row write, the `SessionUpdated` append
+    /// and the hub publish stay together — a bare store write would leave
+    /// every other controller's event feed stale.
+    pub async fn set_session_model(
+        &self,
+        session_id: SessionId,
+        model: Option<String>,
+    ) -> Result<Session, StorageError> {
+        let session = self.store.set_session_model(session_id, model).await?;
+        self.announce_session_update(&session).await;
+        Ok(session)
+    }
+
+    /// Appends `SessionUpdated` for `session` and publishes it.
+    ///
+    /// The row is authoritative; the event is only how other controllers hear
+    /// about it, so a failed append is warned rather than returned.
+    async fn announce_session_update(&self, session: &Session) {
+        match self
+            .store
+            .append_event(
+                session.id,
+                EventPayload::SessionUpdated {
+                    session: session.clone(),
+                },
+            )
+            .await
+        {
+            Ok(event) => {
+                self.hub.publish(event);
+            }
+            Err(error) => tracing::warn!(%error, "failed to append session_updated event"),
+        }
     }
 }
 
@@ -92,21 +134,7 @@ impl AgentStore for ServerAgentStore {
             .set_session_status(session_id, status)
             .await
             .map_err(|error| AgentError::Store(error.to_string()))?;
-        match self
-            .store
-            .append_event(
-                session_id,
-                EventPayload::SessionUpdated {
-                    session: session.clone(),
-                },
-            )
-            .await
-        {
-            Ok(event) => {
-                self.hub.publish(event);
-            }
-            Err(error) => tracing::warn!(%error, "failed to append session_updated event"),
-        }
+        self.announce_session_update(&session).await;
         Ok(session)
     }
 }

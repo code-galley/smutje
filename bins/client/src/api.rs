@@ -19,7 +19,7 @@ use smutje_protocol::{
     ProjectList, ProviderCredentialStatus, ProviderList, ProviderSummary, ReadFileResponse,
     RenameRequest, Session, SessionId, SessionList, SyncCheckpointRequest, SyncCheckpointResponse,
     SyncDiffResponse, SyncStatus, TerminalId, TerminalInfo, UpdateProviderCredentialRequest,
-    WorkspaceEditResponse, WriteFileRequest, WriteFileResponse,
+    UpdateSessionRequest, WorkspaceEditResponse, WriteFileRequest, WriteFileResponse,
 };
 
 /// Base URL used when the user has not configured one.
@@ -267,6 +267,22 @@ impl Api {
             author: None,
         };
         self.post_json(&format!("/api/v1/sessions/{session}/messages"), &request)
+            .await
+    }
+
+    /// `PATCH /api/v1/sessions/{id}`
+    ///
+    /// The body is an [`UpdateSessionRequest`] rather than a hand-built map:
+    /// its `model` is double-optional, so "leave it alone", "clear it back to
+    /// the server default" and "set it" are three distinct bodies. The server
+    /// returns the updated row, which the caller folds into its state — the
+    /// write is what happened, not what was asked for.
+    pub async fn patch_session(
+        &self,
+        session: SessionId,
+        request: &UpdateSessionRequest,
+    ) -> ApiResult<Session> {
+        self.patch_json(&format!("/api/v1/sessions/{session}"), request)
             .await
     }
 

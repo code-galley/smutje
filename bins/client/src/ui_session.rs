@@ -103,6 +103,19 @@ impl ClientApp {
             }
         }
 
+        if let Some((_session_id, result)) = task::take_ready(&mut self.model_pending) {
+            match result {
+                // The reply is the updated row: the one place a model change
+                // becomes the selection. No optimistic flip before it, so a
+                // failure below leaves the labels untouched.
+                Ok(session) => self.apply_session_row(session),
+                Err(error) => {
+                    self.note_error(&error);
+                    self.toast_error(format!("Could not change model: {error}"));
+                }
+            }
+        }
+
         let ready: Vec<String> = self
             .permission_pending
             .iter()
@@ -160,11 +173,10 @@ impl ClientApp {
             || "untitled session".to_owned(),
             |session| session.title.clone(),
         );
-        let model = metadata
-            .as_ref()
-            .and_then(|session| session.model.clone())
-            .or_else(|| self.session.last_model.clone())
-            .unwrap_or_else(|| "server default".to_owned());
+        // The selection is the session row, never `last_model`: a cleared
+        // session must say `server default` and must not keep showing what the
+        // previous turn happened to run on (04-15).
+        let model = self.selected_model_label();
         let agent = metadata
             .as_ref()
             .and_then(|session| session.agent.clone())
@@ -486,13 +498,7 @@ impl ClientApp {
             .as_ref()
             .and_then(|session| session.agent.clone())
             .unwrap_or_else(|| "build".to_owned());
-        let model = self
-            .session
-            .session
-            .as_ref()
-            .and_then(|session| session.model.clone())
-            .or_else(|| self.session.last_model.clone())
-            .unwrap_or_else(|| "server default".to_owned());
+        let model = self.selected_model_label();
         let candidates = crate::editor_util::mention_paths(&self.files, &self.session);
         let queued: Vec<String> = if let Some(session_id) = self.selected_session {
             let composer = self.composers.entry(session_id).or_default();
@@ -527,6 +533,11 @@ impl ClientApp {
             .enabled(true)
             .show(ui, colors);
         self.composer = buffer;
+
+        // The model button is the affordance the design names, so the picker
+        // hangs off it. Drawn before the send handling below, because a slash
+        // command's early return must not swallow the popup the user just opened.
+        self.model_picker_ui(ui, colors, action);
 
         ui.add_space(space::P2);
         if narrow {
@@ -567,6 +578,109 @@ impl ClientApp {
         if narrow {
             // Extra bottom inset for phones with a home indicator.
             ui.add_space(space::P4);
+        }
+    }
+
+    /// The session's model *selection*, or `None` when the server default applies.
+    ///
+    /// The session row is the only source. `last_model` is evidence of what ran
+    /// and is deliberately not consulted: after a clear, the selection is the
+    /// server default again even though the previous turn left a model behind
+    /// (04-15).
+    fn selected_model_row(&self) -> Option<String> {
+        self.session
+            .session
+            .as_ref()
+            .or_else(|| self.selected_session_meta())
+            .and_then(|session| session.model.clone())
+    }
+
+    /// [`ClientApp::selected_model_row`] as the word the header and composer
+    /// print.
+    pub(crate) fn selected_model_label(&self) -> String {
+        self.selected_model_row()
+            .unwrap_or_else(|| "server default".to_owned())
+    }
+
+    /// The picker anchored on the composer's model button (04-15).
+    ///
+    /// `Popup` owns Escape and the click-outside close; this function owns the
+    /// contents, the single PATCH a pick issues, and the honest empty state.
+    fn model_picker_ui(
+        &mut self,
+        ui: &mut Ui,
+        colors: &Colors,
+        action: crate::ui::composer::ComposerAction,
+    ) {
+        let Some(anchor) = action.model_button else {
+            return;
+        };
+        let id = crate::ui::composer::composer_id(self.selected_session).with("model_picker");
+
+        // The list may never have been fetched: Settings is where it usually
+        // loads. Fetch it the first time the picker opens, once.
+        if action.pick_model
+            && self.settings_data.models.is_none()
+            && self.settings_data.models_pending.is_none()
+        {
+            self.load_models();
+        }
+
+        let current = self.selected_model_row();
+        let models = self.settings_data.models.clone();
+        let loading = models.is_none() && self.settings_data.models_pending.is_some();
+        let empty = models.as_ref().is_some_and(|models| models.is_empty());
+        let mut picked: Option<Option<String>> = None;
+
+        // The popup toggles on the frame the button is clicked, then keeps its
+        // own state in egui memory keyed by the composer's id, so two mounted
+        // session views cannot share one picker.
+        let toggle = action.pick_model.then_some(egui::SetOpenCommand::Toggle);
+        egui::Popup::new(id, ui.ctx().clone(), anchor, ui.layer_id())
+            .align(egui::RectAlign::TOP_START)
+            .open_memory(toggle)
+            .layout(egui::Layout::top_down(egui::Align::Min))
+            .show(|ui| {
+                let width = (ui.ctx().viewport_rect().width() - 96.0).clamp(220.0, 320.0);
+                ui.set_width(width);
+                ui.spacing_mut().item_spacing.y = space::P4;
+                // The change applies to the next turn; a turn already running
+                // captured its model at start and is not rewritten.
+                primitives::section_label(ui, "Model for the next turn", colors);
+                ui.add_space(space::P4);
+
+                if model_row(
+                    ui,
+                    colors,
+                    "server default",
+                    current.is_none(),
+                    "Use server default",
+                ) {
+                    picked = Some(None);
+                }
+                for model in models.iter().flatten() {
+                    let visible = format!("{} · {}", model.qualified_id(), model.name);
+                    let qualified = model.qualified_id();
+                    let selected = current.as_deref() == Some(qualified.as_str());
+                    if model_row(ui, colors, &visible, selected, &format!("Use {visible}")) {
+                        picked = Some(Some(qualified));
+                    }
+                }
+
+                ui.add_space(space::P2);
+                if empty {
+                    primitives::hint(ui, "no models reported", colors);
+                } else if loading {
+                    primitives::hint(ui, "loading models…", colors);
+                } else if models.is_none() {
+                    primitives::hint(ui, "no models reported", colors);
+                }
+            });
+
+        if let Some(model) = picked
+            && let Some(session_id) = self.selected_session
+        {
+            self.set_session_model(session_id, model);
         }
     }
 
@@ -762,7 +876,12 @@ impl ClientApp {
         }
     }
 
-    /// The agent message header, from the session's own mode and model.
+    /// The agent message header.
+    ///
+    /// A message carries no model of its own, so the only evidence this client
+    /// has is `last_model` — the most recent usage event. It is labelled as
+    /// what it is ("last ran …") rather than passed off as the session's
+    /// selection, which the header above and the composer show (04-15).
     fn agent_header(&self, ui: &mut Ui, message: &MessageRef<'_>, colors: &Colors) {
         let agent = self
             .session
@@ -770,13 +889,10 @@ impl ClientApp {
             .as_ref()
             .and_then(|session| session.agent.clone())
             .unwrap_or_else(|| "build".to_owned());
-        let model = self
-            .session
-            .session
-            .as_ref()
-            .and_then(|session| session.model.clone())
-            .or_else(|| self.session.last_model.clone())
-            .unwrap_or_else(|| "server default".to_owned());
+        let model = self.session.last_model.as_deref().map_or_else(
+            || "model not reported".to_owned(),
+            |model| format!("last ran {model}"),
+        );
         crate::ui::message::AgentMessageHeader::new(&agent, &model, &short_time(message.at))
             .show(ui, colors);
     }
@@ -917,6 +1033,71 @@ impl ClientApp {
         ui.add(Label::new(RichText::new(summary).small().color(colors.text_muted)).wrap());
         ui.add_space(space::P4);
     }
+}
+
+/// One selectable row in the model picker.
+///
+/// Hand-allocated rather than a `Button`: a button centres its atoms, while a
+/// list row needs a left-aligned label and a reserved selection marker. The
+/// whole band is the hit target — and the rect AccessKit reports — so at phone
+/// width it is `TOUCH_TARGET` tall, the same rule `primitives::pill` follows
+/// (`04-VERIFICATION.md` gap 1 is exactly a control that grew its text without
+/// growing its target).
+fn model_row(ui: &mut Ui, colors: &Colors, label: &str, selected: bool, accessible: &str) -> bool {
+    let touch = primitives::touch_min_size(ui);
+    let height = if touch.y > 0.0 {
+        touch.y
+    } else {
+        space::P24 + space::P8
+    };
+    let width = ui.available_width().max(1.0);
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::click());
+    let fill = if selected {
+        colors.accent_tint
+    } else if response.hovered() || response.has_focus() {
+        colors.bg_raised
+    } else {
+        colors.bg_panel
+    };
+    let border = if selected {
+        colors.accent
+    } else {
+        colors.border
+    };
+    ui.painter().rect_filled(rect, theme::radius::CHIP, fill);
+    ui.painter().rect_stroke(
+        rect,
+        theme::radius::CHIP,
+        egui::Stroke::new(1.0, border),
+        egui::StrokeKind::Inside,
+    );
+    // The marker column is reserved whether or not this row is current, so
+    // every label starts at the same x and the selection does not shift the
+    // list when it moves.
+    let marker_x = rect.left() + space::P12 + 3.0;
+    if selected {
+        ui.painter()
+            .circle_filled(egui::pos2(marker_x, rect.center().y), 3.0, colors.accent);
+    }
+    let ink = if selected {
+        colors.text
+    } else {
+        colors.text_muted
+    };
+    let text_left = marker_x + space::P8;
+    let galley = egui::WidgetText::from(RichText::new(label).small().color(ink)).into_galley(
+        ui,
+        Some(egui::TextWrapMode::Truncate),
+        rect.right() - text_left - space::P8,
+        egui::TextStyle::Body,
+    );
+    ui.painter().galley(
+        egui::pos2(text_left, rect.center().y - galley.size().y * 0.5),
+        galley,
+        ink,
+    );
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, accessible));
+    response.clicked()
 }
 
 /// The prose body every text-bearing role shares.
