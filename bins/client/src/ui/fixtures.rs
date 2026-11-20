@@ -13,10 +13,11 @@
 
 use chrono::{Duration, Utc};
 use smutje_protocol::{
-    Author, MeResponse, Message, MessageId, MessageRole, Part, PartId, PermissionDecision,
-    PermissionPrompt, Project, ProjectId, Session, SessionId, SessionStatus, SyncChange,
-    SyncChangeStatus, SyncCheckpointResponse, SyncDiffResponse, SyncFileDiff, SyncStatus, User,
-    UserId,
+    Author, Device, DeviceCapabilities, DeviceId, EventPayload, ExecutorState, ExecutorStatus,
+    MeResponse, Message, MessageId, MessageRole, ModelInfo, Part, PartId, PermissionDecision,
+    PermissionPrompt, Platform, Project, ProjectId, Session, SessionId, SessionStatus, SyncChange,
+    SyncChangeStatus, SyncCheckpointResponse, SyncDiffResponse, SyncFileDiff, SyncStatus,
+    TokenUsage, User, UserId,
 };
 
 /// One hunk with one deletion and one addition, so the diff rows a running
@@ -199,6 +200,33 @@ pub fn long_transcript() -> Fixture {
     Fixture {
         name: "long_transcript",
         seed: seed_long_transcript,
+    }
+}
+
+/// [`mid_stream`] with every fact the focus sidebar can report (CHAT-05).
+///
+/// One state, three answerable sections: a `200k` model window with an `84k`
+/// `Usage` event behind it (42 %), a named `online` device as the executor, and
+/// the one live diff [`seed_live_diff`] seeds. The transcript also carries a
+/// call nothing has answered, so §4.2's live status line is part of this frame —
+/// see [`seed_focus_populated`] for why that is deliberate rather than incidental.
+pub fn focus_populated() -> Fixture {
+    Fixture {
+        name: "focus_populated",
+        seed: seed_focus_populated,
+    }
+}
+
+/// [`mid_stream`] with nothing the focus sidebar can report (CHAT-05).
+///
+/// No models, no usage, no devices, no executor, no live diffs: every section
+/// that depends on a source is `not reported`. Its counterpart
+/// [`focus_populated`] answers all three, so the pair is what makes "populated
+/// and sparse" two states rather than two spellings of one frame.
+pub fn focus_sparse() -> Fixture {
+    Fixture {
+        name: "focus_sparse",
+        seed: seed_focus_sparse,
     }
 }
 
@@ -595,6 +623,124 @@ fn seed_live_diff(app: &mut ClientApp) {
     );
 }
 
+/// Seeds [`seed_mid_stream`] with every fact the focus sidebar can answer.
+///
+/// Three sources, one each: the model list plus a folded `Usage` event for the
+/// Context section, a named device plus its `ExecutorStatus` for Running on, and
+/// the shared live diff for Modified files. The usage is **folded** through
+/// [`SessionState::apply`](crate::reducer::SessionState::apply) rather than
+/// written into `usage`/`last_model` directly, so the figure the frame test
+/// reads is the figure the reducer produces.
+///
+/// **The trailing call is load-bearing.** `seed_live_diff` is not inert: it
+/// appends `edit call-3` **and** a `ToolResult` answering it, so the moment it
+/// runs the newest call is answered and `chat_stream::in_flight` is `None`. The
+/// `Reading crates/sync/src/push.rs…` line would then be absent from every frame
+/// built on this fixture. So one more message is appended **after** it, whose
+/// only part is an unanswered `read call-4` with no prose after it:
+///
+/// - the line belongs to §4.2's column and this matrix is the only place it
+///   draws at both widths, so the fixture must carry it;
+/// - it is a fact about *activity*, not about the sidebar, which is why
+///   [`seed_focus_sparse`] carries it too — `mid_stream` leaves `read call-1`
+///   unanswered (the `FileDiff` that follows is not prose). It is therefore not
+///   what distinguishes the two states.
+///
+/// Do not resolve it to make the fixture "clean": that removes the line from
+/// both states and the populated case's signature becomes unsatisfiable.
+fn seed_focus_populated(app: &mut ClientApp) {
+    seed_mid_stream(app);
+    let session_id = SessionId::from_uuid(uuid::Uuid::from_u128(3));
+
+    if let Some(session) = app.session.session.as_mut() {
+        session.model = Some("anthropic/claude-sonnet-4".to_owned());
+    }
+    app.settings_data.models = Some(vec![ModelInfo {
+        provider: "anthropic".to_owned(),
+        id: "claude-sonnet-4".to_owned(),
+        name: "Sonnet 4".to_owned(),
+        context_window: 200_000,
+        max_output_tokens: 8_192,
+        supports_tools: true,
+        supports_reasoning: true,
+        cost: None,
+    }]);
+    // 84 000 of 200 000 is 42 %: the design's own worked example, and the
+    // figure the header test in 05-02 asserts.
+    app.session.apply(EventPayload::Usage {
+        model: "anthropic/claude-sonnet-4".to_owned(),
+        usage: TokenUsage {
+            input_tokens: 70_000,
+            output_tokens: 14_000,
+            cost_usd: Some(0.21),
+        },
+    });
+
+    let device_id = DeviceId::from_uuid(uuid::Uuid::from_u128(7_000_001));
+    app.settings_data.devices = Some(vec![Device {
+        id: device_id,
+        user_id: UserId::from_uuid(uuid::Uuid::from_u128(1)),
+        name: "desktop-jonas".to_owned(),
+        platform: Platform::Linux,
+        capabilities: DeviceCapabilities::desktop_executor(),
+        last_seen_at: Some(Utc::now()),
+        created_at: Utc::now(),
+    }]);
+    if let Some(session) = app.session.session.as_mut() {
+        session.executor_device_id = Some(device_id);
+    }
+    app.session.executor = Some(ExecutorStatus {
+        device_id: Some(device_id),
+        state: ExecutorState::Online,
+        load: None,
+        last_seen_at: None,
+    });
+
+    // The one shared live diff, so the sidebar's Modified-files row and the Diff
+    // tab cannot disagree about one file.
+    seed_live_diff(app);
+
+    // D-56: appended last, as the only part of its own message, with no prose
+    // after it — see this function's doc comment for why it cannot be earlier.
+    let part = |n: u128| PartId::from_uuid(uuid::Uuid::from_u128(n));
+    let at = app
+        .session
+        .messages
+        .last()
+        .map_or_else(Utc::now, |m| m.created_at)
+        + Duration::seconds(1);
+    app.session.messages.push(Message {
+        id: MessageId::from_uuid(uuid::Uuid::from_u128(16)),
+        session_id,
+        role: MessageRole::Assistant,
+        parts: vec![Part::ToolCall {
+            id: part(12),
+            call_id: "call-4".to_owned(),
+            tool: "read".to_owned(),
+            input: serde_json::json!({ "path": "crates/sync/src/push.rs" }),
+        }],
+        author: None,
+        created_at: at,
+    });
+}
+
+/// Seeds [`seed_mid_stream`] and nothing else: no source the sidebar reads.
+///
+/// The transcript still carries its `Part::FileDiff` row, on purpose. That
+/// contrast is the point: history is not the Modified-files section's source —
+/// D-51 names the session's **live diffs** — so this frame says `not reported`
+/// while a diff row is visibly on screen. It is not a bug for the two to
+/// disagree; it is the difference between what happened and what this client is
+/// currently being told.
+///
+/// It inherits `read call-1` unanswered from `seed_mid_stream` (the `FileDiff`
+/// after it is not prose), so the live status line paints here too. That line is
+/// a fact about activity, not about the sidebar, and is therefore not what
+/// separates this state from [`focus_populated`].
+fn seed_focus_sparse(app: &mut ClientApp) {
+    seed_mid_stream(app);
+}
+
 /// Opens the live diff's file with the agent's buffer and the old disk text.
 ///
 /// The Diff tab's hunk controls only paint when the file is open in the editor
@@ -753,9 +899,9 @@ mod tests {
     use crate::app::ClientApp;
 
     use super::{
-        checkpointed, compacted, diff_card, empty, idle_finished, long_transcript, mid_stream,
-        orphan_result, permission_pending, permission_resolved, populate_phone_session, projects,
-        queued_message, settings, two_session_apps,
+        checkpointed, compacted, diff_card, empty, focus_populated, focus_sparse, idle_finished,
+        long_transcript, mid_stream, orphan_result, permission_pending, permission_resolved,
+        populate_phone_session, projects, queued_message, settings, two_session_apps,
     };
 
     /// Every fixture builds a shell the app believes is signed in, so no screen
@@ -776,6 +922,8 @@ mod tests {
             idle_finished(),
             queued_message(),
             long_transcript(),
+            focus_populated(),
+            focus_sparse(),
         ] {
             assert!(
                 fixture.app().is_authed(),
@@ -783,6 +931,186 @@ mod tests {
                 fixture.name
             );
         }
+    }
+
+    /// The sparse focus fixture must have nothing for the sidebar to answer.
+    ///
+    /// What this catches: a "sparse" fixture that quietly keeps one source, so
+    /// the `not reported` signatures could be satisfied by a section falling
+    /// back rather than by the frame exercising an absence. Each of the three
+    /// answerable sections names its own source, and all three are checked.
+    #[test]
+    fn the_sparse_focus_fixture_has_nothing_to_report() {
+        let app = focus_sparse().app();
+        assert!(
+            app.settings_data.models.is_none(),
+            "a sparse sidebar has no model list to resolve a window from"
+        );
+        assert!(
+            app.settings_data.devices.is_none(),
+            "a sparse sidebar has no device list to name an executor from"
+        );
+        assert_eq!(
+            app.session.usage.total_tokens(),
+            0,
+            "a sparse sidebar has spent nothing: {:?}",
+            app.session.usage
+        );
+        assert!(
+            app.session.executor.is_none(),
+            "a sparse sidebar has no executor state, or Running on is not sparse: {:?}",
+            app.session.executor
+        );
+        assert!(
+            app.session.live_diffs.is_empty(),
+            "a sparse sidebar has no live diffs, or Modified files is not sparse: {:?}",
+            app.session.live_diffs.keys().collect::<Vec<_>>()
+        );
+        assert!(
+            app.session
+                .session
+                .as_ref()
+                .is_some_and(|session| session.model.is_none()),
+            "a sparse sidebar names no model selection"
+        );
+    }
+
+    /// The populated focus fixture must answer **all three** sections.
+    ///
+    /// Without this guard the frame test could pass because two sections
+    /// answered and the third fell back to `not reported` — and `not reported`
+    /// is one of the populated case's own signatures, so the fallback would be
+    /// invisible there. Each figure is read through the production resolver the
+    /// route itself calls, never through a hand-computed expectation.
+    #[test]
+    fn the_populated_focus_fixture_can_answer_all_three_sections() {
+        let app = focus_populated().app();
+
+        // Context: the window must resolve through `model_window`, which is the
+        // route's own call, and the usage must be the folded one.
+        let window = crate::ui::chat_sidebar::model_window(
+            app.models(),
+            &app.session.usage,
+            app.session
+                .session
+                .as_ref()
+                .and_then(|session| session.model.as_deref()),
+            app.session.last_model.as_deref(),
+        );
+        assert_eq!(
+            window,
+            Some(200_000),
+            "the populated fixture must resolve a 200k window, or the header \
+             prints `context not reported` (models {:?}, last_model {:?})",
+            app.settings_data.models,
+            app.session.last_model
+        );
+        assert_eq!(
+            app.session.usage.total_tokens(),
+            84_000,
+            "the fixture must fold 70k+14k through the reducer: {:?}",
+            app.session.usage
+        );
+        assert_eq!(
+            app.session.usage.cost_usd,
+            Some(0.21),
+            "the folded usage must keep the event's cost"
+        );
+
+        // Running on: the device id on the executor must name a device the
+        // fixture carries, or the label degrades to the short id.
+        let device_id = app
+            .session
+            .executor
+            .as_ref()
+            .and_then(|status| status.device_id)
+            .expect("the populated fixture must report an executor device");
+        assert!(
+            app.settings_data
+                .devices
+                .as_ref()
+                .is_some_and(|devices| devices
+                    .iter()
+                    .any(|device| device.id == device_id && device.name == "desktop-jonas")),
+            "the executor's device id must resolve to a named device"
+        );
+
+        // Modified files: exactly the one shared live diff.
+        assert_eq!(
+            app.session.live_diffs.len(),
+            1,
+            "the populated fixture carries one live diff: {:?}",
+            app.session.live_diffs.keys().collect::<Vec<_>>()
+        );
+    }
+
+    /// The populated focus fixture must end on a call nothing answered.
+    ///
+    /// Two assertions, because either alone passes for the wrong reason:
+    ///
+    /// - **structurally**, the last message is one part and it is the `read
+    ///   call-4` for the path. This is the half `seed_live_diff` broke: it ends
+    ///   by answering its own `edit call-3`, and `in_flight` looks only at the
+    ///   newest call — so a fixture that stopped appending `call-4` would fail
+    ///   in the frame test with a message about a missing sentence rather than
+    ///   about the fixture;
+    /// - **behaviourally**, [`crate::chat_stream::in_flight`] returns it. A
+    ///   future change to the resolver's status or prose clause would otherwise
+    ///   drop the line silently while the structural half still passed.
+    ///
+    /// Both `call-1` and `call-4` are reads of the same path, so `in_flight`'s
+    /// return value alone cannot say *which* call produced the line.
+    #[test]
+    fn the_populated_focus_fixture_ends_with_an_unanswered_call() {
+        let app = focus_populated().app();
+
+        let last = app
+            .session
+            .messages
+            .last()
+            .expect("the populated fixture must carry messages");
+        assert_eq!(
+            last.parts.len(),
+            1,
+            "the trailing message must be the call alone, with no prose after it \
+             (in_flight is silenced by a Text/Reasoning part): {:?}",
+            last.parts
+        );
+        match &last.parts[0] {
+            Part::ToolCall {
+                call_id,
+                tool,
+                input,
+                ..
+            } => {
+                assert_eq!(
+                    call_id, "call-4",
+                    "the trailing call must be the seeded one"
+                );
+                assert_eq!(
+                    tool, "read",
+                    "the trailing call must be the read of the path"
+                );
+                assert_eq!(
+                    input.get("path").and_then(|path| path.as_str()),
+                    Some("crates/sync/src/push.rs"),
+                    "the trailing call must name the path the line prints: {input:?}"
+                );
+            }
+            other => panic!("the trailing part must be an unanswered ToolCall, got {other:?}"),
+        }
+
+        let in_flight = crate::chat_stream::in_flight(&app.session).expect(
+            "the populated fixture ends on an unanswered call on an Active session, so the \
+             live status line must be painted",
+        );
+        assert_eq!(in_flight.tool, "read");
+        assert_eq!(
+            in_flight.input.get("path").and_then(|path| path.as_str()),
+            Some("crates/sync/src/push.rs"),
+            "the call in flight must carry the path the line prints: {:?}",
+            in_flight.input
+        );
     }
 
     /// The long transcript must be tall enough that a 390-point viewport cannot
