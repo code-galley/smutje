@@ -2858,8 +2858,7 @@ fn every_focus_hit_target_meets_the_touch_floor() {
             app.router.go(Screen::AgentChat);
             let mut harness = Harness::new(PHONE, theme);
             let settled = harness.settle(|ui| app.frame_ui(ui));
-            let capture =
-                scroll_page_to_show(&mut harness, &mut app, settled, row_label, &case);
+            let capture = scroll_page_to_show(&mut harness, &mut app, settled, row_label, &case);
 
             let targets = phone_targets(&capture);
             let names: Vec<&str> = targets.iter().map(|(name, _)| name.as_str()).collect();
@@ -2977,8 +2976,7 @@ fn the_phone_focus_header_compresses_and_never_overlaps() {
         app.router.go(Screen::AgentChat);
         let mut harness = Harness::new(PHONE, theme);
         let settled = harness.settle(|ui| app.frame_ui(ui));
-        let capture =
-            scroll_page_to_show(&mut harness, &mut app, settled, FOCUS_FIRST_ROW, &case);
+        let capture = scroll_page_to_show(&mut harness, &mut app, settled, FOCUS_FIRST_ROW, &case);
 
         let band_top = size::TOP_BAR + space::P8;
         let band = egui::Rect::from_min_max(
@@ -3151,13 +3149,7 @@ fn the_phone_composer_stays_pinned_while_the_sidebar_scrolls() {
              {sheet_delta:.1} pt against the transcript's {row_delta:.1}"
         );
         assert_did_not_move(&moved, composer, "Message", &case, "on the first wheel");
-        assert_did_not_move(
-            &moved,
-            title,
-            FOCUS_TITLE,
-            &case,
-            "on the first wheel",
-        );
+        assert_did_not_move(&moved, title, FOCUS_TITLE, &case, "on the first wheel");
 
         let top = harness.wheel(page_pointer(), egui::vec2(0.0, PAGE_STEP), |ui| {
             app.frame_ui(ui)
@@ -3174,13 +3166,8 @@ fn the_phone_composer_stays_pinned_while_the_sidebar_scrolls() {
              frame, measured {row_top:?}"
         );
         assert_did_not_move(&top, composer, "Message", &case, "at the top of the page");
-        let title_top = assert_did_not_move(
-            &top,
-            title,
-            FOCUS_TITLE,
-            &case,
-            "at the top of the page",
-        );
+        let title_top =
+            assert_did_not_move(&top, title, FOCUS_TITLE, &case, "at the top of the page");
         let band_bottom = size::TOP_BAR + space::P8 + crate::ui_agent_chat::HEADER_HEIGHT;
         assert!(
             title_top.top() >= size::TOP_BAR + space::P8 - 0.5
@@ -3226,4 +3213,106 @@ fn the_phone_composer_stays_pinned_while_the_sidebar_scrolls() {
         );
         assert_did_not_move(&back, composer, "Message", &case, "wheeling back down");
     }
+}
+
+/// D-25/D-44 at 390: the breadcrumb is the only exit, it is a thumb target, and
+/// Escape leaves the destination alone.
+///
+/// The phone layout has no tab bar on this route (the tabs choose between the
+/// session's panels and focus mode mounts none — `ui_main.rs:69-80`, proved by
+/// `ui_agent_chat::tests::the_focus_route_paints_no_panel_toggles`), and the
+/// shell's panels are dropped with it, so the crumb before the current page is
+/// the whole way back. Two failures this test names:
+///
+/// - an Escape handler that "goes home" from a full-screen destination — the
+///   key must never navigate (D-27), and focus mode is the route where adding it
+///   would look helpful;
+/// - a second vocabulary beside the breadcrumb — a `Back` or `Close` control is
+///   a defect rather than a convenience, because it would be a second thing to
+///   keep true.
+///
+/// One theme, deliberately: the crumb's geometry is theme-independent and the
+/// 44 px floor is asserted once rather than twice.
+#[test]
+fn the_phone_exit_is_the_breadcrumb_only() {
+    let case = "focus_populated AgentChat 390×844 Dark exit";
+    let mut app = fixtures::focus_populated().app();
+    app.router.go(Screen::AgentChat);
+    let mut harness = Harness::new(PHONE, ThemeChoice::Dark);
+    let capture = harness.settle(|ui| app.frame_ui(ui));
+
+    // The exit is the session's crumb: `crumb_labels` puts the session title
+    // before the current page, and `rect_of` keeps the topmost match, so this is
+    // the top bar's node rather than the same words in the focus header.
+    let crumb = capture.rect_of("Fix sync push retries").unwrap_or_else(|| {
+        panic!(
+            "{case}: the session crumb is not in the frame: {:?}",
+            capture.texts
+        )
+    });
+    assert!(
+        crumb.top() < size::TOP_BAR,
+        "{case}: the crumb must be inside the {:.0} px top bar, measured {crumb:?}",
+        size::TOP_BAR
+    );
+    assert!(
+        crumb.height() >= size::TOUCH_TARGET - 0.5,
+        "{case}: the way back reports {:.1} px, below the {} px floor ({crumb:?}) — the only exit \
+         at 390 must be reachable by a thumb",
+        crumb.height(),
+        size::TOUCH_TARGET
+    );
+
+    // The premise that makes "only" honest: the tab bar is not on this route.
+    for tab in ["Sessions", "Chat", "Files"] {
+        assert!(
+            !capture.texts.iter().any(|text| text == tab),
+            "{case}: the phone focus route must mount no {tab} tab — a tab bar beside the crumb \
+             would be a second exit: {:?}",
+            capture.texts
+        );
+    }
+
+    // D-27: Escape never navigates, and that includes not closing this route.
+    //
+    // `handle_shortcuts` runs explicitly, and that is the whole point:
+    // `ClientApp::frame_ui` does *not* call it — the Escape owner is
+    // `eframe::App::ui` (`app.rs:1218`), which the harness never enters. A press
+    // asserted through `frame_ui` alone would pass while no code read the key at
+    // all, which is the vacuous shape this phase exists to remove. The same
+    // `app.handle_shortcuts(ui.ctx())` prologue is how `app.rs:1317` drives it.
+    harness.press(egui::Key::Escape, |ui| {
+        app.handle_shortcuts(ui.ctx());
+        app.frame_ui(ui);
+    });
+    assert_eq!(
+        app.router.screen(),
+        Screen::AgentChat,
+        "{case}: Escape must not leave focus mode — it dismisses modals and never navigates \
+         (D-27, D-44)"
+    );
+
+    // No second vocabulary: nothing on this route is named Back or Close.
+    let tree = capture
+        .tree
+        .as_ref()
+        .expect("the capture must carry an AccessKit tree");
+    for (id, node) in &tree.nodes {
+        if node.role() != egui::Role::Button {
+            continue;
+        }
+        let Some(label) = node.label() else { continue };
+        assert!(
+            !label.contains("Back") && !label.contains("Close"),
+            "{case}: {label:?} ({id:?}) is a second way back beside the breadcrumb"
+        );
+    }
+
+    // And the crumb is the exit it claims to be: one click lands on the session.
+    harness.click(crumb.center(), |ui| app.frame_ui(ui));
+    assert_eq!(
+        app.router.screen(),
+        Screen::Session,
+        "{case}: clicking the session crumb must return to the session it came from"
+    );
 }
