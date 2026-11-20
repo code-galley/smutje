@@ -23,7 +23,7 @@ Nine phases that finish `docs/ui-design.md` §8 steps 2, 3, 4 and 7 by composing
 - [x] **Phase 2: Routing, layout class and frame-test harness** - One router, three layout classes, one diff model and a harness that can see a wrong screen (completed 2026-11-17)
 - [x] **Phase 3: Session transcript** - The live turn: streaming text, tool rows and cards, markdown, honest header, state-aware scroll (completed 2026-11-18)
 - [x] **Phase 4: Session interaction and shell** - Composer, inline permission answers, resizable panels, and the session frame test (completed 2026-11-20)
-- [ ] **Phase 5: Agent chat focus mode** - The same stream at compact density under a 44 px header, with a sidebar that only says what it knows
+- [x] **Phase 5: Agent chat focus mode** - The same stream at compact density under a 44 px header, with a sidebar that only says what it knows (completed 2026-11-21)
 - [ ] **Phase 6: Settings** - Provider, model, device and appearance forms over the endpoints that exist
 - [ ] **Phase 7: First run** - The five-step wizard that proves server, provider, project and sandbox before the first prompt
 - [ ] **Phase 8: Editor and terminal** - Presence carets, hunk toolbar, hover cards, terminal tabs, send-output-to-agent — behind a spike
@@ -230,7 +230,7 @@ Plans:
 - [x] 05-06-PLAN.md — The gate, the nine decisions (including D-56, the status line and its honest source) and the acceptance table
 
 **Gap closure** *(from `05-VERIFICATION.md` — 26/27)*
-- [ ] 05-07-PLAN.md — The context figure measures the last call, not the session: cumulative usage divided by one model's window printed `usage(A) / window(B)` after a model switch
+- [x] 05-07-PLAN.md — The context figure measures the last call, not the session: cumulative usage divided by one model's window printed `usage(A) / window(B)` after a model switch
 **UI hint**: yes
 **Notes**: This phase is a recomposition of Phase 3/4's exports, not new rendering. If it starts needing a second message walk, stop — that is the failure this phase exists to prevent.
 
@@ -305,7 +305,7 @@ Phases execute in numeric order: 1 → 2 → 3 → 4 → 5 → 6 → 7 → 8 →
 | 2. Routing, layout class and frame-test harness | 10/10 | Complete    | 2026-11-17 |
 | 3. Session transcript | 8/8 | Complete    | 2026-11-18 |
 | 4. Session interaction and shell | 16/16 | Complete    | 2026-11-20 |
-| 5. Agent chat focus mode | 5/6 | In Progress|  |
+| 5. Agent chat focus mode | 7/7 | Complete    | 2026-11-21 |
 | 6. Settings | 0/TBD | Not started | - |
 | 7. First run | 0/TBD | Not started | - |
 | 8. Editor and terminal | 0/TBD | Not started | - |

@@ -2,16 +2,16 @@
 gsd_state_version: 1.0
 milestone: v1.0
 milestone_name: milestone
-status: executing
+status: phase_complete
 stopped_at: Executed 05-06 (gate green at 777 passed / 1 ignored; nine decisions; acceptance table); awaiting the orchestrator's independent verification — CHAT-05 not flipped, phase not marked complete
 last_updated: "2026-11-20T23:30:57.479Z"
 last_activity: 2026-11-21
 progress:
   total_phases: 9
-  completed_phases: 4
+  completed_phases: 5
   total_plans: 48
   completed_plans: 47
-  percent: 33
+  percent: 55
 ---
 
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
@@ -37,9 +37,9 @@ See: .planning/PROJECT.md (updated 2026-11-16)
 
 ## Current Position
 
-Phase: 05 (Agent chat focus mode) — EXECUTING (5 of 6 plans complete)
-Plan: 6 of 6 executed (05-01 route+density, 05-02 figure+sidebar, 05-03 thinking, 05-04 sidebar matrix, 05-05 phone pass, 05-06 gate+decisions+acceptance table); independent verification pending
-Status: Gate green; awaiting independent verification
+Phase: 06 (Settings) — READY TO PLAN (05 complete 2026-11-21)
+Plan: 7 of 7 executed; verified 27/27 (human_needed only on the browser/manual items)
+Status: Phase 05 COMPLETE. 27/27 must-haves; CHAT-01…05 satisfied. Remaining: the blocked browser pass and four manual checks, recorded in 05-VERIFICATION.md.
 Last activity: 2026-11-21
 
 Progress: [██████████] 98%
