@@ -1344,7 +1344,7 @@ fn truncate_text(text: &str, max_chars: usize) -> String {
 mod tests {
     use egui::vec2;
     use serde_json::json;
-    use smutje_protocol::{Message, Part, PartId, Session, SessionId};
+    use smutje_protocol::{EventPayload, Message, Part, PartId, Session, SessionId};
     use uuid::Uuid;
 
     use super::*;
@@ -1998,6 +1998,260 @@ mod tests {
                 .any(|text| text.contains("retry needs backoff")),
             "a finished block must start collapsed: {:?}",
             collapsed.texts
+        );
+    }
+
+    /// The reasoning body every D-53 test asserts on.
+    ///
+    /// Unique to the part below, so a frame paints it only by expanding the
+    /// block: an assertion on `"Thinking"` (the header) would pass in both
+    /// states and prove nothing.
+    const REASONING: &str = "The retry needs backoff, so wrap send() rather than the caller.";
+    /// The answer that starts while the block is still open.
+    const ANSWER: &str = "Here is the plan.";
+    /// A later commit's answer, for the transition after the click.
+    const SECOND_ANSWER: &str = "And here is the second plan.";
+
+    /// A part id from a small integer, so the ids below read as labels.
+    fn part(n: u128) -> PartId {
+        PartId::from_uuid(Uuid::from_u128(n))
+    }
+
+    /// The one assistant message the D-53 tests mutate, keyed to stay one
+    /// message across its commits (D-39's stable id).
+    fn assistant_message(session_id: SessionId, parts: Vec<Part>) -> Message {
+        Message {
+            id: MessageId::from_uuid(Uuid::from_u128(80)),
+            session_id,
+            role: MessageRole::Assistant,
+            parts,
+            author: None,
+            created_at: chrono::Utc::now(),
+        }
+    }
+
+    /// One app mid-thought: the reasoning is the last row and the turn streams.
+    ///
+    /// The route is a parameter because the behaviour must hold on both screens
+    /// and each test renders one: `Session` (roomy) for the automatic rule and
+    /// `AgentChat` (the focus route, compact) for the reader's own choice, which
+    /// is where a route-salted id would lose the click (D-47, D-53).
+    fn thinking_then_answer(route: Screen) -> (crate::app::ClientApp, Harness) {
+        let mut app = fixtures::mid_stream().app();
+        let session_id = app
+            .selected_session
+            .expect("mid_stream selects its session");
+        if let Some(session) = app.session.session.as_mut() {
+            session.status = SessionStatus::Active;
+        }
+        app.session.messages = vec![assistant_message(
+            session_id,
+            vec![Part::Reasoning {
+                id: part(81),
+                text: REASONING.to_owned(),
+            }],
+        )];
+        app.session.streaming = true;
+        app.router.go(route);
+        let harness = Harness::new(vec2(1440.0, 900.0), ThemeChoice::Dark);
+        (app, harness)
+    }
+
+    /// The live transition: the same message commits with the answer after the
+    /// reasoning, which is exactly what `PartDelta` → `MessageUpdated` does
+    /// (`reducer.rs:158-172`), `streaming` included.
+    fn start_the_answer(app: &mut crate::app::ClientApp) {
+        let session_id = app
+            .selected_session
+            .expect("the harness app keeps a selected session");
+        app.session.apply(EventPayload::MessageUpdated {
+            message: assistant_message(
+                session_id,
+                vec![
+                    Part::Reasoning {
+                        id: part(81),
+                        text: REASONING.to_owned(),
+                    },
+                    Part::Text {
+                        id: part(82),
+                        text: ANSWER.to_owned(),
+                    },
+                ],
+            ),
+        });
+    }
+
+    /// A second commit with a *different* answer, still with the same reasoning
+    /// part — the transition that would re-close a block the reader owns.
+    fn commit_the_second_answer(app: &mut crate::app::ClientApp) {
+        let session_id = app
+            .selected_session
+            .expect("the harness app keeps a selected session");
+        app.session.apply(EventPayload::MessageUpdated {
+            message: assistant_message(
+                session_id,
+                vec![
+                    Part::Reasoning {
+                        id: part(81),
+                        text: REASONING.to_owned(),
+                    },
+                    Part::Text {
+                        id: part(83),
+                        text: SECOND_ANSWER.to_owned(),
+                    },
+                ],
+            ),
+        });
+    }
+
+    /// Whether `capture` painted `needle` anywhere.
+    fn shows(capture: &Capture, needle: &str) -> bool {
+        capture.texts.iter().any(|text| text.contains(needle))
+    }
+
+    /// Settles until the reasoning body leaves the frame, returning that
+    /// capture.
+    ///
+    /// The body does not vanish in one pass even when the decision is right:
+    /// `CollapsingHeader` animates its height (0.2 s at egui's default, ~12
+    /// harness passes), so a single `settle` would read the clip mid-collapse
+    /// and mistake a correct close for an open block. The cap is two simulated
+    /// seconds, so a block that never closes fails with `because` instead of
+    /// looping.
+    fn settle_until_thinking_is_gone(
+        harness: &mut Harness,
+        app: &mut crate::app::ClientApp,
+        because: &str,
+    ) -> Capture {
+        for _ in 0..30 {
+            let capture = harness.settle(|ui| app.frame_ui(ui));
+            if !shows(&capture, REASONING) {
+                return capture;
+            }
+        }
+        panic!("{because}: the reasoning body is still painted after 30 settles");
+    }
+
+    /// Two frames on **one** app: the rule that opened the block while the model
+    /// thought closes it when the answer starts.
+    ///
+    /// This is the test `default_open` cannot pass. The header already exists on
+    /// the first frame and that widget latches its first value, so restoring
+    /// `default_open(is_last_item && streaming)` keeps the body painted on the
+    /// second settle and this test fails there. The answer's presence is
+    /// asserted too, so a frame that lost the row entirely cannot pass.
+    #[test]
+    fn the_automatic_rule_is_re_evaluated_every_frame() {
+        let (mut app, mut harness) = thinking_then_answer(Screen::Session);
+
+        let thinking = harness.settle(|ui| app.frame_ui(ui));
+        assert!(
+            shows(&thinking, REASONING),
+            "the newest row of a streaming turn must paint its reasoning: {:?}",
+            thinking.texts
+        );
+
+        start_the_answer(&mut app);
+        let answered = settle_until_thinking_is_gone(
+            &mut harness,
+            &mut app,
+            "the answer started, so the automatic rule must close the block",
+        );
+        assert!(
+            shows(&answered, ANSWER),
+            "the answer must still paint once the reasoning collapsed: {:?}",
+            answered.texts
+        );
+    }
+
+    /// A block the reader opened is theirs: the click records a choice keyed by
+    /// the part id, and neither a further idle frame nor a later commit
+    /// overrides it.
+    ///
+    /// The order is load-bearing. The block is opened **by the click**, not by
+    /// the rule: a streaming reasoning row is already open, so the obvious
+    /// "settle a streaming block, click it, start the answer" sequence would
+    /// close it and fail against a correct implementation. The click below lands
+    /// on a header the automatic rule has just closed, so it can only open.
+    ///
+    /// What each assertion catches: no write-back on `header.clicked()` → the
+    /// body is still absent after the click; re-deriving `open` from the rule
+    /// alone → the body closes again on the idle frame; persisting the choice →
+    /// `dirty_persist` is set. The body is asserted, never the header, because
+    /// `"Thinking"` paints in both states.
+    #[test]
+    fn a_thinking_block_the_user_opened_stays_open_when_the_answer_starts() {
+        let (mut app, mut harness) = thinking_then_answer(Screen::AgentChat);
+
+        harness.settle(|ui| app.frame_ui(ui));
+        start_the_answer(&mut app);
+        let closed = settle_until_thinking_is_gone(
+            &mut harness,
+            &mut app,
+            "the click below is meaningless unless the block is closed when it lands",
+        );
+        let header = closed.label_center("Thinking").unwrap_or_else(|| {
+            panic!(
+                "the collapsed header is not addressable: {:?}",
+                closed.texts
+            )
+        });
+
+        let opened = harness.click(header, |ui| app.frame_ui(ui));
+        assert!(
+            shows(&opened, REASONING),
+            "a click on the closed header must open the body: {:?}",
+            opened.texts
+        );
+
+        let idle = harness.settle(|ui| app.frame_ui(ui));
+        assert!(
+            shows(&idle, REASONING),
+            "an open block must survive an idle frame — the choice is remembered, not re-derived: {:?}",
+            idle.texts
+        );
+
+        commit_the_second_answer(&mut app);
+        let committed = harness.settle(|ui| app.frame_ui(ui));
+        assert!(
+            shows(&committed, REASONING),
+            "the reader owns the block now, so a later commit must not re-close it: {:?}",
+            committed.texts
+        );
+        assert!(
+            shows(&committed, SECOND_ANSWER),
+            "the second commit must paint, so the assertion above is about the block: {:?}",
+            committed.texts
+        );
+        assert!(
+            !app.dirty_persist,
+            "the click must not mark a preference dirty — the choice is egui state, not a setting"
+        );
+    }
+
+    /// D-53's other half: nothing about the choice is persisted, so a fresh app
+    /// starts with every block collapsed even though the test above opened one.
+    ///
+    /// What this catches: storing `open` in `Persisted` (or in a `ClientApp`
+    /// field that a relaunch would carry) — the fresh harness would then reopen
+    /// the block and this assertion fails. A fresh `ClientApp` *and* a fresh
+    /// `egui::Context` are both needed: the choice lives in the latter.
+    #[test]
+    fn a_relaunched_app_starts_with_every_thinking_block_collapsed() {
+        let (mut app, mut harness) = thinking_then_answer(Screen::AgentChat);
+        start_the_answer(&mut app);
+
+        let capture = harness.settle(|ui| app.frame_ui(ui));
+
+        assert!(
+            !shows(&capture, REASONING),
+            "a relaunched app must start with every thinking block collapsed: {:?}",
+            capture.texts
+        );
+        assert!(
+            shows(&capture, ANSWER),
+            "the answer must paint, so the assertion above is about the block and not a blank frame: {:?}",
+            capture.texts
         );
     }
 
