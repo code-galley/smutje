@@ -2078,6 +2078,89 @@ mod tests {
         capture.assert_drew("projects chosen from the sidebar", 1, &["code-galley"]);
     }
 
+    /// UAT test 12: the CONVERSATIONS card's Open control opens the session,
+    /// from a cold selection and from the already-selected repro.
+    ///
+    /// The second case is the repro the user reported. The project crumb keeps
+    /// `selected_session` (D-24), so pressing Open for a session that is
+    /// already selected changed no field at all while `select_session`
+    /// early-returned before routing — "the button does not react to my click".
+    /// Neither case performs the route the control is supposed to perform; the
+    /// click is the whole input.
+    #[test]
+    fn the_conversation_open_button_opens_the_session() {
+        let mut app = fixtures::projects().app();
+        let session = app.sessions[0].id;
+        let mut harness = Harness::new(egui::vec2(1440.0, 900.0), theme::ThemeChoice::Dark);
+
+        let settled = harness.settle(|ui| app.frame_ui(ui));
+        let open = settled
+            .label_center("Open")
+            .expect("the CONVERSATIONS card drew no Open control");
+        harness.click(open, |ui| app.frame_ui(ui));
+
+        assert_eq!(
+            app.selected_session,
+            Some(session),
+            "the click must select the session"
+        );
+        assert_eq!(
+            app.router.screen(),
+            Screen::Session,
+            "Open must open the session screen"
+        );
+
+        // The reported repro: go back to the project list the way the crumb
+        // does — the route moves, `selected_session` stays (D-24) — and press
+        // the same control again.
+        app.router.go(Screen::Projects);
+        let settled = harness.settle(|ui| app.frame_ui(ui));
+        let open = settled
+            .label_center("Open")
+            .expect("the Open control vanished after routing back");
+        harness.click(open, |ui| app.frame_ui(ui));
+
+        assert_eq!(
+            app.router.screen(),
+            Screen::Session,
+            "Open must reach a session that is already selected"
+        );
+    }
+
+    /// Both palette rows navigate, at the dispatch rather than inside the
+    /// selection methods.
+    ///
+    /// The project half is the same omission's twin: `select_project`
+    /// early-returns on the already-selected project (it is also the reconcile
+    /// path), so only a route call at this call site can satisfy it.
+    #[test]
+    fn opening_a_session_from_the_palette_navigates() {
+        let mut app = fixtures::projects().app();
+        let session = app.sessions[0].id;
+        let project = app.sessions[0].project_id;
+        let mut harness = Harness::new(egui::vec2(1440.0, 900.0), theme::ThemeChoice::Dark);
+
+        harness.settle(|ui| {
+            app.run_palette(ui.ctx(), PaletteActionKind::Session(session));
+            app.frame_ui(ui);
+        });
+        assert_eq!(
+            app.router.screen(),
+            Screen::Session,
+            "the palette's session row must open the session screen"
+        );
+
+        harness.settle(|ui| {
+            app.run_palette(ui.ctx(), PaletteActionKind::Project(project));
+            app.frame_ui(ui);
+        });
+        assert_eq!(
+            app.router.screen(),
+            Screen::Projects,
+            "the palette's project row must open the project screen"
+        );
+    }
+
     /// The machine-checkable half of reachability: a destination with no palette
     /// row cannot be reached by a user (FOUND-01).
     #[test]
