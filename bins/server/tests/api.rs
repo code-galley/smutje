@@ -12,8 +12,9 @@ use axum::{
 };
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
-use smutje_server::{Settings, build_app, state::AppState};
-use smutje_storage::PgStore;
+use smutje_protocol::{EventPayload, SessionId, SessionStatus};
+use smutje_server::{Settings, build_app, state::AppState, turn};
+use smutje_storage::{PgStore, SessionRepository};
 use testcontainers::ContainerAsync;
 use testcontainers::runners::AsyncRunner;
 use testcontainers_modules::postgres::Postgres;
@@ -23,14 +24,24 @@ const TOKEN: &str = "test-token";
 
 struct Harness {
     app: Router,
+    state: AppState,
+    store: PgStore,
     _container: Option<ContainerAsync<Postgres>>,
 }
 
 async fn harness() -> Option<Harness> {
-    harness_with_web(None).await
+    harness_with_settings(None, |_| {}).await
 }
 
 async fn harness_with_web(web_dir: Option<std::path::PathBuf>) -> Option<Harness> {
+    harness_with_settings(web_dir, |_| {}).await
+}
+
+/// Every harness hook the tests need: `web_dir` and a settings override.
+async fn harness_with_settings(
+    web_dir: Option<std::path::PathBuf>,
+    configure: impl FnOnce(&mut Settings),
+) -> Option<Harness> {
     let (url, container) = match std::env::var("TEST_DATABASE_URL") {
         Ok(url) => (url, None),
         Err(_) => match Postgres::default().start().await {
@@ -60,7 +71,8 @@ async fn harness_with_web(web_dir: Option<std::path::PathBuf>) -> Option<Harness
     };
     let mut settings = Settings::for_tests(url, TOKEN);
     settings.web_dir = web_dir;
-    let state = match AppState::from_store(store, settings).await {
+    configure(&mut settings);
+    let state = match AppState::from_store(store.clone(), settings).await {
         Ok(state) => state,
         Err(error) => {
             eprintln!("skipping server tests: cannot initialize state: {error}");
@@ -68,7 +80,9 @@ async fn harness_with_web(web_dir: Option<std::path::PathBuf>) -> Option<Harness
         }
     };
     Some(Harness {
-        app: build_app(state),
+        app: build_app(state.clone()),
+        state,
+        store,
         _container: container,
     })
 }
@@ -251,6 +265,71 @@ async fn project_session_message_flow() {
     let (status, sessions) = call(app, Method::GET, &query_token, None, None).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(sessions["items"].as_array().unwrap().len(), 1);
+}
+
+/// `maybe_start` marks an accepted turn `active` before it spawns.
+///
+/// Without this write, `run_turn`'s config, provider, tooling, sync and
+/// sandbox setup runs while the session still reads `idle`, and a client that
+/// sends in that window has its message refused by `active_sessions` and
+/// never re-read (`bins/server/src/turn.rs:42-45`) — `04-UAT.md` test 13.
+///
+/// The hub is read with `try_recv` and nothing is awaited after
+/// `maybe_start` returns: on the current-thread runtime the spawned turn has
+/// not been polled once, so this asserts the ordering, not a timing.
+#[tokio::test]
+async fn an_accepted_turn_is_marked_active_before_it_runs() {
+    let Some(harness) = harness_with_settings(None, |settings| {
+        settings.default_model = Some("mock/mock-model".into());
+    })
+    .await
+    else {
+        return;
+    };
+
+    let (status, project) = call(
+        &harness.app,
+        Method::POST,
+        "/api/v1/projects",
+        Some(TOKEN),
+        Some(json!({ "name": "setup-window" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{project}");
+    let project_id = project["id"].as_str().unwrap().to_string();
+
+    let (status, created) = call(
+        &harness.app,
+        Method::POST,
+        "/api/v1/sessions",
+        Some(TOKEN),
+        Some(json!({ "project_id": project_id, "title": "turn acceptance" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let session_id: SessionId = created["id"].as_str().unwrap().parse().unwrap();
+
+    let session = harness.store.get_session(session_id).await.unwrap().unwrap();
+    assert_eq!(
+        session.status,
+        SessionStatus::Idle,
+        "the test starts from a session that has never run"
+    );
+
+    let mut events = harness.state.hub.subscribe();
+    turn::maybe_start(&harness.state, &session).await;
+
+    let event = events
+        .try_recv()
+        .expect("an accepted turn must publish SessionUpdated before it spawns");
+    match event.payload {
+        EventPayload::SessionUpdated { session } => assert_eq!(
+            session.status,
+            SessionStatus::Active,
+            "the published status must be active, not idle"
+        ),
+        other => panic!("expected session_updated, got {other:?}"),
+    }
 }
 
 #[tokio::test]
