@@ -230,6 +230,29 @@ pub fn focus_sparse() -> Fixture {
     }
 }
 
+/// [`focus_populated`] after a **mid-session model switch** (05-07).
+///
+/// Two `Usage` events and two models: A (`anthropic/claude-sonnet-4`, 200k) sent
+/// 84 000 tokens, then B (`openai/gpt-5`, 100k) sent 5 000. The session's
+/// `model` row still names A, because a switch mid-flight does not rewrite the
+/// session's default — `last_model` is what the last call spent its tokens on,
+/// so B's window is the only honest denominator.
+///
+/// The two accumulators therefore disagree, which is the point:
+///
+/// - `usage` = 89 000 tokens, `$0.71` — the session's spend;
+/// - `last_usage` = 5 000 tokens — the live context.
+///
+/// The figure that must paint is `5% · $0.710`. Reading the session sum instead
+/// would print `89% · $0.710` over B's window, and the verifier's own probe
+/// (`51% · $0.710` for A 84k then B 120k) is the same defect at another scale.
+pub fn focus_after_model_switch() -> Fixture {
+    Fixture {
+        name: "focus_after_model_switch",
+        seed: seed_focus_after_model_switch,
+    }
+}
+
 /// Seeds an authed account with no project or session selected.
 fn seed_empty(app: &mut ClientApp) {
     app.persisted.token = "fixture".to_owned();
@@ -741,6 +764,41 @@ fn seed_focus_sparse(app: &mut ClientApp) {
     seed_mid_stream(app);
 }
 
+/// Seeds [`seed_focus_populated`] plus a second model call on a second model.
+///
+/// 05-07's end-to-end state: A's 84 000 tokens are already folded, then B's
+/// 5 000 arrive. The model list gains B at a 100k window, so the two
+/// accumulators yield different figures — 5 % (last call) against 89 % (session
+/// sum) — and no frame built on this fixture can satisfy both.
+fn seed_focus_after_model_switch(app: &mut ClientApp) {
+    seed_focus_populated(app);
+    let models = app
+        .settings_data
+        .models
+        .as_mut()
+        .expect("seed_focus_populated seeds the model list");
+    models.push(ModelInfo {
+        provider: "openai".to_owned(),
+        id: "gpt-5".to_owned(),
+        name: "GPT-5".to_owned(),
+        context_window: 100_000,
+        max_output_tokens: 8_192,
+        supports_tools: true,
+        supports_reasoning: true,
+        cost: None,
+    });
+    // The session's `model` row deliberately stays A: this is a switch, not a
+    // re-selection, and `last_model` is what the figure must follow.
+    app.session.apply(EventPayload::Usage {
+        model: "openai/gpt-5".to_owned(),
+        usage: TokenUsage {
+            input_tokens: 4_000,
+            output_tokens: 1_000,
+            cost_usd: Some(0.50),
+        },
+    });
+}
+
 /// Opens the live diff's file with the agent's buffer and the old disk text.
 ///
 /// The Diff tab's hunk controls only paint when the file is open in the editor
@@ -899,9 +957,10 @@ mod tests {
     use crate::app::ClientApp;
 
     use super::{
-        checkpointed, compacted, diff_card, empty, focus_populated, focus_sparse, idle_finished,
-        long_transcript, mid_stream, orphan_result, permission_pending, permission_resolved,
-        populate_phone_session, projects, queued_message, settings, two_session_apps,
+        checkpointed, compacted, diff_card, empty, focus_after_model_switch, focus_populated,
+        focus_sparse, idle_finished, long_transcript, mid_stream, orphan_result,
+        permission_pending, permission_resolved, populate_phone_session, projects, queued_message,
+        settings, two_session_apps,
     };
 
     /// Every fixture builds a shell the app believes is signed in, so no screen
@@ -924,6 +983,7 @@ mod tests {
             long_transcript(),
             focus_populated(),
             focus_sparse(),
+            focus_after_model_switch(),
         ] {
             assert!(
                 fixture.app().is_authed(),
@@ -990,7 +1050,7 @@ mod tests {
         // route's own call, and the usage must be the folded one.
         let window = crate::ui::chat_sidebar::model_window(
             app.models(),
-            &app.session.usage,
+            &app.session.last_usage,
             app.session
                 .session
                 .as_ref()
@@ -1041,6 +1101,77 @@ mod tests {
             1,
             "the populated fixture carries one live diff: {:?}",
             app.session.live_diffs.keys().collect::<Vec<_>>()
+        );
+    }
+
+    /// 05-07: the switch fixture carries two `Usage` events, and the two
+    /// accumulators disagree by design.
+    ///
+    /// What this catches: a fixture that folds one event and calls itself a
+    /// switch, and a drift where `usage` stops being the session sum or
+    /// `last_usage` stops being the last call. The frame test beside it asserts
+    /// `5% · $0.710`; the `89` here is the figure a cumulative divide would
+    /// print over the same window, so the frame assertion cannot be satisfied by
+    /// both readings.
+    #[test]
+    fn the_switched_focus_fixture_keeps_the_call_and_the_session_apart() {
+        let app = focus_after_model_switch().app();
+
+        assert_eq!(
+            app.session.usage.total_tokens(),
+            89_000,
+            "the session sum is A's 84k plus B's 5k: {:?}",
+            app.session.usage
+        );
+        assert_eq!(
+            app.session
+                .usage
+                .cost_usd
+                .map(|cost| (cost * 100.0).round()),
+            Some(71.0),
+            "the session's spend accumulates both calls: {:?}",
+            app.session.usage.cost_usd
+        );
+        assert_eq!(
+            app.session.last_usage.total_tokens(),
+            5_000,
+            "the last call is B's, not the sum: {:?}",
+            app.session.last_usage
+        );
+        assert_eq!(
+            app.session.last_model.as_deref(),
+            Some("openai/gpt-5"),
+            "the last call's model is B"
+        );
+
+        let window = crate::ui::chat_sidebar::model_window(
+            app.models(),
+            &app.session.last_usage,
+            app.session
+                .session
+                .as_ref()
+                .and_then(|session| session.model.as_deref()),
+            app.session.last_model.as_deref(),
+        );
+        assert_eq!(
+            window,
+            Some(100_000),
+            "the window is B's, resolved through the last call and `last_model` \
+             — not the session row, which still names A"
+        );
+
+        assert_eq!(
+            crate::ui::chat_sidebar::context_percent(
+                app.session.last_usage.total_tokens(),
+                100_000
+            ),
+            Some(5),
+            "the figure to paint: B's 5k over B's 100k"
+        );
+        assert_eq!(
+            crate::ui::chat_sidebar::context_percent(app.session.usage.total_tokens(), 100_000),
+            Some(89),
+            "the session sum over the same window — the number that must not paint"
         );
     }
 

@@ -99,8 +99,21 @@ pub struct SessionState {
     /// Populated only by `PermissionResolved`, and only for a prompt that was
     /// open. Bounded by the turn: cleared in the `SyncCheckpoint` arm.
     pub resolved: Vec<ResolvedPermission>,
-    /// Accumulated usage for this session.
+    /// Accumulated usage for this session: every `Usage` event **added**.
+    ///
+    /// This is the money accumulator. The focus sidebar's context figure does
+    /// **not** read it: after a mid-session model switch it is a sum over two
+    /// models, and dividing it by one model's window is the fabrication D-45
+    /// bans. `spent $…` and the status bar's token meter are what it is for.
     pub usage: TokenUsage,
+    /// Tokens of the **most recent** `Usage` event, assigned not accumulated.
+    ///
+    /// The context figure's numerator: the context in use is the context the
+    /// last call sent, so the percentage and the `X of Y tokens` row read this
+    /// while the money rows read [`usage`](Self::usage). The two accumulators
+    /// are deliberately separate — a session's spend is a session fact, a
+    /// call's context is a call fact.
+    pub last_usage: TokenUsage,
     /// Last event id folded into this state, for resuming the stream.
     pub last_event_id: Option<EventId>,
     /// Executor status last reported for this session.
@@ -235,7 +248,12 @@ impl SessionState {
                 };
             }
             EventPayload::Usage { model, usage } => {
+                // Two accumulators, one event: `usage` adds (the session's
+                // spend), `last_usage` replaces (the context in use). Keeping
+                // only the sum is what let `usage(A) / window(B)` print as a
+                // percentage after a model switch (05-07).
                 self.usage = self.usage.saturating_add(usage);
+                self.last_usage = usage;
                 self.last_model = Some(model);
             }
             EventPayload::SessionCompacted {
@@ -541,7 +559,7 @@ mod tests {
     use chrono::{TimeZone, Utc};
     use serde_json::json;
     use smutje_protocol::{
-        PermissionDecision, ProjectId, SessionId, SyncChange, SyncConflict, TokenUsage,
+        ModelInfo, PermissionDecision, ProjectId, SessionId, SyncChange, SyncConflict, TokenUsage,
     };
     use uuid::Uuid;
 
@@ -1058,6 +1076,101 @@ mod tests {
         assert_eq!(state.usage.cost_usd, Some(0.03));
         assert_eq!(state.total_tokens(), 20);
         assert_eq!(state.last_model.as_deref(), Some("test/model"));
+    }
+
+    /// 05-07: the two accumulators diverge after a model switch, on purpose.
+    ///
+    /// What this catches: a reducer that keeps only the sum (the 05-07 defect),
+    /// and one that assigns `usage` instead of adding — the money would then be
+    /// the last call's. A's 84 000 then B's 5 000 must leave `last_usage` at
+    /// B's, `usage` at 89 000, and the percentage against B's window at B's.
+    #[test]
+    fn a_model_switch_does_not_measure_the_new_window_against_old_tokens() {
+        let mut state = state();
+        let a = TokenUsage {
+            input_tokens: 70_000,
+            output_tokens: 14_000,
+            cost_usd: Some(0.21),
+        };
+        let b = TokenUsage {
+            input_tokens: 4_000,
+            output_tokens: 1_000,
+            cost_usd: Some(0.50),
+        };
+        state.apply(EventPayload::Usage {
+            model: "anthropic/claude-sonnet-4".into(),
+            usage: a,
+        });
+        state.apply(EventPayload::Usage {
+            model: "openai/gpt-5".into(),
+            usage: b,
+        });
+
+        assert_eq!(
+            state.last_usage, b,
+            "the last call's usage is assigned, not added to"
+        );
+        assert_eq!(
+            state.usage.total_tokens(),
+            89_000,
+            "the session sum: {:?}",
+            state.usage
+        );
+        assert_eq!(state.usage.input_tokens, 74_000);
+        assert_eq!(state.usage.output_tokens, 15_000);
+        assert!(
+            state
+                .usage
+                .cost_usd
+                .is_some_and(|cost| (cost - 0.71).abs() < 1e-9),
+            "the money is cumulative: {:?}",
+            state.usage.cost_usd
+        );
+        assert_eq!(state.last_model.as_deref(), Some("openai/gpt-5"));
+
+        let models = [
+            ModelInfo {
+                provider: "anthropic".into(),
+                id: "claude-sonnet-4".into(),
+                name: "Sonnet 4".into(),
+                context_window: 200_000,
+                max_output_tokens: 8_192,
+                supports_tools: true,
+                supports_reasoning: true,
+                cost: None,
+            },
+            ModelInfo {
+                provider: "openai".into(),
+                id: "gpt-5".into(),
+                name: "GPT-5".into(),
+                context_window: 100_000,
+                max_output_tokens: 8_192,
+                supports_tools: true,
+                supports_reasoning: true,
+                cost: None,
+            },
+        ];
+        let window = crate::ui::chat_sidebar::model_window(
+            Some(&models),
+            &state.last_usage,
+            Some("anthropic/claude-sonnet-4"),
+            state.last_model.as_deref(),
+        );
+        assert_eq!(
+            window,
+            Some(100_000),
+            "the window follows the last call's model, not the session row"
+        );
+        assert_eq!(
+            crate::ui::chat_sidebar::context_percent(state.last_usage.total_tokens(), 100_000),
+            Some(5),
+            "B's 5 000 over B's 100 000"
+        );
+        assert_eq!(
+            crate::ui::chat_sidebar::context_percent(state.usage.total_tokens(), 100_000),
+            Some(89),
+            "the cumulative divide this test exists to forbid: 89 %"
+        );
     }
 
     #[test]

@@ -91,13 +91,13 @@ pub(crate) struct Section {
 /// The context window of the model that **spent the tokens**.
 ///
 /// `models` is the loaded model list (`None` until Settings or the composer's
-/// picker has fetched it), `usage` the session's accumulated usage,
-/// `selection` the session's model row and `last_model` the qualified id of the
-/// model the last `Usage` event named.
+/// picker has fetched it), `last_usage` the tokens of the most recent model call
+/// (`SessionState::last_usage`), `selection` the session's model row and
+/// `last_model` the qualified id of the model the last `Usage` event named.
 ///
 /// Tokens > 0 means `last_model` is set and is the model those tokens were
 /// spent on, so its window is the only honest denominator. Resolving the
-/// session selection first would print `usage(model A) / window(model B)` as a
+/// session selection first would print `tokens(model A) / window(model B)` as a
 /// fact after a mid-session model change — the exact fabrication D-45 bans.
 /// There is no fallback across the two: once usage exists, a `last_model` that
 /// does not resolve yields `None` (→ `context not reported`), because borrowing
@@ -106,11 +106,11 @@ pub(crate) struct Section {
 #[must_use]
 pub(crate) fn model_window(
     models: Option<&[ModelInfo]>,
-    usage: &TokenUsage,
+    last_usage: &TokenUsage,
     selection: Option<&str>,
     last_model: Option<&str>,
 ) -> Option<u64> {
-    let wanted = if usage.total_tokens() > 0 {
+    let wanted = if last_usage.total_tokens() > 0 {
         last_model
     } else {
         selection
@@ -122,27 +122,36 @@ pub(crate) fn model_window(
         .map(|model| model.context_window)
 }
 
-/// The percentage of `window` the session has spent, rounded to the nearest
-/// whole.
+/// The percentage of `window` the **last call** occupied, rounded to the
+/// nearest whole.
+///
+/// `tokens` is `SessionState::last_usage.total_tokens()`, never the session
+/// total: the window is one model's, and the context in use is what the most
+/// recent call sent. The caller names the accumulator it passes — that choice is
+/// the defect 05-07 fixed, so it is made at the call site, not here.
 ///
 /// `None` when nothing has been spent or the window is zero: a percentage of no
 /// usage is not 0 %, it is unanswerable, and `0%` is exactly the invented figure
 /// this phase bans.
 ///
-/// Deliberately not clamped: a turn that overran its window reads as `104 %`,
-/// which is a fact. The `u32` conversion only refuses a value no real turn can
+/// Deliberately not clamped: a call that overran its window reads as `104 %`,
+/// which is a fact. The `u32` conversion only refuses a value no real call can
 /// produce, rather than wrapping it into a small, plausible-looking number.
 #[must_use]
-pub(crate) fn context_percent(usage: &TokenUsage, window: u64) -> Option<u32> {
-    let total = usage.total_tokens();
-    if total == 0 || window == 0 {
+pub(crate) fn context_percent(tokens: u64, window: u64) -> Option<u32> {
+    if tokens == 0 || window == 0 {
         return None;
     }
-    let percent = (u128::from(total) * 100 + u128::from(window) / 2) / u128::from(window);
+    let percent = (u128::from(tokens) * 100 + u128::from(window) / 2) / u128::from(window);
     u32::try_from(percent).ok()
 }
 
 /// The header's one figure: `42% · $0.210`, or `context not reported`.
+///
+/// The two halves come from different accumulators, on purpose: `tokens` is the
+/// last call's (`SessionState::last_usage.total_tokens()`) so the percentage is
+/// occupancy, while `spent_cost` is the session's cumulative cost
+/// (`SessionState::usage.cost_usd`) so the money is what the session cost.
 ///
 /// Both halves must resolve: a percentage needs the model's
 /// [`context_window`](ModelInfo::context_window) **and** a `Usage` event. When
@@ -154,11 +163,11 @@ pub(crate) fn context_percent(usage: &TokenUsage, window: u64) -> Option<u32> {
 /// usage event that carried no cost says `cost not reported` instead of letting
 /// `format_cost(None)`'s `$—` stand in for a real figure.
 #[must_use]
-pub(crate) fn context_label(usage: &TokenUsage, window: Option<u64>) -> String {
-    let Some(percent) = window.and_then(|window| context_percent(usage, window)) else {
+pub(crate) fn context_label(tokens: u64, spent_cost: Option<f64>, window: Option<u64>) -> String {
+    let Some(percent) = window.and_then(|window| context_percent(tokens, window)) else {
         return format!("context {NOT_REPORTED}");
     };
-    format!("{percent}% · {}", cost_phrase(usage))
+    format!("{percent}% · {}", cost_phrase(spent_cost))
 }
 
 /// The Context section's rows: used tokens, the percentage, and what it cost.
@@ -167,25 +176,30 @@ pub(crate) fn context_label(usage: &TokenUsage, window: Option<u64>) -> String {
 /// figure cannot be computed — and the three facts are stated in the same units
 /// the header uses.
 ///
+/// The first two rows are the **last call's** occupancy (`tokens`), so they agree
+/// with the percentage beside them; only `spent` is the cumulative cost, because
+/// that is a session fact. A `tokens` row that summed the session would overstate
+/// a multi-call turn and mix two models after a switch.
+///
 /// **No auto-compact threshold row.** The design shows one, but nothing reports
 /// a session's threshold and the model's window is not it: a hard-coded number
 /// would be invented, so the row is absent until a backend reports it.
 #[must_use]
-pub(crate) fn context_rows(usage: &TokenUsage, window: Option<u64>) -> Vec<Row> {
+pub(crate) fn context_rows(tokens: u64, spent_cost: Option<f64>, window: Option<u64>) -> Vec<Row> {
     let Some(window) = window else {
         return vec![Row::not_reported()];
     };
-    let Some(percent) = context_percent(usage, window) else {
+    let Some(percent) = context_percent(tokens, window) else {
         return vec![Row::not_reported()];
     };
     vec![
         Row::fact(format!(
             "{} of {} tokens",
-            text::format_tokens(usage.total_tokens()),
+            text::format_tokens(tokens),
             text::format_tokens(window)
         )),
         Row::fact(format!("{percent}% of window")),
-        Row::fact(match usage.cost_usd {
+        Row::fact(match spent_cost {
             Some(cost) => format!("spent {}", text::format_cost(Some(cost))),
             None => "cost not reported".to_owned(),
         }),
@@ -248,10 +262,12 @@ pub(crate) fn modified_rows(diffs: &[&LiveDiff]) -> Vec<Row> {
 
 /// The money half of the header figure and of the Context section.
 ///
-/// One phrase, so the two can never print a cost differently.
+/// Takes the **cumulative** cost (`SessionState::usage.cost_usd`), never the
+/// last call's: one phrase, so the two surfaces can never print a cost
+/// differently.
 #[must_use]
-fn cost_phrase(usage: &TokenUsage) -> String {
-    match usage.cost_usd {
+fn cost_phrase(spent_cost: Option<f64>) -> String {
+    match spent_cost {
         Some(cost) => text::format_cost(Some(cost)),
         None => "cost not reported".to_owned(),
     }
@@ -342,8 +358,10 @@ impl ChatSidebar {
 
 #[cfg(test)]
 mod tests {
+    use smutje_protocol::EventPayload;
+
     use super::*;
-    use crate::{theme::ThemeChoice, ui::test_harness::Harness};
+    use crate::{reducer::SessionState, theme::ThemeChoice, ui::test_harness::Harness};
 
     /// A usage event of 84k tokens, the size the header's worked example uses.
     fn usage(cost_usd: Option<f64>) -> TokenUsage {
@@ -383,39 +401,43 @@ mod tests {
     /// rendered as `$—`, which reads as a figure rather than an absence.
     #[test]
     fn context_label_says_not_reported_without_both_halves() {
-        let cases: [(&str, TokenUsage, Option<u64>, &str); 4] = [
+        let cases = [
             (
                 "no usage yet",
-                TokenUsage::default(),
+                0,
+                None,
                 Some(200_000),
                 "context not reported",
             ),
             (
                 "no window resolved",
-                usage(Some(0.21)),
+                84_000,
+                Some(0.21),
                 None,
                 "context not reported",
             ),
             (
                 "both halves",
-                usage(Some(0.21)),
+                84_000,
+                Some(0.21),
                 Some(200_000),
                 "42% · $0.210",
             ),
             (
                 "usage without a cost",
-                usage(None),
+                84_000,
+                None,
                 Some(200_000),
                 "42% · cost not reported",
             ),
         ];
-        for (case, usage, window, expected) in cases {
-            assert_eq!(context_label(&usage, window), expected, "{case}");
+        for (case, tokens, cost, window, expected) in cases {
+            assert_eq!(context_label(tokens, cost, window), expected, "{case}");
         }
 
         // The absence must carry no percentage at all: `0%` is the invented
         // figure this phase bans, and "0% of window" would look measured.
-        let absent = context_label(&TokenUsage::default(), Some(200_000));
+        let absent = context_label(0, None, Some(200_000));
         assert!(
             !absent.contains('%'),
             "an unanswerable figure must print no percentage: {absent:?}"
@@ -426,35 +448,65 @@ mod tests {
     /// guess.
     #[test]
     fn context_percent_rounds_to_the_nearest_whole() {
-        assert_eq!(context_percent(&usage(Some(0.21)), 200_000), Some(42));
+        assert_eq!(context_percent(84_000, 200_000), Some(42));
         assert_eq!(
-            context_percent(
-                &TokenUsage {
-                    input_tokens: 199_600,
-                    output_tokens: 0,
-                    cost_usd: None,
-                },
-                200_000
-            ),
+            context_percent(199_600, 200_000),
             Some(100),
             "99.8 % rounds to 100, it does not truncate to 99"
         );
         assert_eq!(
-            context_percent(&TokenUsage::default(), 200_000),
+            context_percent(0, 200_000),
             None,
             "zero tokens is unanswerable, not 0 %"
         );
         assert_eq!(
-            context_percent(&usage(Some(0.21)), 0),
+            context_percent(84_000, 0),
             None,
             "a zero window has no percentage"
+        );
+    }
+
+    /// 05-07: the numerator is the last call, not the session's sum.
+    ///
+    /// What this catches: dividing `SessionState::usage` — every `Usage` event
+    /// added up — by one window. A multi-call turn then prints spend as
+    /// occupancy, and the number grows every call on unchanged context. Here the
+    /// session total (140 000) is above the 100 000 window, so a cumulative
+    /// divide would read 140 %; the last call sent 70 000 and must read 70 %.
+    #[test]
+    fn context_percent_uses_the_last_call_not_the_session_total() {
+        let mut session = SessionState::default();
+        for (input_tokens, output_tokens) in [(60_000_u64, 10_000_u64), (50_000, 20_000)] {
+            session.apply(EventPayload::Usage {
+                model: "anthropic/claude-sonnet-4".into(),
+                usage: TokenUsage {
+                    input_tokens,
+                    output_tokens,
+                    cost_usd: Some(0.10),
+                },
+            });
+        }
+
+        let window = 100_000;
+        assert!(
+            session.usage.total_tokens() > window,
+            "the premise: the session total ({}) is above the window, so a \
+             cumulative divide would print more than 100 %",
+            session.usage.total_tokens()
+        );
+        assert_eq!(
+            context_percent(session.last_usage.total_tokens(), window),
+            Some(70),
+            "the last call sent 70 000 of the 100 000 window; the session total \
+             is {} and is not context occupancy",
+            session.usage.total_tokens()
         );
     }
 
     /// The three Context facts, in the header's units and with its cost rule.
     #[test]
     fn context_rows_report_used_max_percent_and_cost() {
-        let rows = context_rows(&usage(Some(0.21)), Some(200_000));
+        let rows = context_rows(84_000, Some(0.21), Some(200_000));
         assert_eq!(
             rows,
             vec![
@@ -464,8 +516,29 @@ mod tests {
             ]
         );
 
-        let no_cost = context_rows(&usage(None), Some(200_000));
+        let no_cost = context_rows(84_000, None, Some(200_000));
         assert_eq!(no_cost[2], Row::fact("cost not reported"));
+    }
+
+    /// 05-07: the `X of Y tokens` row is the last call, agree with its
+    /// percentage, and only `spent` is cumulative.
+    ///
+    /// What this catches: a rows builder that reports the session total
+    /// (`89.0k of 100.0k tokens` / `89% of window`) beside a header that reports
+    /// the last call — the two surfaces of one figure disagreeing — and a money
+    /// row that silently switched to the last call's cost.
+    #[test]
+    fn context_rows_keep_the_live_context_and_the_cumulative_cost_apart() {
+        let rows = context_rows(5_000, Some(0.71), Some(100_000));
+        assert_eq!(
+            rows,
+            vec![
+                Row::fact("5.0k of 100.0k tokens"),
+                Row::fact("5% of window"),
+                Row::fact("spent $0.710"),
+            ],
+            "the tokens rows are the last call; spent is the session"
+        );
     }
 
     /// D-45: the window belongs to the model that spent the tokens.
@@ -536,7 +609,7 @@ mod tests {
         for (case, rows) in [
             (
                 "context with no usage and no window",
-                context_rows(&TokenUsage::default(), None),
+                context_rows(0, None, None),
             ),
             (
                 "running with no device and no state",
@@ -620,7 +693,7 @@ mod tests {
     fn mixed_sidebar() -> ChatSidebar {
         let live = diff("crates/sync/src/push.rs", 4, 1);
         ChatSidebar::new(
-            context_rows(&usage(Some(0.21)), Some(200_000)),
+            context_rows(84_000, Some(0.21), Some(200_000)),
             running_rows(Some("desktop-jonas"), Some(ExecutorState::Online)),
             modified_rows(&[&live]),
         )
@@ -707,7 +780,7 @@ mod tests {
         let toned = Harness::render_with(size, ThemeChoice::Dark, |ui| {
             let colors = crate::theme::colors(ui.ctx());
             ChatSidebar::new(
-                context_rows(&TokenUsage::default(), None),
+                context_rows(0, None, None),
                 running_rows(Some("desktop-jonas"), Some(ExecutorState::Online)),
                 modified_rows(&[]),
             )

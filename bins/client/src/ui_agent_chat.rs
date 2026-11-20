@@ -53,11 +53,12 @@ impl ClientApp {
         }
 
         // One computation of the denominator (D-45): the header figure and the
-        // Context section read the same window, so the two can never disagree
-        // about the same session.
+        // Context section read the same window, resolved from the **last call's**
+        // tokens (`last_usage`), so the two can never disagree about the same
+        // session — and never divide a session sum by one model's window.
         let window = chat_sidebar::model_window(
             self.models(),
-            &self.session.usage,
+            &self.session.last_usage,
             self.selected_model_row().as_deref(),
             self.session.last_model.as_deref(),
         );
@@ -93,7 +94,12 @@ impl ClientApp {
         // painted in — no second sort, and no order that differs per frame.
         let diffs: Vec<&LiveDiff> = self.session.live_diffs.values().collect();
         let sidebar = chat_sidebar::ChatSidebar::new(
-            chat_sidebar::context_rows(&self.session.usage, window),
+            // The live context is the last call's; the money is the session's.
+            chat_sidebar::context_rows(
+                self.session.last_usage.total_tokens(),
+                self.session.usage.cost_usd,
+                window,
+            ),
             chat_sidebar::running_rows(
                 device_label.as_deref(),
                 self.session.executor.as_ref().map(|status| status.state),
@@ -149,9 +155,12 @@ impl ClientApp {
     ///
     /// It carries the logo, the truncated `# title` and exactly one figure:
     /// `42% · $0.210` when both halves resolve, `context not reported` when
-    /// either does not. It paints **no** Share control at all — no share
-    /// endpoint exists, so a control would be a greyed promise this milestone
-    /// bans (D-45). The temptation to add a Share icon lives exactly here.
+    /// either does not. The two halves come from two accumulators (05-07): the
+    /// percentage is the **last call's** tokens over the model that made them,
+    /// the money is the **session's** cumulative spend. It paints **no** Share
+    /// control at all — no share endpoint exists, so a control would be a
+    /// greyed promise this milestone bans (D-45). The temptation to add a Share
+    /// icon lives exactly here.
     fn focus_header(&self, ui: &mut Ui, colors: &Colors, window: Option<u64>) {
         let title = self
             .session
@@ -162,7 +171,13 @@ impl ClientApp {
                 || "untitled session".to_owned(),
                 |session| session.title.clone(),
             );
-        let figure = chat_sidebar::context_label(&self.session.usage, window);
+        // Two accumulators, one figure: the percentage is the last call's
+        // context, the money is the session's spend (05-07).
+        let figure = chat_sidebar::context_label(
+            self.session.last_usage.total_tokens(),
+            self.session.usage.cost_usd,
+            window,
+        );
         // `show`, never `show_inside`: the latter is deprecated in egui 0.37 and
         // `-D warnings` compiles this module.
         Panel::top("smutje-focus-header")
@@ -680,6 +695,140 @@ mod tests {
             "the absence must be said in the header band, not only in the sheet: \
              measured {words:?}"
         );
+    }
+
+    /// 05-07: the header's two halves come from two accumulators, and say so.
+    ///
+    /// What this catches: one accumulator driving both halves — the defect that
+    /// printed the session sum as occupancy. Two calls, A then B on a second
+    /// model: the percentage must be B's 5 000 over B's 100 000 window, while
+    /// the money must stay the session's `$0.71`. A header reading the session
+    /// sum prints `89%`; one reading the last call's cost prints `$0.500`.
+    #[test]
+    fn the_focus_header_keeps_the_cumulative_cost_while_the_percentage_tracks_the_last_call() {
+        let mut app = fixtures::mid_stream().app();
+        app.settings_data.models = Some(vec![
+            ModelInfo {
+                provider: "anthropic".into(),
+                id: "claude-sonnet-4".into(),
+                name: "Sonnet 4".into(),
+                context_window: 200_000,
+                max_output_tokens: 8_192,
+                supports_tools: true,
+                supports_reasoning: true,
+                cost: None,
+            },
+            ModelInfo {
+                provider: "openai".into(),
+                id: "gpt-5".into(),
+                name: "GPT-5".into(),
+                context_window: 100_000,
+                max_output_tokens: 8_192,
+                supports_tools: true,
+                supports_reasoning: true,
+                cost: None,
+            },
+        ]);
+        let Some(session) = app.session.session.as_mut() else {
+            panic!("mid_stream opens a session");
+        };
+        // The session row still names A: the figure must follow `last_model`.
+        session.model = Some("anthropic/claude-sonnet-4".into());
+        app.session.apply(EventPayload::Usage {
+            model: "anthropic/claude-sonnet-4".into(),
+            usage: TokenUsage {
+                input_tokens: 70_000,
+                output_tokens: 14_000,
+                cost_usd: Some(0.21),
+            },
+        });
+        app.session.apply(EventPayload::Usage {
+            model: "openai/gpt-5".into(),
+            usage: TokenUsage {
+                input_tokens: 4_000,
+                output_tokens: 1_000,
+                cost_usd: Some(0.50),
+            },
+        });
+        app.router.go(Screen::AgentChat);
+        let capture = Harness::new(DESKTOP, ThemeChoice::Dark).settle(|ui| app.frame_ui(ui));
+
+        capture.assert_drew(
+            "mid_stream AgentChat after a model switch",
+            1,
+            &["5% · $0.710"],
+        );
+        // The figure must be the band's, not the sheet's: the sheet prints its
+        // own `5% of window` below, so a substring search alone would pass with
+        // a header that printed nothing.
+        let band_top = size::TOP_BAR + space::P12;
+        let figure = capture
+            .rect_of("5% · $0.710")
+            .expect("the header's figure must be a painted label");
+        assert!(
+            figure.top() >= band_top - 1.0 && figure.bottom() <= band_top + HEADER_HEIGHT + 1.0,
+            "the figure belongs to the {HEADER_HEIGHT} px header band (top {band_top}), \
+             measured {figure:?}"
+        );
+
+        // The sheet agrees with the header, and its money row is the session's
+        // too — the two surfaces of one figure.
+        capture.assert_drew(
+            "mid_stream AgentChat after a model switch, sheet",
+            1,
+            &["5.0k of 100.0k tokens", "5% of window", "spent $0.710"],
+        );
+
+        // Neither the session sum nor the last call's cost may paint on the
+        // figure's surfaces: those are the two ways one accumulator could drive
+        // both halves. The status bar's `89.0k tokens · $0.710 today` is the
+        // session meter and stays cumulative — only the `of window` row and the
+        // percentage are occupancy.
+        for text in &capture.texts {
+            assert!(
+                !text.contains("89%") && !text.contains("89.0k of"),
+                "the session sum must not paint as occupancy: {text:?}"
+            );
+            assert!(
+                !text.contains("$0.500"),
+                "the money half is the session's spend, not the last call's: {text:?}"
+            );
+        }
+    }
+
+    /// 05-07, end to end: the `focus_after_model_switch` fixture — two `Usage`
+    /// events, two models — paints the last call through the whole route.
+    ///
+    /// What this catches: a reducer that keeps only the session sum (the
+    /// fixtures all folded one event, which is why the defect shipped), and a
+    /// route that resolves the window from the session row rather than
+    /// `last_model`. The fixture folds A's 84 000 then B's 5 000, so the session
+    /// sum over B's window is 89 %; the frame must print 5 %.
+    #[test]
+    fn a_model_switch_frame_reports_the_last_call() {
+        let capture = focus(&fixtures::focus_after_model_switch(), DESKTOP);
+        capture.assert_drew(
+            "focus_after_model_switch AgentChat 1440×900",
+            1,
+            &[
+                "5% · $0.710",
+                "5.0k of 100.0k tokens",
+                "5% of window",
+                "spent $0.710",
+                "desktop-jonas",
+                "crates/sync/src/push.rs +4 −1",
+            ],
+        );
+        // The status bar's own `89.0k tokens · $0.710 today` is the session
+        // meter and stays cumulative; nothing that claims occupancy may print
+        // the sum.
+        for text in &capture.texts {
+            assert!(
+                !text.contains("89%") && !text.contains("89.0k of"),
+                "a frame built on the switch fixture must not print the session \
+                 sum as context: {text:?}"
+            );
+        }
     }
 
     /// D-45: no share endpoint exists, so no Share control is painted — not even
