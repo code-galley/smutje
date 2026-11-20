@@ -427,7 +427,7 @@ impl Gallery {
             });
             ThinkingBlock::new("The greeting lives in main.rs; sail() needs a stub.")
                 .seconds(6.0)
-                .default_open(true)
+                .open(true)
                 .show(ui, colors);
             ToolLine::new("Read", "src/main.rs").show(ui, colors);
             ToolLine::new("Grep", "\"println\"")

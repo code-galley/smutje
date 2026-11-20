@@ -891,7 +891,7 @@ impl ClientApp {
                 // first time the header exists, so a user's own expansion is
                 // never overridden.
                 crate::ui::thinking_block::ThinkingBlock::new(text)
-                    .default_open(is_last_item && self.session.is_streaming())
+                    .open(is_last_item && self.session.is_streaming())
                     .show(ui, colors);
             }
             StreamItem::ToolRun {
