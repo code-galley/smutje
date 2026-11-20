@@ -9,11 +9,16 @@
 //! Nothing in this module fetches: a source that has not loaded is another
 //! honest absence (D-52).
 
+use egui::{RichText, Ui};
 use smutje_protocol::{ExecutorState, ModelInfo, TokenUsage};
 
 use crate::{
     reducer::LiveDiff,
-    ui::{primitives::StatusTone, text},
+    theme::{Colors, space},
+    ui::{
+        primitives::{self, StatusTone},
+        text,
+    },
 };
 
 /// The one phrase an unanswerable row or section uses (D-52). Never a zero, a
@@ -252,9 +257,93 @@ fn cost_phrase(usage: &TokenUsage) -> String {
     }
 }
 
+/// The focus mode's right-hand fact sheet (`docs/ui-design.md` §4.2, D-51).
+///
+/// Five sections always paint, in [`HEADINGS`] order, because a missing section
+/// reads as "this app has no such feature" (D-52). The component owns no state
+/// and fetches nothing: the screen hands it the rows.
+#[derive(Debug, Clone)]
+pub(crate) struct ChatSidebar {
+    sections: Vec<Section>,
+}
+
+impl ChatSidebar {
+    /// Assembles the five sections from the three that can be answered.
+    #[must_use]
+    pub(crate) fn new(context: Vec<Row>, running: Vec<Row>, modified: Vec<Row>) -> Self {
+        Self {
+            sections: vec![
+                Self::section(HEADINGS[0], context),
+                Self::section(HEADINGS[1], running),
+                // No endpoint reports LSP or MCP state: words, no dot (D-51).
+                Self::section(HEADINGS[2], vec![Row::not_reported()]),
+                Self::section(HEADINGS[3], modified),
+                // No presence channel exists (CHAT-06): the current device is
+                // not the room, so naming it would be a fabricated participant.
+                Self::section(HEADINGS[4], vec![Row::not_reported()]),
+            ],
+        }
+    }
+
+    /// One section, with D-52's one-line floor applied at the seam.
+    ///
+    /// The builders always return at least one row, so this guard is for the
+    /// caller that passes `vec![]`: a heading with nothing under it would read
+    /// as an empty feature, which is the failure the section exists to avoid.
+    fn section(heading: &'static str, rows: Vec<Row>) -> Section {
+        Section {
+            heading,
+            rows: if rows.is_empty() {
+                vec![Row::not_reported()]
+            } else {
+                rows
+            },
+        }
+    }
+
+    /// The sections, for the tests that pin the order and the tones.
+    ///
+    /// Test-only on purpose: the production surface is [`ChatSidebar::show`],
+    /// and an accessor nothing outside a test reads would be dead code in the
+    /// binary, which `-D warnings` refuses.
+    #[cfg(test)]
+    pub(crate) fn sections(&self) -> &[Section] {
+        &self.sections
+    }
+
+    /// Paints every section, heading first, rows under it.
+    pub(crate) fn show(self, ui: &mut Ui, colors: &Colors) {
+        for (index, section) in self.sections.iter().enumerate() {
+            primitives::section_label(ui, section.heading, colors);
+            for row in &section.rows {
+                match row.tone {
+                    // A toned row is a live claim, so §1's rule applies: the
+                    // dot never travels without its word.
+                    Some(tone) => {
+                        primitives::StatusDot::new(tone, row.text.as_str()).show(ui, colors);
+                    }
+                    // The words-only path is the whole reason a blind section
+                    // paints no dot: this arm has no painter call.
+                    None => {
+                        ui.label(
+                            RichText::new(row.text.as_str())
+                                .small()
+                                .color(colors.text_muted),
+                        );
+                    }
+                }
+            }
+            if index + 1 < self.sections.len() {
+                ui.add_space(space::P12);
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{theme::ThemeChoice, ui::test_harness::Harness};
 
     /// A usage event of 84k tokens, the size the header's worked example uses.
     fn usage(cost_usd: Option<f64>) -> TokenUsage {
@@ -523,6 +612,137 @@ mod tests {
                 Row::fact("crates/sync/src/push.rs +4 −1"),
             ],
             "the caller's path order is preserved, not re-sorted"
+        );
+    }
+
+    /// A sidebar whose three answerable sections were all given: two of them
+    /// real, one absent.
+    fn mixed_sidebar() -> ChatSidebar {
+        let live = diff("crates/sync/src/push.rs", 4, 1);
+        ChatSidebar::new(
+            context_rows(&usage(Some(0.21)), Some(200_000)),
+            running_rows(Some("desktop-jonas"), Some(ExecutorState::Online)),
+            modified_rows(&[&live]),
+        )
+    }
+
+    /// D-51: the five sections ship, in the design's order, always.
+    ///
+    /// What this catches: a section dropped as "we have nothing to put there"
+    /// (which reads as "this app has no such feature"), a reordering, and a
+    /// sixth section invented beside them. It also pins D-52's floor at the
+    /// component seam: an empty row list keeps its heading and exactly one
+    /// plain line rather than a bare heading.
+    #[test]
+    fn the_five_sections_ship_in_this_order() {
+        let sidebar = ChatSidebar::new(vec![], vec![], vec![]);
+        let headings: Vec<&str> = sidebar
+            .sections()
+            .iter()
+            .map(|section| section.heading)
+            .collect();
+        assert_eq!(headings, HEADINGS.to_vec(), "D-51's order, all five");
+        assert_eq!(sidebar.sections().len(), 5);
+
+        for section in sidebar.sections() {
+            assert_eq!(
+                section.rows,
+                vec![Row::not_reported()],
+                "{} must keep one plain line",
+                section.heading
+            );
+        }
+    }
+
+    /// D-51: the two sections with no backend never wear a dot.
+    ///
+    /// A dot is a live claim, and neither LSP/MCP nor presence has a channel to
+    /// claim it from. The second half is what keeps this from being vacuous: a
+    /// real sidebar *does* carry a tone in Running on, so "no tone in sections 2
+    /// and 4" is a property of those sections, not of the whole component.
+    #[test]
+    fn the_blind_sections_carry_no_status_tone() {
+        let blind = ChatSidebar::new(vec![], vec![], vec![]);
+        let real = mixed_sidebar();
+
+        for sidebar in [&blind, &real] {
+            for index in [2, 4] {
+                let section = &sidebar.sections()[index];
+                assert_eq!(section.heading, HEADINGS[index]);
+                assert_eq!(
+                    section.rows,
+                    vec![Row::not_reported()],
+                    "{} must be words only",
+                    section.heading
+                );
+                assert_eq!(
+                    section.rows[0].tone, None,
+                    "{} must carry no tone, so no dot can reach it",
+                    section.heading
+                );
+            }
+        }
+
+        assert!(
+            real.sections()[1].rows.iter().any(|row| row.tone.is_some()),
+            "the control case must carry a tone, or the blind assertion proves nothing"
+        );
+    }
+
+    /// §1/D-51 measured on a frame: a tone-free sidebar paints words and nothing
+    /// else, and one toned row adds exactly one shape.
+    ///
+    /// Both baselines are measured in the test rather than hard-coded, so the
+    /// harness's own contribution cannot make this pass or fail for the wrong
+    /// reason. The two ways a dot could sneak into a blind section are both
+    /// checked: a painted circle (the shape delta) and a `●` glyph (a text
+    /// search, which the shape count alone would miss).
+    #[test]
+    fn a_tone_less_sidebar_paints_no_dot() {
+        let size = egui::vec2(320.0, 260.0);
+        let blind = Harness::render_with(size, ThemeChoice::Dark, |ui| {
+            let colors = crate::theme::colors(ui.ctx());
+            ChatSidebar::new(vec![], vec![], vec![]).show(ui, &colors);
+        });
+        let toned = Harness::render_with(size, ThemeChoice::Dark, |ui| {
+            let colors = crate::theme::colors(ui.ctx());
+            ChatSidebar::new(
+                context_rows(&TokenUsage::default(), None),
+                running_rows(Some("desktop-jonas"), Some(ExecutorState::Online)),
+                modified_rows(&[]),
+            )
+            .show(ui, &colors);
+        });
+
+        assert_eq!(
+            blind.shapes, blind.text_shapes,
+            "a sidebar with no toned row must paint text and nothing else: \
+             {} shapes against {} texts",
+            blind.shapes, blind.text_shapes
+        );
+        assert_eq!(
+            toned.shapes.saturating_sub(toned.text_shapes),
+            blind.shapes - blind.text_shapes + 1,
+            "exactly one circle must appear for the one toned row: toned {} shapes / \
+             {} texts against blind {} / {}",
+            toned.shapes,
+            toned.text_shapes,
+            blind.shapes,
+            blind.text_shapes
+        );
+
+        for heading in HEADINGS {
+            let upper = heading.to_uppercase();
+            assert!(
+                blind.texts.contains(&upper),
+                "{upper} must paint even though the section has nothing to report: {:?}",
+                blind.texts
+            );
+        }
+        assert!(
+            !blind.texts.iter().any(|text| text.contains('●')),
+            "a dot glyph in a blind section is still a dot: {:?}",
+            blind.texts
         );
     }
 }
