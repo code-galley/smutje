@@ -612,9 +612,12 @@ const FOCUS_STATES: [FocusState; 2] = [
 /// **The phone passes scroll.** D-54 stacks the sheet below the conversation
 /// inside the transcript's one scroll area instead of hiding it behind a
 /// toggle, so reaching it is part of the criterion: the header's title is
-/// asserted *before* the wheel (the band stays pinned), and the sheet's headings
-/// after it ([`scroll_to_the_sidebar`]). A layout that moved the sheet
-/// somewhere the page cannot scroll to fails in the helper, by name.
+/// asserted *before* the page moves (the band stays pinned), and the sheet's
+/// headings once the page reaches them ([`scroll_to_the_sidebar`], which wheels
+/// when the settled frame does not already show the sheet — the route is pinned
+/// to the bottom, so at 390×844 it usually does). A layout that put the sheet
+/// behind a toggle, or outside the area a wheel can move, fails in that helper,
+/// by name.
 #[test]
 fn the_focus_sidebar_draws_populated_and_sparse_at_both_widths_and_both_themes() {
     for (width, height, _slug, class) in [
