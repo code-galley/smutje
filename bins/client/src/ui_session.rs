@@ -6,7 +6,7 @@ use smutje_protocol::{MessageId, MessageRole, SessionStatus};
 
 use crate::{
     app::{ClientApp, FocusTarget},
-    chat_stream::{MessageRef, Presentation, StreamItem, ToolRef, ToolResultRef},
+    chat_stream::{ItemKey, MessageRef, Presentation, StreamItem, ToolRef, ToolResultRef},
     reducer::short_time,
     task, theme,
     theme::Colors,
@@ -18,6 +18,36 @@ use crate::{
         text,
     },
 };
+
+/// How tightly the transcript paints (D-47, D-48).
+///
+/// Density changes gutters, row spacing and — for the two boxed
+/// presentations — whether the body starts collapsed. It never changes type
+/// scale, roles, colours or the composer (D-48), and it is never derived from
+/// `LayoutClass`: the session screen is Roomy at every width (D-30).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum Density {
+    /// The session screen's spacing: Phase 1's row gap at every width.
+    #[default]
+    Roomy,
+    /// Focus mode: tighter row gap, boxed rows collapsed to one line.
+    // Named by the focus route in Task 2 of this plan; until that caller
+    // exists the bin target legitimately has no constructor for it (the same
+    // shape `mod router` carried while its wave landed).
+    #[allow(dead_code, reason = "the focus route constructs it in Task 2")]
+    Compact,
+}
+
+impl Density {
+    /// The vertical gap after each item.
+    #[must_use]
+    pub(crate) const fn row_gap(self) -> f32 {
+        match self {
+            Self::Roomy => space::P8,
+            Self::Compact => space::P4,
+        }
+    }
+}
 
 /// What the transcript's scroll area reported last frame, plus the pending jump.
 ///
@@ -356,7 +386,7 @@ impl ClientApp {
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 let items = crate::chat_stream::items(&self.session);
-                self.chat_items_ui(ui, &items, &colors, &mut last_rect);
+                self.chat_items_ui(ui, &items, Density::Roomy, &colors, &mut last_rect);
                 // Keep the last row clear of the composer edge. The gap is part
                 // of the jump target below: a rect that stopped at the last row
                 // would land the view 12 pt short of the end, where the offset
@@ -698,12 +728,18 @@ impl ClientApp {
     ///
     /// `chat_stream::items` is the only place a protocol part becomes a row;
     /// this painter walks its result once and never scans `messages` itself.
+    /// It is also the **only** item walk: the session screen calls it with
+    /// [`Density::Roomy`] and focus mode with [`Density::Compact`] (D-47), so a
+    /// second walk beside it is the phase's failure mode rather than a
+    /// shortcut.
+    ///
     /// `last_rect` is set after the final row so the caller's jump target is
     /// the bottom of what was painted — an empty transcript leaves it `None`.
-    fn chat_items_ui(
+    pub(crate) fn chat_items_ui(
         &self,
         ui: &mut Ui,
         items: &[StreamItem<'_>],
+        density: Density,
         colors: &Colors,
         last_rect: &mut Option<egui::Rect>,
     ) {
@@ -729,9 +765,9 @@ impl ClientApp {
             // make every reasoning block share one collapsed state (Pitfall 2),
             // and D-39 needs the key stable across a commit.
             ui.push_id(item.key(), |ui| {
-                self.paint_item(ui, item, &mut last_message, is_last_item, colors);
+                self.paint_item(ui, item, density, &mut last_message, is_last_item, colors);
             });
-            ui.add_space(space::P8);
+            ui.add_space(density.row_gap());
         }
         *last_rect = Some(ui.min_rect());
     }
@@ -741,6 +777,7 @@ impl ClientApp {
         &self,
         ui: &mut Ui,
         item: &StreamItem<'_>,
+        density: Density,
         last_message: &mut Option<MessageId>,
         is_last_item: bool,
         colors: &Colors,
@@ -843,7 +880,7 @@ impl ClientApp {
                 if starts_message {
                     self.agent_header(ui, message, colors);
                 }
-                self.tool_run_ui(ui, call, result.as_ref(), colors);
+                self.tool_run_ui(ui, key, call, result.as_ref(), density, colors);
             }
             StreamItem::OrphanResult {
                 message, result, ..
@@ -935,7 +972,83 @@ impl ClientApp {
     }
 
     /// One tool call, resolved into the component `presentation` chose.
+    ///
+    /// Density decides *how much* of that component paints. A
+    /// [`Presentation::Line`] is already the one-line form; at
+    /// [`Density::Compact`] the two boxed presentations collapse to a one-line
+    /// summary that expands in place (D-49), and the expanded body is the same
+    /// function at both densities, so expanding cannot diverge from what the
+    /// session screen paints (D-50).
     fn tool_run_ui(
+        &self,
+        ui: &mut Ui,
+        key: ItemKey,
+        call: &ToolRef<'_>,
+        result: Option<&ToolResultRef<'_>>,
+        density: Density,
+        colors: &Colors,
+    ) {
+        let target = tool_target(call.tool, call.input);
+        let presentation = crate::chat_stream::presentation(call.tool, result.is_some());
+        // A line *is* the one-line form: there is nothing further to expand, so
+        // it gains no affordance at either density.
+        if presentation == Presentation::Line
+            || density == Density::Roomy
+            || !collapses_in_compact(call.tool, presentation)
+        {
+            self.expanded_tool_run_ui(ui, call, result, colors);
+            return;
+        }
+
+        let counts = self
+            .session
+            .live_diffs
+            .get(target.as_str())
+            .map(|live| (live.additions, live.deletions));
+        let detail = collapsed_detail(result, counts);
+        // An absolute id, not `ui.make_persistent_id`: D-50 wants the state to
+        // survive a session switch and a scroll, and the route root's
+        // `push_id(screen)` would otherwise key two routes' rows apart. It is
+        // temp storage only — never written to `Persisted`.
+        let open_id = egui::Id::unique(("focus-row-open", key));
+        let open = ui
+            .data(|data| data.get_temp::<bool>(open_id))
+            .unwrap_or(false);
+        let height = primitives::touch_min_size(ui).y.max(space::P24);
+        let failed = result.is_some_and(|result| result.is_error);
+        let mut line = crate::ui::tool_line::ToolLine::new(call.tool, &target).failed(failed);
+        if let Some(detail) = detail.as_deref() {
+            line = line.detail(detail);
+        }
+        let (response, _) = primitives::clickable_row(ui, height, false, colors, |ui| {
+            line.show(ui, colors);
+        });
+        // The accessible name states the action and the row, so the frame test
+        // and a screen reader address the same target — and the target is never
+        // empty, because `tool_target` falls back to the tool's own name.
+        let verb = if open { "Collapse" } else { "Expand" };
+        response.widget_info(|| {
+            egui::WidgetInfo::labeled(
+                egui::Role::Button,
+                true,
+                format!("{verb} {} {target}", call.tool),
+            )
+        });
+        if response.clicked() {
+            ui.data_mut(|data| data.insert_temp(open_id, !open));
+        }
+        if open {
+            ui.add_space(space::P4);
+            self.expanded_tool_run_ui(ui, call, result, colors);
+        }
+    }
+
+    /// The full component a tool call resolves into, at either density.
+    ///
+    /// Called once from [`ClientApp::tool_run_ui`] for every arm that paints the
+    /// whole thing, so the expanded body exists once rather than as a copy per
+    /// density (D-47).
+    fn expanded_tool_run_ui(
         &self,
         ui: &mut Ui,
         call: &ToolRef<'_>,
@@ -1136,6 +1249,48 @@ fn tool_target(tool: &str, input: &serde_json::Value) -> String {
     tool.to_owned()
 }
 
+/// The one line a collapsed shell block or card shows (D-49).
+///
+/// Order matters and is the whole rule: a live diff's counts beat a textual
+/// result, a failure beats the output's first line, and a call with no result
+/// has nothing to add. `None` means the row shows verb and target only — a
+/// running `bash` must not print "ok".
+#[must_use]
+pub(crate) fn collapsed_detail(
+    result: Option<&ToolResultRef<'_>>,
+    counts: Option<(u32, u32)>,
+) -> Option<String> {
+    if let Some((added, removed)) = counts {
+        return Some(format!("+{added} −{removed}"));
+    }
+    let result = result?;
+    if result.is_error {
+        return Some("failed".to_owned());
+    }
+    let first = text::first_line(result.output);
+    let detail = text::shorten(first, 48);
+    Some(if detail.trim().is_empty() {
+        "ok".to_owned()
+    } else {
+        detail
+    })
+}
+
+/// Whether a boxed row collapses to one line in compact density (D-49).
+///
+/// `Line` is already the one-line form and has nothing behind it. `task` is a
+/// `Card` by presentation but D-49 keeps task cards at their current shape, so
+/// it is excluded by name rather than by presentation — the subagent card is
+/// content this view exists to show.
+#[must_use]
+pub(crate) fn collapses_in_compact(tool: &str, presentation: Presentation) -> bool {
+    match presentation {
+        Presentation::Line => false,
+        Presentation::Shell => true,
+        Presentation::Card => tool != "task",
+    }
+}
+
 fn truncate_text(text: &str, max_chars: usize) -> String {
     if text.chars().count() <= max_chars {
         return text.to_owned();
@@ -1233,6 +1388,123 @@ mod tests {
             "the view never reached the bottom within {max_passes} passes \
              (last offset {offset}, at_bottom {at_bottom})"
         );
+    }
+
+    /// D-47/D-48: compact density tightens the rows and changes nothing else.
+    ///
+    /// What this catches: a compact gap that is not a rung of the scale, and a
+    /// pair that is not actually tighter — either would make "compact" a word
+    /// without a value. The default is asserted too, because the session screen
+    /// paints whatever `Density::default()` is.
+    #[test]
+    fn a_compact_row_gap_is_tighter_than_the_roomy_one() {
+        let roomy = Density::Roomy.row_gap();
+        let compact = Density::Compact.row_gap();
+        assert!(
+            compact < roomy,
+            "compact density must tighten the row gap, got {compact} vs {roomy}"
+        );
+        let rungs = [
+            space::P2,
+            space::P4,
+            space::P6,
+            space::P8,
+            space::P10,
+            space::P12,
+            space::P14,
+            space::P16,
+            space::P20,
+            space::P24,
+            space::P32,
+            space::P40,
+            space::P48,
+        ];
+        for gap in [roomy, compact] {
+            assert!(
+                rungs.contains(&gap),
+                "every row gap must be a rung of theme::space, got {gap}"
+            );
+        }
+        assert_eq!(
+            Density::default(),
+            Density::Roomy,
+            "the session screen is the default density (D-30)"
+        );
+    }
+
+    /// D-49: the collapsed line says the most specific true thing it has.
+    ///
+    /// What this catches: an error result printed as its output, a live diff
+    /// printed as text instead of its counts, and — the one that matters — a
+    /// running call claiming `ok` before anything has happened.
+    #[test]
+    fn a_collapsed_detail_prefers_counts_then_the_outcome() {
+        let ok = ToolResultRef {
+            tool: "edit",
+            output: "Edited crates/sync/src/push.rs\nsecond line",
+            is_error: false,
+        };
+        assert_eq!(
+            collapsed_detail(Some(&ok), Some((4, 1))).as_deref(),
+            Some("+4 −1"),
+            "a live diff's counts beat its textual result"
+        );
+        let failed = ToolResultRef {
+            tool: "bash",
+            output: "error: no such test",
+            is_error: true,
+        };
+        assert_eq!(
+            collapsed_detail(Some(&failed), None).as_deref(),
+            Some("failed"),
+            "a failure beats the output's first line"
+        );
+        assert_eq!(
+            collapsed_detail(Some(&ok), None).as_deref(),
+            Some("Edited crates/sync/src/push.rs"),
+            "a resolved success shows the output's first line"
+        );
+        assert_eq!(
+            collapsed_detail(None, None),
+            None,
+            "a call with no result adds nothing — a running `bash` must not print ok"
+        );
+        let blank = ToolResultRef {
+            tool: "read",
+            output: "  \n",
+            is_error: false,
+        };
+        assert_eq!(
+            collapsed_detail(Some(&blank), None).as_deref(),
+            Some("ok"),
+            "a resolved result with no text still reports that it resolved"
+        );
+    }
+
+    /// D-49: which boxed rows collapse is decided by the tool as well as the
+    /// presentation.
+    ///
+    /// What this catches: a rule that collapses everything that is not a
+    /// `Line`. `presentation("task", true)` is `Card`, so the presentation
+    /// alone would collapse the subagent card — the row this view exists to
+    /// show at a glance. A pure table, so it fails without a frame.
+    #[test]
+    fn a_task_card_keeps_its_card_shape_in_compact_density() {
+        for (tool, presentation, expected) in [
+            ("bash", Presentation::Shell, true),
+            ("edit", Presentation::Card, true),
+            ("write", Presentation::Card, true),
+            ("task", Presentation::Card, false),
+            ("read", Presentation::Line, false),
+            ("grep", Presentation::Line, false),
+        ] {
+            assert_eq!(
+                collapses_in_compact(tool, presentation),
+                expected,
+                "{tool} as {presentation:?} must {} collapse in compact density",
+                if expected { "" } else { "not" }
+            );
+        }
     }
 
     /// `tool_target` prefers the keys a tool actually uses, in one stable order,
