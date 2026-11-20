@@ -189,7 +189,7 @@ Plans:
 - [x] 04-11-PLAN.md — A new session is idle by construction and by default (gap 2; introduced by plan 04-04)
 - [x] 04-12-PLAN.md — An accepted turn is marked active before it starts (gap 2)
 - [x] 04-13-PLAN.md — A restart heals sessions left mid-turn, and never a device-assigned one (gap 2)
-- [ ] 04-14-PLAN.md — Both invariants recorded, and the phase gate
+- [x] 04-14-PLAN.md — Both invariants recorded, and the phase gate
 **UI hint**: yes
 **Notes**: Correct the terminal height to the design's 168 (session) / 230 (editor) from today's 280 and record it. Ids must be salted by screen from this phase on — two mounted chat screens must not share a scroll offset or a composer focus. `FocusRequest { target, token }` replaces the single `focus_composer` bool; the global Cmd/Ctrl+Enter path becomes composer-scoped.
 
@@ -278,7 +278,7 @@ Phases execute in numeric order: 1 → 2 → 3 → 4 → 5 → 6 → 7 → 8 →
 | 1. Typography and design tokens | 8/8 | Complete    | 2026-11-17 |
 | 2. Routing, layout class and frame-test harness | 10/10 | Complete    | 2026-11-17 |
 | 3. Session transcript | 8/8 | Complete    | 2026-11-18 |
-| 4. Session interaction and shell | 13/14 | In Progress|  |
+| 4. Session interaction and shell | 14/14 | In Progress|  |
 | 5. Agent chat focus mode | 0/TBD | Not started | - |
 | 6. Settings | 0/TBD | Not started | - |
 | 7. First run | 0/TBD | Not started | - |

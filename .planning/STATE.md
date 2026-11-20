@@ -3,14 +3,14 @@ gsd_state_version: 1.0
 milestone: v1.0
 milestone_name: milestone
 status: executing
-stopped_at: Completed 04-13-PLAN.md
-last_updated: "2026-11-20T17:35:43.524Z"
+stopped_at: "Completed 04-14-PLAN.md (gate: 5 of 6 green; deny red on RUSTSEC-2026-0543)"
+last_updated: "2026-11-20T17:43:04.858Z"
 last_activity: 2026-11-20
 progress:
   total_phases: 9
-  completed_phases: 3
+  completed_phases: 4
   total_plans: 40
-  completed_plans: 39
+  completed_plans: 40
   percent: 33
 ---
 
@@ -38,8 +38,8 @@ See: .planning/PROJECT.md (updated 2026-11-16)
 ## Current Position
 
 Phase: 04 (Session interaction and shell) — EXECUTING
-Plan: 14 of 14 (04-13 complete; 04-14 is the phase gate)
-Status: Ready to execute
+Plan: 14 of 14 (all gap-closure plans executed; 04-14 ran the six-command gate)
+Status: Plans complete — awaiting phase verification. Gate: 5 of 6 green; `mbx deny check` red on RUSTSEC-2026-0543 (unmaintained `chrono`, pre-existing — see 04-14-SUMMARY.md).
 Last activity: 2026-11-20
 
 Progress: [████████▉░] 98%
@@ -76,6 +76,7 @@ Progress: [████████▉░] 98%
 | Phase 04 P11 | 3min | 2 tasks | 4 files |
 | Phase 04 P12 | 2min | 3 tasks | 2 files |
 | Phase 04 P13 | 12min | 2 tasks | 3 files |
+| Phase 04 P14 | 7min | 2 tasks | 3 files |
 
 ## Accumulated Context
 
@@ -103,6 +104,11 @@ Decisions are logged in PROJECT.md Key Decisions table. Recent decisions affecti
 - [Phase 04]: Plan 04-12: the api harness keeps state and store (not the database URL) and gains a settings hook; harness() and harness_with_web stay thin wrappers, and 04-13 adds database_url when its restart test builds a second AppState.
 - [Phase 04]: Plan 04-13: AppState::assemble runs PgStore::reset_orphaned_sessions before active_sessions and the broker exist, so every boot (init or from_store) heals active/waiting_for_permission/migrating server sessions to idle while device-assigned rows keep their status (UAT test 13).
 - [Phase 04]: Plan 04-13: the reset is inherent on PgStore and does not bump updated_at — a boot repair is not user-visible activity and would reorder stale conversations; no SessionUpdated is published for it because no client is connected at boot.
+- [Phase 04]: Plan 04-14: SessionStatus::Active's doc comment now reads 'a turn is in flight', as a comment-only change — derive set, #[default] and serde untouched, so no wire change and no protocol version bump (UAT test 13).
+- [Phase 04]: Plan 04-14: send_plan's doc names project_session_message_flow and an_accepted_turn_is_marked_active_before_it_runs and forbids narrowing the queue gate to streaming (T-04-31); its code is unchanged.
+- [Phase 04]: Plan 04-14: three docs/decisions.md entries record the idle-on-create invariant, the accepted-turn write and selecting-routes, each naming its code and its tests — test 13's gap was phase 4's (04-04), test 12's was pre-existing since spec phase 6.
+- [Phase 04]: Plan 04-14: the gate is 5 of 6 — mbx deny check fails RUSTSEC-2026-0543 (chrono unmaintained; Cargo.lock untouched since fda2c93, deny.toml since 6af4d84, tool only now installed); a chrono migration or a documented deny.toml ignore is escalated, not taken here.
+- [Phase 04]: Plan 04-14: mbx test --workspace is red in parallel only on the pre-existing executor-timeout flake (`bins/server/tests/executors.rs` plus the 1 ms lib unit test) and green serially — 715 passed, 0 failed, 54 targets; no assertion relaxed, no timeout widened.
 
 ### Pending Todos
 
@@ -125,6 +131,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-11-20T17:35:43.520Z
-Stopped at: Completed 04-13-PLAN.md
+Last session: 2026-11-20T17:43:04.855Z
+Stopped at: Completed 04-14-PLAN.md (gate: 5 of 6 green; deny red on RUSTSEC-2026-0543)
 Resume file: None
