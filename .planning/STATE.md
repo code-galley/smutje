@@ -3,14 +3,14 @@ gsd_state_version: 1.0
 milestone: v1.0
 milestone_name: milestone
 status: executing
-stopped_at: "Completed 04-14-PLAN.md (gate: 5 of 6 green; deny red on RUSTSEC-2026-0543)"
-last_updated: "2026-11-20T17:43:04.858Z"
+stopped_at: "Completed 04-15-PLAN.md — session model switch (gate: 6 of 6 green); awaiting the four remaining verification gaps"
+last_updated: "2026-11-20T20:39:35.051Z"
 last_activity: 2026-11-20
 progress:
   total_phases: 9
   completed_phases: 4
-  total_plans: 40
-  completed_plans: 40
+  total_plans: 41
+  completed_plans: 41
   percent: 33
 ---
 
@@ -38,8 +38,8 @@ See: .planning/PROJECT.md (updated 2026-11-16)
 ## Current Position
 
 Phase: 04 (Session interaction and shell) — EXECUTING
-Plan: 14 of 14 (all gap-closure plans executed; 04-14 ran the six-command gate)
-Status: Plans complete — awaiting phase verification. Gate: 5 of 6 green; `mbx deny check` red on RUSTSEC-2026-0543 (unmaintained `chrono`, pre-existing — see 04-14-SUMMARY.md).
+Plan: 15 of 15 (gap closure 04-10…04-14 plus the inserted 04-15 model switch)
+Status: Plans complete — awaiting phase verification. Gate: 6 of 6 green (the `chrono` advisory is now an id-scoped `deny.toml` ignore with a tracked migration). `04-VERIFICATION.md` still records 4 gaps; `SESSION-11` shipped in 04-15.
 Last activity: 2026-11-20
 
 Progress: [████████▉░] 98%
@@ -77,6 +77,7 @@ Progress: [████████▉░] 98%
 | Phase 04 P12 | 2min | 3 tasks | 2 files |
 | Phase 04 P13 | 12min | 2 tasks | 3 files |
 | Phase 04 P14 | 7min | 2 tasks | 3 files |
+| Phase 04 P15 | 35min | 2 tasks | 18 files |
 
 ## Accumulated Context
 
@@ -131,6 +132,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-11-20T17:43:04.855Z
-Stopped at: Completed 04-14-PLAN.md (gate: 5 of 6 green; deny red on RUSTSEC-2026-0543)
+Last session: 2026-11-20T20:39:35.051Z
+Stopped at: Completed 04-15-PLAN.md — the session model switch; gate 6 of 6 green; four verification gaps remain
 Resume file: None

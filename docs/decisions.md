@@ -2046,3 +2046,69 @@ closure.
 - **A future reader should not re-litigate this by deleting the ignore.** If the
   migration lands, remove the entry in the same commit that removes the last
   `chrono` dependency; until then `mbx deny check` passing is the intended state.
+
+## 2026-11-20 — The model is chosen on the session; a running turn keeps its own
+
+SESSION-05 / SESSION-11 / inserted plan 04-15. The composer's model button had
+shipped as a control that reported an action nobody handled, so the choice was
+between deleting the affordance the design names (`docs/ui-design.md` §4.1) or
+giving it the write path `ROADMAP.md`'s backlog already named
+(`PATCH /sessions/{id}`). This records the second.
+
+- **`sessions.model` is the one slot, and only a user writes it after
+  creation.** `SessionRepository::set_session_model` is its only post-creation
+  writer; the agent loop reads the row once per turn (`resolve_model_id` →
+  `pick_model_id`) and never writes it, so a model that happens to run cannot
+  overwrite a choice the user made.
+- **The switch applies to the next turn, never the running one.** `run_inner`
+  resolves the model once and reuses it for every step of that turn, and
+  `run_turn` reloads the session when the next turn starts. That is the whole
+  reason this needs no cancel route: changing the row mid-turn is inert until
+  the turn ends. The picker says so in its own words — “Model for the next
+  turn” — rather than leaving the user to infer it from a header that does not
+  change.
+- **The write goes through `ServerAgentStore`, like a status write.** A bare
+  `PgStore` write would leave every other controller's feed stale, which the
+  2026-11-20 status entry already made a rule. The row is authoritative and the
+  `SessionUpdated` append is best-effort (warned, not fatal), matching
+  `set_session_status`; the caller applies the returned row, so this controller
+  does not depend on its own echo.
+- **The body is double-optional: absent, `null` and a value are three different
+  requests.** `UpdateSessionRequest { model: Option<Option<String>> }` with a
+  local `double_option` deserializer: absent means “change nothing” (and the
+  handler answers 400 rather than pretending to have done something), `null`
+  clears back to the server default, a string sets it. A bare `Option<String>`
+  cannot express the middle case, and “back to the default” is a real choice:
+  the new-session dialog has offered it since 04-04.
+- **Membership in the reported model list is not enforced.** An unknown
+  `provider/model` is passed through, because `ProviderRegistry::resolve`
+  synthesizes metadata for it and OpenCode accepts arbitrary qualified ids —
+  validating here would invent a rule the provider layer does not have. Only
+  whitespace is rejected, after trimming.
+- **No protocol version bump.** `PROTOCOL_VERSION`'s own doc says added endpoints
+  and optional fields alone do not require one, and no existing shape changed.
+- **The selection is the session row; `last_model` is evidence, not the
+  selection.** The header, composer chip and status bar read `Session.model`
+  and print `server default` when it is `None`. `last_model` (the model of the
+  last `Usage` event) survives only in the agent message header as `last ran
+  …`, or `model not reported` when no turn has run. Before this, `last_model`
+  stood in for the selection, so a session cleared to the default kept
+  displaying the previous turn's model — a switch that visibly did nothing.
+- **The picker is anchored on the design's model button, and its rows ask for
+  the phone floor where they are drawn.** `ComposerAction` now carries the
+  button's rect, so the popup hangs off the affordance rather than a new one;
+  the rows are full-band, label-addressable, Tab-reachable and Space/Enter
+  activatable, and their height comes from `primitives::touch_min_size` — the
+  same reason `04-VERIFICATION.md` gap 1 exists, paid here instead of deferred.
+- **Pulling SESSION-11 forward is a recorded scope amendment, not an oversight.**
+  `ROADMAP.md`'s overview previously claimed no protocol or server work; it now
+  names this one exception, and the backlog keeps the agent half and the
+  `esc` interrupt. Leaving the lying button in place was the alternative, and
+  this milestone's rule is that a control the backend cannot answer renders as
+  an honest absence.
+
+Known limitation, recorded in
+`.planning/phases/04-session-interaction-and-shell/deferred-items.md` under
+04-15: `maybe_start`'s guard is narrower than the resolution chain, so clearing
+to “server default” on a server with no `SMUTJE_MODEL` stores the message and
+starts nothing — the deliberate rule from 2026-11-18, unchanged here.

@@ -33,6 +33,7 @@ Scope: `docs/ui-design.md` §8 steps 2, 3, 4 and 7, delivered as nine phases (ty
 - [x] **SESSION-07**: The stream sticks to the bottom only when already at the bottom, with a jump-to-latest affordance
 - [ ] **SESSION-08**: Context panel (Files / Diff / jj log / Todo) and bottom panel (Terminal / Problems) are resizable, collapsible and persisted per device class
 - [ ] **SESSION-09**: The session screen has a frame test over empty, mid-stream and permission-pending states in both themes and at phone width
+- [x] **SESSION-11**: User can change the model of an existing session from the session screen; it applies to the next turn, never to a turn already running, and persists on the session
 
 ### Agent chat focus mode (§4.2)
 
@@ -94,7 +95,7 @@ Deferred; tracked so they are not re-invented or faked.
 ### Session and chat
 
 - **SESSION-10**: `esc` interrupts the running turn — needs a cancel route and a cancelled status
-- **SESSION-11**: Mid-session model and agent switch — `agent`/`model` are create-only today
+- **SESSION-11 (agent half)**: Mid-session **agent** switch — `agent` is still create-only; the model half shipped in `04-15` through the same route
 - **CHAT-06**: Presence panel and carets for other participants — needs a presence channel
 
 ### Editor
@@ -147,6 +148,7 @@ The research's seven phases were split into nine at roadmap time (granularity `f
 | SESSION-07 | Phase 3 — Session transcript | Complete |
 | SESSION-08 | Phase 4 — Session interaction and shell | Pending |
 | SESSION-09 | Phase 4 — Session interaction and shell | Pending |
+| SESSION-11 | Phase 4 — Session interaction and shell (inserted 04-15) | Complete |
 | CHAT-01 | Phase 5 — Agent chat focus mode | Pending |
 | CHAT-02 | Phase 5 — Agent chat focus mode | Pending |
 | CHAT-03 | Phase 5 — Agent chat focus mode | Pending |

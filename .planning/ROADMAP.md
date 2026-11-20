@@ -3,7 +3,7 @@
 
 ## Overview
 
-Nine phases that finish `docs/ui-design.md` §8 steps 2, 3, 4 and 7 by composing an already-complete component library onto an already-complete event stream. Two phases buy the seams every screen depends on (a type scale that does not flatten, a complete colour set, one router, one diff model, one frame-test harness, an accessibility-carrying component contract); six phases rebuild or build the screens in dependency order (Session transcript, Session interaction, Agent chat, Settings, First run, Editor/terminal); one phase consolidates accessibility, reduced motion and the both-theme sweep. No protocol or server work: every screen composes events and endpoints that exist today, and anything the backend cannot answer renders as an honest absence rather than a control that lies.
+Nine phases that finish `docs/ui-design.md` §8 steps 2, 3, 4 and 7 by composing an already-complete component library onto an already-complete event stream. Two phases buy the seams every screen depends on (a type scale that does not flatten, a complete colour set, one router, one diff model, one frame-test harness, an accessibility-carrying component contract); six phases rebuild or build the screens in dependency order (Session transcript, Session interaction, Agent chat, Settings, First run, Editor/terminal); one phase consolidates accessibility, reduced motion and the both-theme sweep. No protocol or server work **except one inserted exception**: `04-15` adds the session-model write path, because the composer's model button already shipped as a control that reported an action nobody handled — an honest absence was not on offer without deleting the button. Every other screen composes events and endpoints that exist today, and anything the backend cannot answer renders as an honest absence rather than a control that lies.
 
 **Milestone:** UI contract — `docs/ui-design.md` §8 steps 2, 3, 4, 7. Brownfield client rebuild; foundation already shipped through spec phase 9.
 
@@ -150,14 +150,15 @@ Plans:
 **Goal**: The session screen becomes usable rather than readable — a user can answer a permission, send and queue a message, and arrange the panels they need.
 **Mode:** mvp
 **Depends on**: Phase 3
-**Requirements**: SESSION-04, SESSION-05, SESSION-08, SESSION-09
+**Requirements**: SESSION-04, SESSION-05, SESSION-08, SESSION-09, SESSION-11
 **Success Criteria** (what must be TRUE):
   1. A user answers a permission prompt inline; the resolved prompt shows who decided, and reloading the session's history keeps it answered rather than asking again.
   2. The composer sends on Enter, inserts a newline on Shift+Enter, offers `@` file mentions through a keyboard-navigable popup and `/` for client-local actions only, queues a message while the agent runs with its author shown, and keeps a draft per session.
   3. The context panel (Files / Diff / jj log / Todo) and the bottom panel (Terminal / Problems) resize, collapse, and come back at the same size after a restart on the same device class.
   4. The session screen draws in both themes at 1440×900 and at 390×844 with the composer above the status bar, and empty, mid-stream and permission-pending states all render legibly.
   5. At phone width every hit target still meets the minimum touch size and nothing overlaps the composer.
-**Plans**: 9/9 plans executed
+  6. A user can set the model for an existing session from the session screen; it applies to the next turn (never to a turn already running), persists on the session, and reaches every controller through `SessionUpdated`.
+**Plans**: 9/9 plans executed, plus gap closure 04-10…04-14 and the inserted 04-15
 Plans:
 **Wave 1**
 - [x] 04-01-PLAN.md — A permission answered inline settles its card: the fold, the component's four status arms, and one frame test that clicks and then finds no button
@@ -190,6 +191,9 @@ Plans:
 - [x] 04-12-PLAN.md — An accepted turn is marked active before it starts (gap 2)
 - [x] 04-13-PLAN.md — A restart heals sessions left mid-turn, and never a device-assigned one (gap 2)
 - [x] 04-14-PLAN.md — Both invariants recorded, and the phase gate
+
+**Inserted** *(user-requested, pulling `SESSION-11` forward from the v1.x backlog)*
+- [x] 04-15-PLAN.md — Set the model in a running session: the `PATCH /sessions/{id}` write path and the picker behind the composer's dead model button
 **UI hint**: yes
 **Notes**: Correct the terminal height to the design's 168 (session) / 230 (editor) from today's 280 and record it. Ids must be salted by screen from this phase on — two mounted chat screens must not share a scroll offset or a composer focus. `FocusRequest { target, token }` replaces the single `focus_composer` bool; the global Cmd/Ctrl+Enter path becomes composer-scoped.
 
@@ -278,7 +282,7 @@ Phases execute in numeric order: 1 → 2 → 3 → 4 → 5 → 6 → 7 → 8 →
 | 1. Typography and design tokens | 8/8 | Complete    | 2026-11-17 |
 | 2. Routing, layout class and frame-test harness | 10/10 | Complete    | 2026-11-17 |
 | 3. Session transcript | 8/8 | Complete    | 2026-11-18 |
-| 4. Session interaction and shell | 14/14 | In Progress|  |
+| 4. Session interaction and shell | 15/15 | In Progress|  |
 | 5. Agent chat focus mode | 0/TBD | Not started | - |
 | 6. Settings | 0/TBD | Not started | - |
 | 7. First run | 0/TBD | Not started | - |
@@ -289,7 +293,7 @@ Phases execute in numeric order: 1 → 2 → 3 → 4 → 5 → 6 → 7 → 8 →
 
 Not phases. Parked here so they are not re-invented or faked inside one.
 
-- **First v1.x protocol batch:** `esc` interrupt (cancel route + cancelled status), mid-session model/agent switch (`PATCH /sessions/{id}`), provider key-source field. Each is copy-edited out of this milestone instead.
+- **First v1.x protocol batch:** `esc` interrupt (cancel route + cancelled status), mid-session **agent** switch (the model half shipped in `04-15` via `PATCH /sessions/{id}`), provider key-source field. Each is copy-edited out of this milestone instead.
 - **Settings milestone:** Form/JSON toggle with schema validation, inline errors and scope provenance — needs a config API, a schema and a validator.
 - **Editor:** CRDT co-editing of open buffers.
 - **Mobile:** phone chat, phone diff review, phone executor switcher (§4.7–§4.9, after spec phase 10).

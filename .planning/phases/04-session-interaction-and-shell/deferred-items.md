@@ -45,3 +45,24 @@ Out-of-scope findings noticed while executing this phase's plans. Not fixed here
   `bins/client`. It does not belong in this gap closure. Tracked for its own
   phase; remove the `deny.toml` ignore in the same commit that drops the last
   `chrono` dependency.
+
+## 04-15
+
+- **`maybe_start`'s model guard is narrower than `resolve_model_id`'s chain.**
+  `bins/server/src/turn.rs:21` starts a turn only when `session.model` or
+  `settings.default_model` is set, while `pick_model_id`
+  (`crates/agent/src/run.rs`) also honours the agent definition's model and the
+  OpenCode config's `model`. On a server with no `SMUTJE_MODEL` but a
+  `config.model`, clearing a session back to "server default" from the new
+  picker stores the message and starts no turn — silently, by the deliberate
+  rule recorded in `docs/decisions.md` (2026-11-19, "`maybe_start` starts nothing
+  when the project has no model configured while the POST still succeeds"). Not
+  changed here: fixing it means resolving the same chain in two places (or
+  deleting the guard and letting `run_turn` report `NoModel` as a visible
+  `Agent error:` reply), which is a decision about that rule, not about this
+  picker.
+- **`Session.agent` still has the identical dead button.** `ComposerAction`
+  carries `pick_agent` (`ui/composer.rs:22`) and nothing consumes it, exactly as
+  `pick_model` did before this plan. The `PATCH` body is shaped so `agent` is an
+  additive field; it is deliberately not shipped here.
+
