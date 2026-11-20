@@ -214,7 +214,7 @@ Plans:
 **Plans**: 6 plans
 
 **Wave 1**
-- [ ] 05-01-PLAN.md — The route, one painter at two densities, the collapsed tool row, the exit pair and the shell chrome it must not paint
+- [ ] 05-01-PLAN.md — The route, one painter at two densities, the collapsed tool row, the exit pair, the shell chrome it must not paint and the live status line
 
 **Wave 2** *(blocked on Wave 1 completion)*
 - [ ] 05-02-PLAN.md — The 44 px header's one honest figure and the five-section sidebar, at desktop and stacked
@@ -227,7 +227,7 @@ Plans:
 - [ ] 05-05-PLAN.md — The phone floor walk over the focus route, the compressed header and the pinned composer
 
 **Wave 5** *(blocked on Wave 4 completion)*
-- [ ] 05-06-PLAN.md — The gate, the nine decisions (including the status line it deliberately does not ship) and the acceptance table
+- [ ] 05-06-PLAN.md — The gate, the nine decisions (including D-56, the status line and its honest source) and the acceptance table
 **UI hint**: yes
 **Notes**: This phase is a recomposition of Phase 3/4's exports, not new rendering. If it starts needing a second message walk, stop — that is the failure this phase exists to prevent.
 
