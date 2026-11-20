@@ -19,6 +19,13 @@ ignore = [
   { id = "RUSTSEC-2026-0370", reason = "zvariant via eframe/accesskit Linux at-spi; split zbus crate is maintained as part of zbus, no safe upgrade exposed" },
   { id = "RUSTSEC-2026-0371", reason = "zbus_names via eframe/accesskit Linux at-spi; split zbus crate is maintained as part of zbus, no safe upgrade exposed" },
   { id = "RUSTSEC-2026-0372", reason = "zvariant_derive via eframe/accesskit Linux at-spi; split zbus crate is maintained as part of zbus, no safe upgrade exposed" },
+  # Shipped, not dev-only: this one is real debt, accepted knowingly. `chrono`
+  # is unmaintained at every version, so there is no upgrade to take, and the
+  # replacement (jiff/time) changes the timestamp types in crates/protocol —
+  # a wire-format change that needs its own protocol-version bump and phase,
+  # not a ride-along on a UAT gap closure. Recorded in docs/decisions.md
+  # (2026-11-20) and .planning/phases/04-.../deferred-items.md.
+  { id = "RUSTSEC-2026-0543", reason = "chrono is unmaintained with no safe upgrade; replacement changes protocol wire types, tracked as its own phase in docs/decisions.md" },
 ]
 
 [licenses]

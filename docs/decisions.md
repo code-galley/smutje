@@ -2013,3 +2013,36 @@ call sites.
   session screen instead of the project screen. Nothing persists a route, so
   nothing contradicts it, and this bullet is where a later reader finds the
   decision rather than the diff.
+
+## 2026-11-20 — `chrono` stays, knowingly, with the migration tracked as its own phase
+
+Gate finding at the close of phase 04. `mbx deny check` fails advisories on
+RUSTSEC-2026-0543: `chrono 0.4.45` is unmaintained and **every** version is
+affected, so there is no safe upgrade to take. Accepted with a documented ignore
+rather than fixed here, because neither available remedy belongs in a UAT gap
+closure.
+
+- **This is the first `deny.toml` ignore that is not dev-only or GUI-transitive.**
+  The five entries above it are `testcontainers`' tar implementation and the
+  eframe/accesskit Linux at-spi split crates. `chrono` ships: it is a direct
+  dependency of `crates/protocol`, `crates/storage`, `crates/sync`,
+  `crates/agent`, `bins/server`, `bins/devcli` and `bins/client`. The ignore is
+  therefore debt with a name, not a formality, and this entry is why it is
+  visible.
+- **It was invisible until this gate.** `04-VALIDATION.md` records that
+  `cargo-deny` was not installed when phase 04 first closed, so the check had
+  never actually run. Every earlier "gate green" claim in this phase's history
+  predates the tool's availability; this is the first real advisory pass.
+- **The fix is a wire change, not a dependency bump.** Both recommended
+  alternatives (`jiff`, `time`) replace `chrono`'s `DateTime<Utc>` in
+  `crates/protocol`'s message and event types, which is additive-rule territory
+  under `AGENTS.md` and needs a protocol version bump plus a migration story for
+  already-stored timestamps and any client holding a cached session. That is a
+  phase, not a task.
+- **Unmaintained is not vulnerable.** The advisory carries no CVE and no unsafe
+  code claim; it is a maintenance signal. The risk accepted here is future
+  unpatched bugs in time arithmetic, which is why the migration is tracked rather
+  than dropped — see `.planning/phases/04-session-interaction-and-shell/deferred-items.md`.
+- **A future reader should not re-litigate this by deleting the ignore.** If the
+  migration lands, remove the entry in the same commit that removes the last
+  `chrono` dependency; until then `mbx deny check` passing is the intended state.

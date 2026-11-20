@@ -30,3 +30,18 @@ Out-of-scope findings noticed while executing this phase's plans. Not fixed here
   test-harness timing problem, not a session-status one, so it is recorded here
   rather than changed in this plan.
 
+
+## 04-14
+
+- **Migrate `chrono` → `jiff` or `time`** — RUSTSEC-2026-0543: `chrono 0.4.45`
+  is unmaintained and all versions are affected, so there is no upgrade. The
+  phase gate closes with a documented ignore in `deny.toml` and a decision entry
+  (`docs/decisions.md`, 2026-11-20), which is debt with a name rather than a
+  fix. Replacement is a protocol change: `chrono`'s `DateTime<Utc>` appears in
+  `crates/protocol`'s message and event types, so it needs a protocol version
+  bump (additive rule, `AGENTS.md`) plus a story for stored timestamps and
+  cached client sessions, across `crates/protocol`, `crates/storage`,
+  `crates/sync`, `crates/agent`, `bins/server`, `bins/devcli` and
+  `bins/client`. It does not belong in this gap closure. Tracked for its own
+  phase; remove the `deny.toml` ignore in the same commit that drops the last
+  `chrono` dependency.
