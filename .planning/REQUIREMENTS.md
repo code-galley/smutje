@@ -39,7 +39,7 @@ Scope: `docs/ui-design.md` §8 steps 2, 3, 4 and 7, delivered as nine phases (ty
 
 - [x] **CHAT-01**: Focus mode renders the same stream in a compact density, centred at 880 px under a 44 px header
 - [x] **CHAT-02**: The sidebar shows context usage, running-on facts and modified files; sections without backend truth say "not reported" instead of guessing
-- [ ] **CHAT-03**: Thinking blocks collapse automatically when the reply starts
+- [x] **CHAT-03**: Thinking blocks collapse automatically when the reply starts
 - [x] **CHAT-04**: Focus mode shares one renderer with the session view — there is no second stream implementation
 - [ ] **CHAT-05**: Focus mode has a frame test covering both sidebar populated and sidebar sparse
 
