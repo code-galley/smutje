@@ -1,15 +1,20 @@
 ---
-status: diagnosed
+status: resolved
 phase: 04-session-interaction-and-shell
 source: [04-01-SUMMARY.md, 04-02-SUMMARY.md, 04-03-SUMMARY.md, 04-04-SUMMARY.md, 04-05-SUMMARY.md, 04-06-SUMMARY.md, 04-07-SUMMARY.md, 04-08-SUMMARY.md, 04-09-SUMMARY.md, 04-VERIFICATION.md, 04-VALIDATION.md]
 started: 2026-11-20T00:00:00Z
-updated: 2026-11-20T09:39:00Z
+updated: 2026-11-20T18:55:00Z
 ---
 
 ## Current Test
 <!-- OVERWRITE each test - shows where we are -->
 
-[testing paused — 2 issues, 1 blocked]
+[session closed — both issues fixed and verified by test; not yet re-tested by hand]
+
+Gaps 12 and 13 were closed by plans 04-10 … 04-13 and verified in
+`04-VERIFICATION.md` (57/61 must-haves). The counts below record the session as it
+was run, not the state after the fix. Test 9 (browser/wasm) remains blocked on a
+build toolchain that is not installed — see the verification report.
 
 ## Tests
 
@@ -86,7 +91,7 @@ blocked: 1
 ## Gaps
 
 - truth: "Clicking Open on a conversation row opens that session"
-  status: failed
+  status: resolved
   reason: "User reported: the button does not react to my click. Reproduced: a synthetic click at the button's own AccessKit rect (1315,358 47x27) leaves the screen on Projects, while the sidebar row for the same session navigates. ui_main.rs:1056-1057 calls select_session but never router.go(Screen::Session); the sidebar path at 761-765 does both."
   severity: blocker
   test: 12
@@ -102,7 +107,7 @@ blocked: 1
   debug_session: .planning/debug/open-conversation-button-does-not-navigate.md
 
 - truth: "The first message to a new session is sent, not queued"
-  status: failed
+  status: resolved
   reason: "User reported: it says queued from dev when i send the message. A new session is created with status Active (crates/storage/migrations/0001_init.sql:38 DEFAULT 'active'; the protocol defines Active as 'the agent may run and the session accepts messages'), but send_plan (app.rs:113-118) reads Active as 'a turn is alive' and returns Queue. flush_ready refuses a live turn, so nothing ever starts a turn, no checkpoint arrives, and the first message stays queued forever. Only a session that has already finished a turn (Idle) can be sent to."
   severity: blocker
   test: 13

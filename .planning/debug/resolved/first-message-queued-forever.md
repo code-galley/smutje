@@ -1,8 +1,8 @@
 ---
-status: diagnosed
+status: resolved
 trigger: "it says queued from dev when i send the message"
 created: 2026-11-20T00:00:00Z
-updated: 2026-11-20T00:00:00Z
+updated: 2026-11-20T18:55:00Z
 goal: find_root_cause_only
 ---
 

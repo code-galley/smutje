@@ -1,8 +1,8 @@
 ---
-status: diagnosed
+status: resolved
 trigger: "the button does not react to my click (Open button on a CONVERSATIONS card in the project screen)"
 created: 2026-11-20T00:00:00Z
-updated: 2026-11-20T00:00:00Z
+updated: 2026-11-20T18:55:00Z
 ---
 
 ## Current Focus
