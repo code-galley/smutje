@@ -45,6 +45,24 @@ pub async fn maybe_start(state: &AppState, session: &Session) {
         }
     }
 
+    // An accepted turn is `Active` from this moment, not from the moment the
+    // agent loop starts: the spawned task loads config, builds the provider
+    // registry, initialises tooling, fetches sync state and creates a sandbox
+    // before `AgentLoop::run` writes the same status
+    // (`crates/agent/src/run.rs:131-136`). Across that window a client reads
+    // `Idle` and sends a second message, which this function then refuses
+    // (`active_sessions` above) and nothing re-reads.
+    if let Err(error) = state
+        .agent_store
+        .set_session_status(session_id, SessionStatus::Active)
+        .await
+    {
+        // Not fatal: `AgentLoop::run` writes it again before the first model
+        // call, and losing the message over a status write would be worse than
+        // a short idle window.
+        tracing::warn!(%session_id, %error, "failed to mark an accepted turn active");
+    }
+
     let state = state.clone();
     tokio::spawn(async move {
         if let Err(error) = run_turn(&state, session_id).await {
