@@ -12,9 +12,9 @@ use axum::{
 };
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
-use smutje_protocol::{EventPayload, SessionId, SessionStatus};
+use smutje_protocol::{DeviceCapabilities, EventPayload, Platform, SessionId, SessionStatus};
 use smutje_server::{Settings, build_app, state::AppState, turn};
-use smutje_storage::{PgStore, SessionRepository};
+use smutje_storage::{DeviceRepository, NewDevice, PgStore, SessionRepository};
 use testcontainers::ContainerAsync;
 use testcontainers::runners::AsyncRunner;
 use testcontainers_modules::postgres::Postgres;
@@ -26,6 +26,9 @@ struct Harness {
     app: Router,
     state: AppState,
     store: PgStore,
+    /// The database behind `store`, so a test can build a second `AppState`
+    /// over the same rows — that second construction is a process restart.
+    database_url: String,
     _container: Option<ContainerAsync<Postgres>>,
 }
 
@@ -69,7 +72,7 @@ async fn harness_with_settings(
             return None;
         }
     };
-    let mut settings = Settings::for_tests(url, TOKEN);
+    let mut settings = Settings::for_tests(url.clone(), TOKEN);
     settings.web_dir = web_dir;
     configure(&mut settings);
     let state = match AppState::from_store(store.clone(), settings).await {
@@ -83,6 +86,7 @@ async fn harness_with_settings(
         app: build_app(state.clone()),
         state,
         store,
+        database_url: url,
         _container: container,
     })
 }
@@ -446,6 +450,117 @@ async fn a_turn_moves_the_session_from_idle_to_active_and_back() {
     assert!(
         answered,
         "the turn must answer, not merely return to idle: {messages}"
+    );
+}
+
+/// A turn cannot survive a restart, so a session the previous process left
+/// mid-turn is unreachable — and the client queues on those statuses, which
+/// makes its composer silently stop sending (`04-UAT.md` test 13).
+///
+/// Building a second `AppState` over the same database **is** the restart:
+/// `active_sessions` and the broker's pending map start empty, and
+/// `AppState::assemble` is where the repair belongs.
+#[tokio::test]
+async fn a_restart_does_not_leave_a_server_session_busy() {
+    let Some(harness) = harness().await else {
+        return;
+    };
+
+    let (status, project) = call(
+        &harness.app,
+        Method::POST,
+        "/api/v1/projects",
+        Some(TOKEN),
+        Some(json!({ "name": "restart" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{project}");
+    let project_id = project["id"].as_str().unwrap().to_string();
+
+    let mut ids = Vec::new();
+    for title in ["active", "waiting", "migrating", "on-a-device"] {
+        let (status, created) = call(
+            &harness.app,
+            Method::POST,
+            "/api/v1/sessions",
+            Some(TOKEN),
+            Some(json!({ "project_id": project_id, "title": title })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{created}");
+        ids.push(
+            created["id"]
+                .as_str()
+                .unwrap()
+                .parse::<SessionId>()
+                .unwrap(),
+        );
+    }
+    let (active, waiting, migrating, on_device) = (ids[0], ids[1], ids[2], ids[3]);
+
+    harness
+        .store
+        .set_session_status(active, SessionStatus::Active)
+        .await
+        .unwrap();
+    harness
+        .store
+        .set_session_status(waiting, SessionStatus::WaitingForPermission)
+        .await
+        .unwrap();
+    harness
+        .store
+        .set_session_status(migrating, SessionStatus::Migrating)
+        .await
+        .unwrap();
+
+    let device = harness
+        .store
+        .create_device(
+            harness.state.dev_user.id,
+            NewDevice {
+                name: "executor".into(),
+                platform: Platform::Macos,
+                capabilities: DeviceCapabilities::desktop_executor(),
+            },
+        )
+        .await
+        .unwrap();
+    harness
+        .store
+        .set_session_executor(on_device, Some(device.id))
+        .await
+        .unwrap();
+    harness
+        .store
+        .set_session_status(on_device, SessionStatus::Active)
+        .await
+        .unwrap();
+
+    // The restart.
+    let settings = Settings::for_tests(harness.database_url.clone(), TOKEN);
+    let _restarted = AppState::from_store(harness.store.clone(), settings)
+        .await
+        .expect("the second boot must build state");
+
+    for (id, label) in [
+        (active, "active"),
+        (waiting, "waiting for permission"),
+        (migrating, "migrating"),
+    ] {
+        let session = harness.store.get_session(id).await.unwrap().unwrap();
+        assert_eq!(
+            session.status,
+            SessionStatus::Idle,
+            "a server-executed session left {label} by a restart must be idle"
+        );
+    }
+
+    let device_session = harness.store.get_session(on_device).await.unwrap().unwrap();
+    assert_eq!(
+        device_session.status,
+        SessionStatus::Active,
+        "a device owns its session's status; the server must not rewrite it"
     );
 }
 
