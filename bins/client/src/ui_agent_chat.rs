@@ -408,11 +408,11 @@ mod tests {
     /// What this catches: a header that grew to 60 px. A containment assertion
     /// (`band.contains(title)`) would pass for any header up to the band's own
     /// slack; asserting the title's centre against
-    /// `TOP_BAR + the central panel's inner margin + HEADER_HEIGHT / 2` fails by
+    /// `TOP_BAR + the central panel's inner margin + header height / 2` fails by
     /// 8 pt on a 60 px header. The title's centre *is* the band's centre because
-    /// the header body is `ui.horizontal` (vertically centred in the band), so a
-    /// switch to `horizontal_top` fails here — correctly, since the title would
-    /// no longer be centred.
+    /// the header body fills the band and centres its items in it —
+    /// `horizontal_centered`, not `horizontal`, which would sit the row at the
+    /// band's top.
     #[test]
     fn the_focus_header_is_exactly_44_px() {
         // §4.2's number restated here on purpose: a test whose expectation is
@@ -436,6 +436,90 @@ mod tests {
             "the header must be {DESIGN_HEADER} px tall (band top {band_top}, expected \
              title centre {expected}), measured {}",
             title.center().y
+        );
+    }
+
+    /// D-47: the focus route paints rows and names no row.
+    ///
+    /// `paint_item`/`tool_run_ui` are private to `ui_session`, so a second walk
+    /// would have to re-match `StreamItem` variants here; this scan is the alarm
+    /// for exactly that. The needles are built from fragments so this module —
+    /// which is inside the tree it reads — does not count itself.
+    #[test]
+    fn the_focus_route_matches_no_stream_item_variant() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("src")
+            .join("ui_agent_chat.rs");
+        let source = std::fs::read_to_string(&path).expect("read ui_agent_chat.rs");
+        for needle in [concat!("StreamItem", "::"), concat!("Part", "::")] {
+            assert!(
+                !source.contains(needle),
+                "{} must not paint a row itself: found {needle:?} — the item walk belongs to \
+                 ui_session::chat_items_ui (D-47)",
+                path.display()
+            );
+        }
+        assert!(
+            source.contains(concat!("chat_items_ui", "(")),
+            "the focus route must paint through ui_session::chat_items_ui"
+        );
+    }
+
+    /// D-44/D-27: the session header opens focus mode, Escape leaves the route
+    /// alone, and the breadcrumb is the only way back.
+    ///
+    /// Both widths, because the `FOCUS` control carries the 44 px phone floor
+    /// and a control that is present but unreachable at 390 would still satisfy
+    /// a desktop-only test. The palette entry (`PaletteActionKind::AgentChat`)
+    /// is the second entry point and is already covered by `ui_main::tests`; it
+    /// is named here rather than duplicated.
+    #[test]
+    fn focus_mode_opens_from_the_session_header_and_escape_does_not_close_it() {
+        for size in [DESKTOP, PHONE] {
+            let mut app = fixtures::mid_stream().app();
+            app.router.go(Screen::Session);
+            let mut harness = Harness::new(size, ThemeChoice::Dark);
+
+            let capture = harness.settle(|ui| app.frame_ui(ui));
+            let focus = capture.label_center("Focus mode").unwrap_or_else(|| {
+                panic!(
+                    "{}×{}: the session header carries no focus control: {:?}",
+                    size.x, size.y, capture.texts
+                )
+            });
+            harness.click(focus, |ui| app.frame_ui(ui));
+            assert_eq!(
+                app.router.screen(),
+                Screen::AgentChat,
+                "{}×{}: the header control must open focus mode",
+                size.x,
+                size.y
+            );
+
+            harness.press(egui::Key::Escape, |ui| app.frame_ui(ui));
+            assert_eq!(
+                app.router.screen(),
+                Screen::AgentChat,
+                "{}×{}: Escape must not close focus mode — it never navigates (D-27, D-44)",
+                size.x,
+                size.y
+            );
+        }
+
+        // The crumb before the current page is the session the route was opened
+        // from (`Router::crumb_target`), so it is the one exit.
+        let mut app = fixtures::mid_stream().app();
+        app.router.go(Screen::AgentChat);
+        let mut harness = Harness::new(DESKTOP, ThemeChoice::Dark);
+        let capture = harness.settle(|ui| app.frame_ui(ui));
+        let crumb = capture
+            .label_center("Fix sync push retries")
+            .unwrap_or_else(|| panic!("the session crumb is missing: {:?}", capture.texts));
+        harness.click(crumb, |ui| app.frame_ui(ui));
+        assert_eq!(
+            app.router.screen(),
+            Screen::Session,
+            "the breadcrumb is the only way back (D-25)"
         );
     }
 }

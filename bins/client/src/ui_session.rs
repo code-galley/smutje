@@ -8,6 +8,7 @@ use crate::{
     app::{ClientApp, FocusTarget},
     chat_stream::{ItemKey, MessageRef, Presentation, StreamItem, ToolRef, ToolResultRef},
     reducer::short_time,
+    router::Screen,
     task, theme,
     theme::Colors,
     theme::size,
@@ -317,6 +318,22 @@ impl ClientApp {
                     {
                         self.load_messages(session);
                     }
+                }
+                // D-44: the design's "reachable from the session view". The
+                // visible word is short because the phone header already
+                // carries two reconnect controls and a status chip; the
+                // accessible name is the full phrase, so the frame test and a
+                // screen reader both address it as one control.
+                let focus = ui.add(
+                    egui::Button::new("FOCUS")
+                        .small()
+                        .min_size(primitives::touch_min_size(ui)),
+                );
+                focus.widget_info(|| {
+                    egui::WidgetInfo::labeled(egui::Role::Button, true, "Focus mode")
+                });
+                if focus.clicked() {
+                    self.router.go(Screen::AgentChat);
                 }
                 primitives::status_chip(ui, status, &colors);
                 primitives::dot(
