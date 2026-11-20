@@ -11,3 +11,22 @@ Out-of-scope findings noticed while executing this phase's plans. Not fixed here
   passes). Pre-existing since `e60c0d1`; fixing it means either gating the
   helper with the same `cfg` or routing a browser call through it. Not related
   to SESSION-05, so it is recorded rather than changed in this plan.
+
+## 04-13
+
+- `bins/server/tests/executors.rs` — the suite is flaky under its own parallel
+  load: `harness()` sets `settings.executor_timeout = 10ms`, and
+  `LiveExecutor::is_stale` (`bins/server/src/executors.rs:47-51`) compares
+  `Utc::now()` against a `last_seen_at` written at registration. Any >10 ms gap
+  between `register` and the following assertion — one JSON round trip through
+  the router, with 16 testcontainers starting at once — reads `offline`.
+  Reproduced **without** this plan's changes: 2 of 3 runs of
+  `mbx test -p smutje-server --test executors` on the `dd7868c` tree failed,
+  naming `a_registered_executor_is_listed_and_can_take_a_session`
+  (`executors.rs:307`, `online` vs `offline`) and
+  `an_executor_cannot_write_to_a_session_it_does_not_own`; `--test-threads=1`
+  passes 16/16 on both trees. Fixing it
+  means a longer timeout in the executor harness or an injected clock; it is a
+  test-harness timing problem, not a session-status one, so it is recorded here
+  rather than changed in this plan.
+

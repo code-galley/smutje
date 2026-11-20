@@ -3,14 +3,14 @@ gsd_state_version: 1.0
 milestone: v1.0
 milestone_name: milestone
 status: executing
-stopped_at: Completed 04-12-PLAN.md
-last_updated: "2026-11-20T17:31:37.812Z"
+stopped_at: Completed 04-13-PLAN.md
+last_updated: "2026-11-20T17:35:43.524Z"
 last_activity: 2026-11-20
 progress:
   total_phases: 9
   completed_phases: 3
   total_plans: 40
-  completed_plans: 38
+  completed_plans: 39
   percent: 33
 ---
 
@@ -38,11 +38,11 @@ See: .planning/PROJECT.md (updated 2026-11-16)
 ## Current Position
 
 Phase: 04 (Session interaction and shell) — EXECUTING
-Plan: 4 of 14
+Plan: 14 of 14 (04-13 complete; 04-14 is the phase gate)
 Status: Ready to execute
 Last activity: 2026-11-20
 
-Progress: [░░░░░░░░░░] 0%
+Progress: [████████▉░] 98%
 
 ## Performance Metrics
 
@@ -75,6 +75,7 @@ Progress: [░░░░░░░░░░] 0%
 | Phase 04 P10 | 2min | 2 tasks | 2 files |
 | Phase 04 P11 | 3min | 2 tasks | 4 files |
 | Phase 04 P12 | 2min | 3 tasks | 2 files |
+| Phase 04 P13 | 12min | 2 tasks | 3 files |
 
 ## Accumulated Context
 
@@ -100,6 +101,8 @@ Decisions are logged in PROJECT.md Key Decisions table. Recent decisions affecti
 - [Phase 04]: Plan 04-11: the 0005 backfill and 04-13's reset_orphaned_sessions share one predicate (active/waiting_for_permission/migrating AND executor_device_id IS NULL), never touching updated_at, because a boot repair is not user-visible activity and a device owns its session's status.
 - [Phase 04]: Plan 04-12: maybe_start publishes Active through ServerAgentStore::set_session_status after active_sessions accepts and before the spawn, so an accepted turn is never observably idle; a failed write is logged, not fatal.
 - [Phase 04]: Plan 04-12: the api harness keeps state and store (not the database URL) and gains a settings hook; harness() and harness_with_web stay thin wrappers, and 04-13 adds database_url when its restart test builds a second AppState.
+- [Phase 04]: Plan 04-13: AppState::assemble runs PgStore::reset_orphaned_sessions before active_sessions and the broker exist, so every boot (init or from_store) heals active/waiting_for_permission/migrating server sessions to idle while device-assigned rows keep their status (UAT test 13).
+- [Phase 04]: Plan 04-13: the reset is inherent on PgStore and does not bump updated_at — a boot repair is not user-visible activity and would reorder stale conversations; no SessionUpdated is published for it because no client is connected at boot.
 
 ### Pending Todos
 
@@ -122,6 +125,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-11-20T17:31:37.809Z
-Stopped at: Completed 04-12-PLAN.md
+Last session: 2026-11-20T17:35:43.520Z
+Stopped at: Completed 04-13-PLAN.md
 Resume file: None
