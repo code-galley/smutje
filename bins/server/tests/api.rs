@@ -195,7 +195,7 @@ async fn project_session_message_flow() {
     .await;
     assert_eq!(status, StatusCode::CREATED, "{session}");
     let session_id = session["id"].as_str().unwrap().to_string();
-    assert_eq!(session["status"], "active");
+    assert_eq!(session["status"], "idle", "a new session has never run a turn");
 
     let uri = format!("/api/v1/sessions/{session_id}/messages");
     let (status, posted) = call(
@@ -215,6 +215,23 @@ async fn project_session_message_flow() {
     let (status, messages) = call(app, Method::GET, &uri, Some(TOKEN), None).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(messages["items"].as_array().unwrap().len(), 1);
+
+    // 04-UAT.md test 13: this harness configures no model, so `maybe_start`
+    // returns at `bins/server/src/turn.rs:21` and the POST starts no turn. The
+    // session must still read idle, because the client queues on anything else.
+    let (status, reloaded) = call(
+        app,
+        Method::GET,
+        &format!("/api/v1/sessions/{session_id}"),
+        Some(TOKEN),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        reloaded["status"], "idle",
+        "a turnless POST must not make the session look busy"
+    );
 
     let events_uri = format!("/api/v1/sessions/{session_id}/events");
     let (status, events) = call(app, Method::GET, &events_uri, Some(TOKEN), None).await;

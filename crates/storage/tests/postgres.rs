@@ -23,6 +23,7 @@ use uuid::Uuid;
 
 struct Harness {
     store: PgStore,
+    database_url: String,
     _container: Option<ContainerAsync<Postgres>>,
 }
 
@@ -64,6 +65,7 @@ async fn harness() -> Option<Harness> {
     assert!(store.ping().await);
     Some(Harness {
         store,
+        database_url: url,
         _container: container,
     })
 }
@@ -118,7 +120,11 @@ async fn projects_and_sessions_round_trip() {
         })
         .await
         .unwrap();
-    assert_eq!(session.status, SessionStatus::Active);
+    assert_eq!(
+        session.status,
+        SessionStatus::Idle,
+        "a session that has never run a turn is not busy"
+    );
     assert_eq!(session.project_id, project.id);
 
     let sessions = store.list_sessions(project.id).await.unwrap();
@@ -130,6 +136,65 @@ async fn projects_and_sessions_round_trip() {
         .await
         .unwrap();
     assert_eq!(idle.status, SessionStatus::Idle);
+}
+
+/// A fresh session is idle, and the column default says the same. The client
+/// queues on `Active` (`bins/client/src/app.rs:113`), so either half being
+/// wrong wedges the first message into a queue only a finished turn could
+/// flush (`04-UAT.md` test 13).
+#[tokio::test]
+async fn create_session_writes_idle_explicitly() {
+    let Some(harness) = harness().await else { return };
+    let store = &harness.store;
+    let user = seed_user(store).await;
+    let project = store
+        .create_project(
+            user,
+            NewProject {
+                name: "status".into(),
+                description: None,
+                sandbox_image: None,
+            },
+        )
+        .await
+        .unwrap();
+
+    let session = store
+        .create_session(NewSession {
+            project_id: project.id,
+            title: Some("fresh".into()),
+            agent: None,
+            model: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        session.status,
+        SessionStatus::Idle,
+        "create_session must write the status, not inherit a column default"
+    );
+
+    // Second half: a writer that omits the column must not fabricate a busy
+    // session either, which is what migration 0005 changes.
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .connect(&harness.database_url)
+        .await
+        .unwrap();
+    let raw = SessionId::from_uuid(Uuid::new_v4());
+    sqlx::query("INSERT INTO sessions (id, project_id, title) VALUES ($1, $2, $3)")
+        .bind(raw.as_uuid())
+        .bind(project.id.as_uuid())
+        .bind("defaulted")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let defaulted = store.get_session(raw).await.unwrap().unwrap();
+    assert_eq!(
+        defaulted.status,
+        SessionStatus::Idle,
+        "migrations/0005 must set the sessions.status default to idle"
+    );
 }
 
 #[tokio::test]
