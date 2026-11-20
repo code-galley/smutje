@@ -1,0 +1,120 @@
+{
+  "version": "1.0",
+  "timestamp": "2026-11-20T19:53:24.617Z",
+  "phase": "04",
+  "phase_name": "Session interaction and shell",
+  "phase_dir": ".planning/phases/04-session-interaction-and-shell",
+  "plan": 14,
+  "task": 2,
+  "total_tasks": 2,
+  "status": "paused",
+  "completed_tasks": [
+    {"id": 1, "name": "04-01 inline permission answers settle their card", "status": "done", "commit": "d45b1a9"},
+    {"id": 2, "name": "04-02 frame harness gains modifiers/text/drag/rects", "status": "done", "commit": "4e1181f"},
+    {"id": 3, "name": "04-03 composer keys and @// completions", "status": "done", "commit": "162a3f1"},
+    {"id": 4, "name": "04-04 one composer, per-session drafts, client queue", "status": "done", "commit": "73534c3"},
+    {"id": 5, "name": "04-05 FocusRequest and composer-scoped submit", "status": "done", "commit": "1269c4b"},
+    {"id": 6, "name": "04-06 per-class panel geometry and class-salted ids", "status": "done", "commit": "9248a17"},
+    {"id": 7, "name": "04-07 panels mount, remember size/collapse, honest Terminal|Problems", "status": "done", "commit": "c7f9fdd"},
+    {"id": 8, "name": "04-08 44 px phone floor from one theme step", "status": "done", "commit": "d13a870"},
+    {"id": 9, "name": "04-09 seven-state session matrix, nine decisions, gate", "status": "done", "commit": "ec96c44"},
+    {"id": 10, "name": "04-10 Open on a conversation row opens that session (UAT 12)", "status": "done", "commit": "9a53068"},
+    {"id": 11, "name": "04-11 a new session is idle by construction and by default (UAT 13)", "status": "done", "commit": "7c03800"},
+    {"id": 12, "name": "04-12 an accepted turn is marked active before it starts", "status": "done", "commit": "25543ad"},
+    {"id": 13, "name": "04-13 a restart heals sessions left mid-turn, never a device-assigned one", "status": "done", "commit": "2ee606d"},
+    {"id": 14, "name": "04-14 invariants recorded and the six-command phase gate", "status": "done", "commit": "18941ee"}
+  ],
+  "remaining_tasks": [
+    {
+      "id": 15,
+      "name": "VERIFICATION GAP 1 (blocker, ROADMAP SC5): phone touch floor on Files/Diff/jj/Editor — loop every_phone_hit_target_meets_the_touch_floor over all seven MobileTab variants with a per-tab non-vacuity floor, raise ui_context.rs:500 clickable_row(21.0) to primitives::touch_min_size, lift the five small_button uses (ui_context.rs:412/471/554/765) and ui_editor.rs:1085 to a 44 px control at phone width, then correct the test's doc comment (screen_tests.rs:1238-1249) and 04-VALIDATION.md's SESSION-09 row",
+      "status": "not_started"
+    },
+    {
+      "id": 16,
+      "name": "VERIFICATION GAP 2: gate write_back_panel_size (ui_main.rs:282-306) on the panel's own dragged()/drag_stopped() response instead of pointer.any_down() anywhere; add the clamp test (stored right width 760, window 900, one click anywhere, assert Persisted still 760); fix the false doc comment at 284-289 and the 2026-11-18 panel-geometry decisions entry",
+      "status": "not_started"
+    },
+    {
+      "id": 17,
+      "name": "VERIFICATION GAP 3: stop the POST-success arm (ui_session.rs:117-121) deleting the prompt the PermissionResolved event needs to title the card; add a test that drives poll_session with a ready successful POST first and folds the event in the following live.poll, asserting one settled card and no open prompt",
+      "status": "not_started"
+    },
+    {
+      "id": 18,
+      "name": "VERIFICATION GAP 4: arm awaiting_turn_until in the SendPlan::Queue branch (app.rs:700-716) — or on every accepted post — so a queue filled by the send_pending branch cannot hit flush_ready's idle fallback (app.rs:163-179); add the CR-03 double-Enter test",
+      "status": "not_started"
+    },
+    {
+      "id": 19,
+      "name": "Re-run /gsd-verify-work (or gsd-verifier) until 61/61, then flip SESSION-04/SESSION-08/SESSION-09 to Complete in .planning/REQUIREMENTS.md (lines 30/34/35 and table lines 144/148/149), mark Phase 4 complete in ROADMAP.md, then plan Phase 5 (CHAT-01..05)",
+      "status": "not_started"
+    }
+  ],
+  "blockers": [
+    {
+      "description": "UAT test 9 (browser/wasm pass) cannot run: the only bundle in the tree (bins/client/dist) was built 10 Nov, before phases 1-4, and neither trunk nor wasm-bindgen is installed to rebuild it (verified: `which trunk wasm-bindgen` → both not found). Testing the stale bundle would test the wrong code.",
+      "type": "human_action",
+      "workaround": "Build the two wasm32 crates headlessly via `mbx build -p smutje-client --target wasm32-unknown-unknown` (green), but the served bundle needs trunk or wasm-bindgen-cli installed first; leave UAT test 9 `blocked` and never record it as a pass."
+    },
+    {
+      "description": "RUSTSEC-2026-0543 (chrono 0.4.45 unmaintained, all versions affected). Accepted knowingly: deny.toml:28 carries an id-scoped ignore with a written reason and docs/decisions.md (2026-11-20) tracks the migration as its own phase. `mbx deny check` is green with the ignore (04-VERIFICATION.md 'What was run').",
+      "type": "technical",
+      "workaround": "Debt with a name, not a fix. The replacement (chrono → jiff or time) is a protocol change: DateTime<Utc> appears in crates/protocol message/event types, so it needs a version bump plus stored-timestamp and cached-client-session stories. Remove the deny.toml ignore in the same commit that drops the last chrono dependency."
+    },
+    {
+      "description": "`mbx test --workspace` is red in parallel on a pre-existing executor-timeout flake (bins/server/tests/executors.rs with a 10 ms harness timeout, plus the 1 ms lib unit test). Green serially: 715 passed, 0 failed, 54 targets.",
+      "type": "technical",
+      "workaround": "Report both forms; use `mbx test --workspace -- --test-threads=1` for a trustworthy gate. The real fix is a longer timeout in the executor harness or an injected clock (recorded in 04-deferred-items.md under 04-13)."
+    }
+  ],
+  "human_actions_pending": [
+    {
+      "action": "Install trunk or wasm-bindgen-cli, rebuild bins/client/dist, then run UAT test 9 (browser pass: sign in, open a session, stream a turn, queue a message, answer a permission, drag a panel — no missing glyphs, no console errors)",
+      "context": "The only recorded web bundle predates phases 1-4, so the browser half of every screen phase is unverified. UAT test 9 is `blocked` on this, and 04-VERIFICATION.md lists it under human_verification rather than a pass.",
+      "blocking": false
+    },
+    {
+      "action": "Decide whether to chase the two remaining races (gaps 3 and 4) now or accept them into Phase 5",
+      "context": "Neither reproduced in the UAT run (the event won 4/4). They are permitted interleavings with no test excluding them; gap 1 is deterministic and fails ROADMAP SC5 outright, so gap 1 must close first.",
+      "blocking": false
+    }
+  ],
+  "decisions": [
+    {
+      "decision": "A fresh session is idle, and `Active` means a turn is in flight",
+      "rationale": "create_session omitted status, so it took the schema default 'active', which every reader treats as 'in flight' — send_plan queued the first message forever. Fixed at the storage layer (explicit idle + migration 0005 default + backfill), because send_plan's queue-on-Active is load-bearing.",
+      "phase": "04"
+    },
+    {
+      "decision": "An accepted turn is marked Active before it is spawned",
+      "rationale": "maybe_start publishes Active through the store after active_sessions accepts and before tokio::spawn, so an accepted turn is never observably idle; a failed write is logged, not fatal.",
+      "phase": "04"
+    },
+    {
+      "decision": "A boot resets server-executed sessions left mid-turn, and never a device-assigned one",
+      "rationale": "AppState::assemble runs reset_orphaned_sessions before active_sessions and the broker exist; the predicate (active/waiting_for_permission/migrating AND executor_device_id IS NULL) is shared with the 0005 backfill and never bumps updated_at.",
+      "phase": "04"
+    },
+    {
+      "decision": "select_session writes Screen::Session as its first statement",
+      "rationale": "Screen is private to Router and Router::go is its only writer, so the Open button, palette row, new-session path and startup restore navigate from one writer — and placing the route after the already-selected early return leaves UAT test 12 broken.",
+      "phase": "04"
+    },
+    {
+      "decision": "chrono stays, knowingly, with the migration tracked as its own phase",
+      "rationale": "No safe upgrade exists and the replacement is a protocol wire change; an id-scoped deny.toml ignore with a written reason is honest debt and keeps the phase gate green.",
+      "phase": "04"
+    },
+    {
+      "decision": "Accept the phase at 57/61 must-haves rather than declare it done",
+      "rationale": "Four gaps remain: gap 1 deterministically fails ROADMAP SC5 (phone touch floor on four mounted tabs), gap 2 is a definite code fact (clamp written back on any pointer press), gaps 3-4 are races the code permits and no test excludes. Closing them is a new gap-closure wave, not a re-read of the old one.",
+      "phase": "04"
+    }
+  ],
+  "uncommitted_files": [
+    ".planning/config.json — modified by the GSD tooling (_auto_chain_active: false plus a dropped trailing newline); not part of this handoff, left uncommitted deliberately"
+  ],
+  "next_action": "Plan and execute a second gap-closure wave (04-15…04-18) against 04-VERIFICATION.md's four gaps, starting with gap 1: loop every_phone_hit_target_meets_the_touch_floor over all seven MobileTab variants, which will fail on Files/Diff/jj/Editor, then raise those rows and small_buttons to primitives::touch_min_size.",
+  "context_notes": "All 14 phase-4 plans are executed and committed; phase 4 is NOT verified. 04-VERIFICATION.md (2026-11-20T19:05:00Z) re-derived from the tree: 57/61 must-haves, status gaps_found, no regressions, both UAT blockers (tests 12 and 13) closed by construction and pinned by tests that fail if the fix is reordered. The four open gaps are all named with file:line artifacts in that report's <gaps> block — read it before planning, it is the spec for the next wave. Two UAT reports were moved to .planning/debug/resolved/. The deny gate is now green (the ignore landed in 0e9472f, after the 04-14 SUMMARY recorded it red), so the six-command gate should be 6/6 on a fresh run — re-run it in the closing plan rather than trusting the old table. Watch the parallel-test flake: use --test-threads=1. Bookkeeping debt: SESSION-04, SESSION-08 and SESSION-09 are still `[ ]`/Pending in .planning/REQUIREMENTS.md even though the code satisfies them; the verifier explicitly left that flip to the orchestrator, and it should happen only as the gaps close, not before. ROADMAP Phase 4 is still unchecked."
+}
