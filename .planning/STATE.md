@@ -132,6 +132,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-11-20T20:39:35.051Z
-Stopped at: Completed 04-15-PLAN.md — the session model switch; gate 6 of 6 green; four verification gaps remain
-Resume file: None
+Last session: 2026-11-20T21:40:00.000Z
+Stopped at: Session resumed. 04-15 (session model switch) is complete and committed (`3497530`, `b844f8b`); four verification gaps remain unplanned; an unplanned commit `1bf1e95` adds `bins/client/src/ui/cook.rs` (987 lines, never declared in `ui/mod.rs`, references `theme::BRAND_*` constants that do not exist, so it does not compile) plus an untracked `animation-sample/Cooking.dc.html`.
+Resume file: .planning/phases/04-session-interaction-and-shell/.continue-here.md

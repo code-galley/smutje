@@ -194,6 +194,9 @@ Plans:
 
 **Inserted** *(user-requested, pulling `SESSION-11` forward from the v1.x backlog)*
 - [x] 04-15-PLAN.md — Set the model in a running session: the `PATCH /sessions/{id}` write path and the picker behind the composer's dead model button
+
+**Gap closure, wave 2** *(from `04-VERIFICATION.md` — 4 remaining must-haves)*
+- [ ] 04-16-PLAN.md — The four verification gaps: the seven-tab phone floor, the panel write-back clamp gate, the permission event authority and the queue arm-and-hold
 **UI hint**: yes
 **Notes**: Correct the terminal height to the design's 168 (session) / 230 (editor) from today's 280 and record it. Ids must be salted by screen from this phase on — two mounted chat screens must not share a scroll offset or a composer focus. `FocusRequest { target, token }` replaces the single `focus_composer` bool; the global Cmd/Ctrl+Enter path becomes composer-scoped.
 

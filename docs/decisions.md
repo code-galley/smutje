@@ -1581,11 +1581,20 @@ last time, and making a collapse survive a restart.
   apply on a machine that had ever dragged a panel (research Pitfall 9). The
   eviction runs once, for every class and both roles, keyed by the same salt
   helpers the panels mount with.
-- **The write-back is gated on `pointer.any_down()` and a >0.5 pt difference.**
-  A clamped frame — a window too small for the panel, a panel mid-animation — is
-  not something the user chose, and persisting it would silently shrink the saved
-  layout (T-04-21). `dirty_persist` is set on every write, because
-  `persist_if_dirty` is the only path to disk.
+- **The write-back is gated on this panel's own splitter, a strictly-in-range
+  size, and a >0.5 pt difference.** A clamped frame — a window too small for the
+  panel, a panel mid-animation — is not something the user chose, and persisting
+  it would silently shrink the saved layout (T-04-21, corrected by 04-16 T2).
+  Only `dragged()` while the pointer holds the handle, or `drag_stopped()` on the
+  release frame egui recomputes the size on, lets a frame be saved; a press
+  anywhere else in the app cannot. `Panel::show` returns the body's response, not
+  the handle's, so `panel_resize_id` rebuilds the handle id from the same salt
+  the panel mounted with. An `observed` that is not strictly inside `size_range`
+  is refused as well, so a drag that ends clamped at the edge is not stored.
+  `dirty_persist` is set on every write, because `persist_if_dirty` is the only
+  path to disk. `ui_main::tests::a_click_on_a_clamped_panel_does_not_overwrite_the_stored_width`
+  pins the clamp case: 760 stored, a 900 px window, one click anywhere,
+  `Persisted` still 760.
 - **A panel's frame shrinks to its content, so the body must fill it.** `Frame::show`
   returns the content's rect, not the `max_rect`, so a short body collapsed the
   terminal panel to `size_range.min` (measured: 120 px) no matter what
@@ -2112,3 +2121,91 @@ Known limitation, recorded in
 04-15: `maybe_start`'s guard is narrower than the resolution chain, so clearing
 to “server default” on a server with no `SMUTJE_MODEL` stores the message and
 starts nothing — the deliberate rule from 2026-11-18, unchanged here.
+
+## 2026-11-20 — A permission is resolved by its event, never by its POST
+
+SESSION-04 / `04-VERIFICATION.md` gap 3 (plan 04-16/T3). The answer POST's
+success arm removed the prompt from `permissions`, but the reducer settles only
+a prompt it still finds there, and `poll_session` polls that POST before
+`live.poll` folds the event in the same frame — so the card could vanish one
+frame before the event that titles it. UAT saw the event win 4/4 times, which
+was the race being won, not the rule being enforced. The fix and its rule:
+
+- **`PermissionResolved` is the sole authority for a permission's resolution.**
+  The event moves the prompt into `resolved` with the decision, and the prompt
+  is the only thing that can title the settled card. Nothing else may delete it.
+- **The POST-success arm never deletes the prompt.** A 2xx is an acceptance, not
+  a resolution. `permission_answers` still prunes on the prompt leaving
+  `permissions`, but the event is now the only thing that removes it, so the
+  optimistic answer lives exactly as long as the open card.
+- **A lost event leaves the prompt open, not silently settled.** If the POST
+  succeeds and the `PermissionResolved` never arrives, the prompt stays on
+  screen with the user's own answer shown and no buttons. That is visible and
+  recoverable; synthesising a settled card from the POST would fabricate a
+  resolution the server never reported. A failed POST likewise removes nothing
+  and keeps its toast — it is the only signal that the answer never left.
+- **Pinned by `the_post_success_arm_leaves_the_prompt_for_the_event`**
+  (`bins/client/src/ui/screen_tests.rs`): it drives a ready successful POST
+  through `poll_session` first, then folds `PermissionResolved` through the same
+  `SessionState::apply_payload_json` call `live.poll` makes, and asserts exactly
+  one settled card carrying the decision, no open prompt, no answer button left,
+  and the settled card still titled by the prompt's original text. The older
+  `the_permission_answer_settles_the_card` keeps its job — the open-prompt click
+  and the frame's settled copy — and cannot see this ordering.
+
+## 2026-11-20 — A coverage walk measures a populated screen, per tab, by label
+
+SESSION-09 / plan 04-16 T1+T1b. The 44 px phone floor had been "verified" twice by
+a walk that visited two of seven tabs — and then, once it visited all seven, by a
+walk whose Diff tab mounted no diff at all. Both times the test's name claimed
+more than its body did.
+
+- **Every `MobileTab` variant, both themes, per-tab non-vacuity.** The walk
+  clicks each tab in the real strip (`click_phone_tab`; the strip is a horizontal
+  `ScrollArea` and only consumes a *horizontal* wheel delta — the earlier
+  vertical delta was a silent no-op, which is why `Terminal` looked unreachable)
+  and asserts the app actually switched, so a tab that fails to mount cannot
+  pass by contributing zero nodes.
+- **The screen is populated before it is measured.** A diff card with hunks, a jj
+  change and a reasoning block are seeded, because measuring an empty panel and
+  calling it covered is how the tab escaped twice. Presence is asserted by label
+  (`patch`, `Thinking`), not only by node count — a count cannot tell a diff card
+  from a reload button.
+
+- **The disclosures were already at the floor; the coverage was not.** Measured
+  before fixing: every `CollapsingHeader` (`patch` ×2, `Thinking`) is 44 px at
+  phone width because the phone theme sets `spacing.interact_size` and egui grows
+  the header to it. No `primitives::disclosure` helper was added, because adding
+  one would have been dead weight invented to fix a defect that did not exist.
+  The sub-floor controls that *did* exist were the hand-drawn rows and
+  `Button::small()` sites, each raised where it is drawn (file/dir rows 21 → 44,
+  the reload/open/close buttons 23 → 44, including the desktop-only
+  context-panel `×` fixed at the same drawing site).
+- **What the walk does not measure is written down.** Diff line rows are one
+  selectable label and reasoning prose lives inside its measured header, so
+  neither is a target; the test doc says so rather than implying blanket
+  coverage.
+
+## 2026-11-20 — Queueing is arm-and-hold: the first enqueue arms the turn deadline
+
+SESSION-05 / plan 04-16 T4. CR-03's double-Enter (send, then Enter again before
+the POST resolves) queued the second message with `armed_at` set but no
+`awaiting_turn_until`, so `flush_ready` saw `Idle` with no new checkpoint and the
+idle fallback posted into the turn the first POST had just started; `maybe_start`
+refused and the message was stored but never answered.
+
+- **One rule, at the line that implements it:** whoever *first fills* the queue
+  arms `awaiting_turn_until`, whichever arm of `send_plan` chose `Queue`. Later
+  enqueues inherit the guard instead of refreshing it, mirroring `armed_at`, so
+  the flush baseline cannot move under a running queue.
+- **The guard is a liveness bound, not a block.** `observe_session` clears it
+  when the turn goes live, and it expires on its own; the test proves both halves
+  — nothing posts on the `Idle` frame, and the message still flushes once the
+  turn's checkpoint arrives.
+- **The queue gate was not narrowed to `streaming`** (that is T-04-31), and
+  `send_plan`'s decisions are unchanged; only the arming moved.
+- **A second door stays open and is named:** the queued-send *failure* arm clears
+  the deadline on any `ApiError`, so an ambiguous failure (request delivered,
+  response lost) can retry into the turn that POST started. Recorded in
+  `deferred-items.md` under 04-16 rather than fixed here, because it is a second
+  site with its own reproduction.

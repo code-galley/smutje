@@ -66,3 +66,20 @@ Out-of-scope findings noticed while executing this phase's plans. Not fixed here
   `pick_model` did before this plan. The `PATCH` body is shaped so `agent` is an
   additive field; it is deliberately not shipped here.
 
+
+## 04-16
+
+- **The queued-send failure arm clears the awaiting-turn deadline on any
+  `ApiError`** (`bins/client/src/ui_session.rs`, the `poll_session` failure arm
+  around `:80-94`): it re-inserts the text and sets `awaiting_turn_until = None`.
+  That is right for a POST that never left, but an *ambiguous* failure — request
+  delivered, response lost or timed out — means the server may have accepted the
+  turn, and clearing the deadline lets the idle fallback retry the message into
+  the turn that POST started: CR-03's stranding shape through a second door. Not
+  fixed in 04-16 (it is a second site with its own reproduction), recorded so it
+  is not mistaken for closed by T4's test.
+- **The Queue branch arms only on the first enqueue**, by design (mirroring
+  `armed_at`): later enqueues inherit the guard from the first arm or from
+  `flush_ready`'s re-arm rather than refreshing it. Benign today because the
+  guard is a liveness bound that `observe_session` clears when a turn goes live;
+  a future change that re-arms per message must keep the baseline rule intact.
