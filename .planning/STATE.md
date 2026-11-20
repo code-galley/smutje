@@ -3,14 +3,14 @@ gsd_state_version: 1.0
 milestone: v1.0
 milestone_name: milestone
 status: executing
-stopped_at: Completed 05-04 (eight-pass focus sidebar matrix, re-based FOUND-10 floor, cross-route proofs); 05-05 next
-last_updated: "2026-11-20T23:23:49.887Z"
-last_activity: 2026-11-20
+stopped_at: Completed 05-05 (focus phone floor walk, header band, pinned composer, breadcrumb exit); 05-06 next
+last_updated: "2026-11-20T23:30:57.479Z"
+last_activity: 2026-11-21
 progress:
   total_phases: 9
   completed_phases: 4
   total_plans: 48
-  completed_plans: 46
+  completed_plans: 47
   percent: 33
 ---
 
@@ -33,16 +33,16 @@ progress:[███░░░░░░░] 33%
 See: .planning/PROJECT.md (updated 2026-11-16)
 
 **Core value:** Pick up the same session on any device and keep working — same conversation, same working copy, nothing lost in the handoff.
-**Current focus:** Phase 04 — Session interaction and shell
+**Current focus:** Phase 05 — Agent chat focus mode
 
 ## Current Position
 
-Phase: 05 (Agent chat focus mode) — EXECUTING (3 of 6 plans complete)
-Plan: 4 of 6 executed (05-01 route+density, 05-02 figure+sidebar, 05-03 thinking); 05-04 next
+Phase: 05 (Agent chat focus mode) — EXECUTING (5 of 6 plans complete)
+Plan: 5 of 6 executed (05-01 route+density, 05-02 figure+sidebar, 05-03 thinking, 05-04 sidebar matrix, 05-05 phone pass); 05-06 next
 Status: Ready to execute
-Last activity: 2026-11-20
+Last activity: 2026-11-21
 
-Progress: [████████░░] 90%
+Progress: [██████████] 98%
 
 ## Performance Metrics
 
@@ -82,6 +82,7 @@ Progress: [████████░░] 90%
 | Phase 05 P01 | 40min | 4 tasks | 5 files |
 | Phase 05 P02 | 65min | 3 tasks | 3 files |
 | Phase 05 P04 | 70min | 3 tasks | 2 files |
+| Phase 05 P05 | ~85min | 3 tasks | 1 files |
 
 ## Accumulated Context
 
@@ -123,6 +124,9 @@ Decisions are logged in PROJECT.md Key Decisions table. Recent decisions affecti
 - [Phase 05]: Plan 05-04: focus_populated appends an unanswered read call-4 after seed_live_diff, because seed_live_diff answers its own edit call-3 and would leave chat_stream::in_flight empty; the guard asserts both the last message's shape and in_flight's answer
 - [Phase 05]: Plan 05-04: the plan's composer test is named the_focus_route_composer_posts_through_the_session_composers_path, not the_focus_composer_…, because ui::discipline::no_retired_focus_bool_left forbids the retired identifier under src/ with an empty allowlist; its assertions are unchanged
 - [Phase 05]: Plan 05-04: FOUND-10's floor is measured from FirstRun and AgentChat lost its is_title_only exemption; the exemption list is now pinned by an assertion because is_title_only gives min = 1 and removing the exemption was otherwise invisible
+- [Phase 05]: Plan 05-05: the phone walk measures the collapsed row after scroll_page_to_show, because a culled row still answers rect_of with a layout rect above the viewport — and it is bounded from above by TOUCH_TARGET + P8 so a floor cannot pass a band that swallows the transcript
+- [Phase 05]: Plan 05-05: the pinned-composer test asserts the honest invariant (sheet and transcript move by the same delta = one ScrollArea; composer and header move by zero) instead of wheeling to a visibility that 05-04 measured as already true
+- [Phase 05]: Plan 05-05: frame_ui does not call handle_shortcuts (the Escape owner is eframe::App::ui), so the phone exit test drives app.handle_shortcuts explicitly; the plan's bare Escape press would have been vacuous
 
 ### Pending Todos
 
@@ -145,6 +149,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-11-20T23:23:49.883Z
-Stopped at: Completed 05-04 (eight-pass focus sidebar matrix, re-based FOUND-10 floor, cross-route proofs); 05-05 next
+Last session: 2026-11-20T23:30:53.092Z
+Stopped at: Completed 05-05 (focus phone floor walk, header band, pinned composer, breadcrumb exit); 05-06 next
 Resume file: None
