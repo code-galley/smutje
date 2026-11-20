@@ -1,0 +1,13 @@
+{
+  "agentId": "agent-p02-05-1794932066",
+  "pid": 1415779,
+  "plan": "02-05",
+  "worktreePath": "/home/caos/workspace/smutje/.claude/worktrees/agent-p02-05-1794932066",
+  "summaryPath": "/home/caos/workspace/smutje/.planning/phases/02-routing-layout-class-and-frame-test-harness/02-05-SUMMARY.md",
+  "logFile": "/home/caos/workspace/smutje/.claude/worktrees/agent-p02-05-1794932066.worker.log",
+  "startedAt": "2026-11-17T16:14:38.672Z",
+  "state": "complete",
+  "exitCode": 0,
+  "note": "",
+  "completedAt": "2026-11-17T16:24:57.820Z"
+}

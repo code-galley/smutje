@@ -1,0 +1,13 @@
+{
+  "agentId": "agent-p01-05-1794871278",
+  "pid": 128572,
+  "plan": "01-05",
+  "worktreePath": "/home/caos/workspace/smutje/.claude/worktrees/agent-p01-05-1794871278",
+  "summaryPath": "/home/caos/workspace/smutje/.planning/phases/01-typography-and-design-tokens/01-05-SUMMARY.md",
+  "logFile": "/home/caos/workspace/smutje/.claude/worktrees/agent-p01-05-1794871278.worker.log",
+  "startedAt": "2026-11-16T23:23:12.577Z",
+  "state": "complete",
+  "exitCode": 1,
+  "note": "executor hit provider session usage limit (ollama kimi-k3); partial work committed, worktree preserved",
+  "completedAt": "2026-11-17T08:31:19.787Z"
+}

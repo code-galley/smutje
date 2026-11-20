@@ -1,0 +1,13 @@
+{
+  "agentId": "agent-p01-06-1794905954",
+  "pid": 384426,
+  "plan": "01-06",
+  "worktreePath": "/home/caos/workspace/smutje/.claude/worktrees/agent-p01-06-1794905954",
+  "summaryPath": "/home/caos/workspace/smutje/.planning/phases/01-typography-and-design-tokens/01-06-SUMMARY.md",
+  "logFile": "/home/caos/workspace/smutje/.claude/worktrees/agent-p01-06-1794905954.worker.log",
+  "startedAt": "2026-11-17T09:04:10.495Z",
+  "state": "complete",
+  "exitCode": 0,
+  "note": "",
+  "completedAt": "2026-11-17T09:14:21.432Z"
+}
