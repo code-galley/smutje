@@ -1250,7 +1250,19 @@ mod tests {
                 size.y
             );
 
-            harness.press(egui::Key::Escape, |ui| app.frame_ui(ui));
+            // D-27/D-44: the Escape owner is `eframe::App::ui`
+            // (`app.rs:1222`), which the harness never enters, and
+            // `ClientApp::frame_ui` does not call `handle_shortcuts`. A press
+            // asserted through `frame_ui` alone would pass while no code read
+            // the key at all — the vacuous shape this test had before plan
+            // 05-06. The `handle_shortcuts(ui.ctx())` prologue is how
+            // `app.rs:1317` drives the same key, and
+            // `screen_tests::the_phone_exit_is_the_breadcrumb_only` uses it
+            // for the same reason.
+            harness.press(egui::Key::Escape, |ui| {
+                app.handle_shortcuts(ui.ctx());
+                app.frame_ui(ui);
+            });
             assert_eq!(
                 app.router.screen(),
                 Screen::AgentChat,
