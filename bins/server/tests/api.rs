@@ -195,7 +195,10 @@ async fn project_session_message_flow() {
     .await;
     assert_eq!(status, StatusCode::CREATED, "{session}");
     let session_id = session["id"].as_str().unwrap().to_string();
-    assert_eq!(session["status"], "idle", "a new session has never run a turn");
+    assert_eq!(
+        session["status"], "idle",
+        "a new session has never run a turn"
+    );
 
     let uri = format!("/api/v1/sessions/{session_id}/messages");
     let (status, posted) = call(

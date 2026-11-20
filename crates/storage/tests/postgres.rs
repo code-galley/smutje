@@ -144,7 +144,9 @@ async fn projects_and_sessions_round_trip() {
 /// flush (`04-UAT.md` test 13).
 #[tokio::test]
 async fn create_session_writes_idle_explicitly() {
-    let Some(harness) = harness().await else { return };
+    let Some(harness) = harness().await else {
+        return;
+    };
     let store = &harness.store;
     let user = seed_user(store).await;
     let project = store

@@ -378,15 +378,21 @@ impl SessionRepository for PgStore {
         }
 
         let title = new.title.unwrap_or_else(|| "New session".to_string());
+        // The status is written, never inherited: `Active` means "a turn is in
+        // flight" to every reader (the client queues on it, `send_plan` in
+        // `bins/client/src/app.rs`), so a fresh session must be `Idle` or its first
+        // message is queued into a flush that a never-run turn can never trigger
+        // (`04-UAT.md` test 13).
         let row = sqlx::query(
-            "INSERT INTO sessions (id, project_id, title, agent, model) \
-             VALUES ($1, $2, $3, $4, $5) \
+            "INSERT INTO sessions (id, project_id, title, status, agent, model) \
+             VALUES ($1, $2, $3, $4, $5, $6) \
              RETURNING id, project_id, title, status, executor_device_id, agent, model, \
                        created_at, updated_at",
         )
         .bind(Uuid::new_v4())
         .bind(new.project_id.as_uuid())
         .bind(title)
+        .bind(status_to_str(SessionStatus::Idle))
         .bind(new.agent)
         .bind(new.model)
         .fetch_one(&self.pool)
