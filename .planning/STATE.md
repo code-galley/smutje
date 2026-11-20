@@ -2,16 +2,16 @@
 gsd_state_version: 1.0
 milestone: v1.0
 milestone_name: milestone
-status: executing
-stopped_at: "Completed 04-15-PLAN.md — session model switch (gate: 6 of 6 green); awaiting the four remaining verification gaps"
-last_updated: "2026-11-20T20:39:35.051Z"
+status: phase_complete
+stopped_at: "Phase 04 verified 70/70 (human_needed only on the blocked browser pass); Phase 05 ready to plan"
+last_updated: "2026-11-20T22:15:00.000Z"
 last_activity: 2026-11-20
 progress:
   total_phases: 9
   completed_phases: 4
-  total_plans: 41
-  completed_plans: 41
-  percent: 33
+  total_plans: 42
+  completed_plans: 42
+  percent: 44
 ---
 
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
@@ -37,9 +37,9 @@ See: .planning/PROJECT.md (updated 2026-11-16)
 
 ## Current Position
 
-Phase: 04 (Session interaction and shell) — EXECUTING
-Plan: 15 of 15 (gap closure 04-10…04-14 plus the inserted 04-15 model switch)
-Status: Plans complete — awaiting phase verification. Gate: 6 of 6 green (the `chrono` advisory is now an id-scoped `deny.toml` ignore with a tracked migration). `04-VERIFICATION.md` still records 4 gaps; `SESSION-11` shipped in 04-15.
+Phase: 05 (Agent chat focus mode) — READY TO PLAN (04 complete 2026-11-20)
+Plan: 16 of 16 executed; re-verified 70/70 with no regressions
+Status: Phase 04 COMPLETE. `04-VERIFICATION.md` 70/70, status `human_needed` only because UAT test 9 (browser) is blocked on an uninstalled trunk/wasm-bindgen; the gate is 6/6 green (730 passed, 54 targets). SESSION-04/08/09 flipped to Complete.
 Last activity: 2026-11-20
 
 Progress: [████████▉░] 98%
@@ -78,6 +78,7 @@ Progress: [████████▉░] 98%
 | Phase 04 P13 | 12min | 2 tasks | 3 files |
 | Phase 04 P14 | 7min | 2 tasks | 3 files |
 | Phase 04 P15 | 35min | 2 tasks | 18 files |
+| Phase 04 P16 | 50min | 4 tasks | 10 files |
 
 ## Accumulated Context
 
@@ -133,5 +134,5 @@ Items acknowledged and deferred at milestone close, most recent first:
 ## Session Continuity
 
 Last session: 2026-11-20T21:40:00.000Z
-Stopped at: Session resumed. 04-15 (session model switch) is complete and committed (`3497530`, `b844f8b`); four verification gaps remain unplanned; an unplanned commit `1bf1e95` adds `bins/client/src/ui/cook.rs` (987 lines, never declared in `ui/mod.rs`, references `theme::BRAND_*` constants that do not exist, so it does not compile) plus an untracked `animation-sample/Cooking.dc.html`.
+Stopped at: Phase 04 verified 70/70 and marked complete (2026-11-20); SESSION-04/08/09 flipped. Next: Phase 05 (Agent chat focus mode) — no CONTEXT.md yet, so discuss before planning. Still unplanned: `1bf1e95` adds `bins/client/src/ui/cook.rs` (never declared in `ui/mod.rs`, references `theme::BRAND_*` constants that do not exist, so it does not compile) plus an untracked `animation-sample/Cooking.dc.html`.
 Resume file: .planning/phases/04-session-interaction-and-shell/.continue-here.md

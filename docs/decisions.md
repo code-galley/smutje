@@ -1743,11 +1743,15 @@ missing data was the booleans.
   the eviction the new field would look dead on any machine that had ever
   dragged a panel (research Pitfall 9). `ui_main.rs`'s `evict_panel_states` runs
   once, keyed by the same salt helpers the panels mount with.
-- **A write-back happens only while the pointer is down.** A clamped frame — a
+- **A write-back happens only on this panel's own drag.** A clamped frame — a
   window too small for the panel, a panel mid-animation — is not a size the user
-  chose, so `write_back_panel_size` gates on `pointer.any_down()` and a >0.5 pt
-  difference, and `dirty_persist` is what makes `persist_if_dirty` reach disk
-  (T-04-21; `ui::screen_tests::a_dragged_size_is_persisted_and_reopened`).
+  chose, so `write_back_panel_size` gates on the splitter's `dragged()` /
+  `drag_stopped()` response and on an `observed` size strictly inside
+  `size_range`, plus the >0.5 pt difference, and `dirty_persist` is what makes
+  `persist_if_dirty` reach disk (T-04-21; corrected by 04-16 T2 — the original
+  gate was `pointer.any_down()`, which could not tell a clamp from a click
+  anywhere in the window. See the 2026-11-20 entry and
+  `ui_main::tests::a_click_on_a_clamped_panel_does_not_overwrite_the_stored_width`).
 - **The collapse booleans are ours and are now persisted per class.** They were
   not persisted at all before; `PanelPrefs` carries `right_open` and
   `terminal_open`, and `ui::screen_tests::a_collapsed_panel_is_not_mounted`
