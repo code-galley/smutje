@@ -3,14 +3,14 @@ gsd_state_version: 1.0
 milestone: v1.0
 milestone_name: milestone
 status: executing
-stopped_at: Completed 04-11-PLAN.md
-last_updated: "2026-11-20T17:29:13.489Z"
+stopped_at: Completed 04-12-PLAN.md
+last_updated: "2026-11-20T17:31:37.812Z"
 last_activity: 2026-11-20
 progress:
   total_phases: 9
   completed_phases: 3
   total_plans: 40
-  completed_plans: 37
+  completed_plans: 38
   percent: 33
 ---
 
@@ -38,7 +38,7 @@ See: .planning/PROJECT.md (updated 2026-11-16)
 ## Current Position
 
 Phase: 04 (Session interaction and shell) — EXECUTING
-Plan: 3 of 14
+Plan: 4 of 14
 Status: Ready to execute
 Last activity: 2026-11-20
 
@@ -74,6 +74,7 @@ Progress: [░░░░░░░░░░] 0%
 | Phase 01 P02 | 4min | 2 tasks | 12 files |
 | Phase 04 P10 | 2min | 2 tasks | 2 files |
 | Phase 04 P11 | 3min | 2 tasks | 4 files |
+| Phase 04 P12 | 2min | 3 tasks | 2 files |
 
 ## Accumulated Context
 
@@ -97,6 +98,8 @@ Decisions are logged in PROJECT.md Key Decisions table. Recent decisions affecti
 - [Phase 04]: Plan 04-10: a startup restore that selects the last session now lands on the session screen instead of the project screen — accepted; the decision entry for 04-14 records it.
 - [Phase 04]: Plan 04-11: create_session writes status explicitly and migration 0005 defaults sessions.status to idle — the fix belongs in storage, not the client, because send_plan's queue on Active is load-bearing (UAT test 13).
 - [Phase 04]: Plan 04-11: the 0005 backfill and 04-13's reset_orphaned_sessions share one predicate (active/waiting_for_permission/migrating AND executor_device_id IS NULL), never touching updated_at, because a boot repair is not user-visible activity and a device owns its session's status.
+- [Phase 04]: Plan 04-12: maybe_start publishes Active through ServerAgentStore::set_session_status after active_sessions accepts and before the spawn, so an accepted turn is never observably idle; a failed write is logged, not fatal.
+- [Phase 04]: Plan 04-12: the api harness keeps state and store (not the database URL) and gains a settings hook; harness() and harness_with_web stay thin wrappers, and 04-13 adds database_url when its restart test builds a second AppState.
 
 ### Pending Todos
 
@@ -119,6 +122,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-11-20T17:29:13.486Z
-Stopped at: Completed 04-11-PLAN.md
+Last session: 2026-11-20T17:31:37.809Z
+Stopped at: Completed 04-12-PLAN.md
 Resume file: None

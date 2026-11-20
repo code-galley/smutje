@@ -187,7 +187,7 @@ Plans:
 **Gap closure** *(from `04-UAT.md` — 2 blockers, tests 12 and 13)*
 - [x] 04-10-PLAN.md — Open on a conversation row opens that session (gap 1; pre-existing since spec phase 6, `6af4d84`)
 - [x] 04-11-PLAN.md — A new session is idle by construction and by default (gap 2; introduced by plan 04-04)
-- [ ] 04-12-PLAN.md — An accepted turn is marked active before it starts (gap 2)
+- [x] 04-12-PLAN.md — An accepted turn is marked active before it starts (gap 2)
 - [ ] 04-13-PLAN.md — A restart heals sessions left mid-turn, and never a device-assigned one (gap 2)
 - [ ] 04-14-PLAN.md — Both invariants recorded, and the phase gate
 **UI hint**: yes
