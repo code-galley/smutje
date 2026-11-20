@@ -874,7 +874,7 @@ impl ClientApp {
                         });
                 }
             },
-            StreamItem::Thinking { message, text, .. } => {
+            StreamItem::Thinking { key, message, text } => {
                 if starts_message {
                     self.agent_header(ui, message, colors);
                 }
@@ -886,13 +886,30 @@ impl ClientApp {
                     );
                     return;
                 }
-                // A block the model is still writing starts open; one that is
-                // finished starts collapsed, and `default_open` only applies the
-                // first time the header exists, so a user's own expansion is
-                // never overridden.
-                crate::ui::thinking_block::ThinkingBlock::new(text)
-                    .open(is_last_item && self.session.is_streaming())
+                // D-53: the automatic rule is evaluated every frame — the answer
+                // starting is `is_last_item` going false or `streaming` going
+                // false, and a one-shot default would miss both. The person's own
+                // choice, when there is one, is an absolute id keyed by the part
+                // id (D-39), so it survives scrolling, a commit and a session
+                // switch, and dies with the process (never persisted).
+                let automatic = is_last_item && self.session.is_streaming();
+                // Absolute, not `ui.make_persistent_id`: that id is salted by the
+                // route's `push_id(screen)`, and D-53 says the choice survives a
+                // session switch — focus mode is a different route. (`Id::new` is
+                // deprecated in egui 0.37 and is literally `Id::unique`.)
+                let open_id = egui::Id::unique(("thinking-open", key));
+                let user = ui.data(|data| data.get_temp::<bool>(open_id));
+                let open = crate::ui::thinking_block::thinking_open(user, automatic);
+                let header = crate::ui::thinking_block::ThinkingBlock::new(text)
+                    .open(open)
                     .show(ui, colors);
+                if header.clicked() {
+                    // Store the result of what was painted, inverted: the first
+                    // click on an auto-opened block must close it rather than be
+                    // swallowed. Never written to `self.persisted` — egui temp
+                    // storage is D-53's lifetime, and a relaunch starts collapsed.
+                    ui.data_mut(|data| data.insert_temp(open_id, !open));
+                }
             }
             StreamItem::ToolRun {
                 message,
