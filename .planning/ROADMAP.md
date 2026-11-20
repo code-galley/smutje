@@ -214,7 +214,7 @@ Plans:
 **Plans**: 6 plans
 
 **Wave 1**
-- [ ] 05-01-PLAN.md — The route, one painter at two densities, the collapsed tool row, the exit pair, the shell chrome it must not paint and the live status line
+- [x] 05-01-PLAN.md — The route, one painter at two densities, the collapsed tool row, the exit pair, the shell chrome it must not paint and the live status line
 
 **Wave 2** *(blocked on Wave 1 completion)*
 - [ ] 05-02-PLAN.md — The 44 px header's one honest figure and the five-section sidebar, at desktop and stacked
@@ -302,7 +302,7 @@ Phases execute in numeric order: 1 → 2 → 3 → 4 → 5 → 6 → 7 → 8 →
 | 2. Routing, layout class and frame-test harness | 10/10 | Complete    | 2026-11-17 |
 | 3. Session transcript | 8/8 | Complete    | 2026-11-18 |
 | 4. Session interaction and shell | 16/16 | Complete    | 2026-11-20 |
-| 5. Agent chat focus mode | 0/TBD | Not started | - |
+| 5. Agent chat focus mode | 1/6 | In Progress|  |
 | 6. Settings | 0/TBD | Not started | - |
 | 7. First run | 0/TBD | Not started | - |
 | 8. Editor and terminal | 0/TBD | Not started | - |

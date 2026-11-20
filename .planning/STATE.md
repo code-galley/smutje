@@ -3,14 +3,14 @@ gsd_state_version: 1.0
 milestone: v1.0
 milestone_name: milestone
 status: executing
-stopped_at: "Phase 5 planned: 6 plans, checker PASS (ready to execute); D-56 (in-flight status line) added after discussion"
-last_updated: "2026-11-20T22:56:49.249Z"
+stopped_at: Completed 05-01 (focus route, density, entry/exit, panel drop, in-flight status line); wave 2 next
+last_updated: "2026-11-20T23:08:10.889Z"
 last_activity: 2026-11-20
 progress:
   total_phases: 9
   completed_phases: 4
   total_plans: 48
-  completed_plans: 42
+  completed_plans: 43
   percent: 33
 ---
 
@@ -37,12 +37,12 @@ See: .planning/PROJECT.md (updated 2026-11-16)
 
 ## Current Position
 
-Phase: 05 (Agent chat focus mode) — READY TO PLAN (04 complete 2026-11-20)
-Plan: 16 of 16 executed; re-verified 70/70 with no regressions
-Status: Phase 04 COMPLETE. `04-VERIFICATION.md` 70/70, status `human_needed` only because UAT test 9 (browser) is blocked on an uninstalled trunk/wasm-bindgen; the gate is 6/6 green (730 passed, 54 targets). SESSION-04/08/09 flipped to Complete.
+Phase: 05 (Agent chat focus mode) — EXECUTING (plan 1 of 6 complete)
+Plan: 01 of 6 executed (`.planning/phases/05-agent-chat-focus-mode/05-01-SUMMARY.md`)
+Status: Plan 05-01 complete — the focus route, Density, the session-header entry point, the shell-panel drop and the in-flight status line all ship with their frame tests. Next: wave 2 (05-02 sidebar, 05-03 thinking auto-collapse) against this route.
 Last activity: 2026-11-20
 
-Progress: [████████▉░] 98%
+Progress: [████████░░] 90%
 
 ## Performance Metrics
 
@@ -79,6 +79,7 @@ Progress: [████████▉░] 98%
 | Phase 04 P14 | 7min | 2 tasks | 3 files |
 | Phase 04 P15 | 35min | 2 tasks | 18 files |
 | Phase 04 P16 | 50min | 4 tasks | 10 files |
+| Phase 05 P01 | 40min | 4 tasks | 5 files |
 
 ## Accumulated Context
 
@@ -111,6 +112,10 @@ Decisions are logged in PROJECT.md Key Decisions table. Recent decisions affecti
 - [Phase 04]: Plan 04-14: three docs/decisions.md entries record the idle-on-create invariant, the accepted-turn write and selecting-routes, each naming its code and its tests — test 13's gap was phase 4's (04-04), test 12's was pre-existing since spec phase 6.
 - [Phase 04]: Plan 04-14: the gate is 5 of 6 — mbx deny check fails RUSTSEC-2026-0543 (chrono unmaintained; Cargo.lock untouched since fda2c93, deny.toml since 6af4d84, tool only now installed); a chrono migration or a documented deny.toml ignore is escalated, not taken here.
 - [Phase 04]: Plan 04-14: mbx test --workspace is red in parallel only on the pre-existing executor-timeout flake (`bins/server/tests/executors.rs` plus the 1 ms lib unit test) and green serially — 715 passed, 0 failed, 54 targets; no assertion relaxed, no timeout widened.
+- [Phase 05]: Plan 05-01: Density threads as a Copy enum argument with Roomy as the default, so the session screen's pixels do not move while focus mode passes Compact through the same painter (D-30, D-47).
+- [Phase 05]: Plan 05-01: the collapsed row's open state lives in egui temp memory under Id::unique(("focus-row-open", ItemKey)); Id::new is deprecated in egui 0.37 and a route-salted id would key two routes' rows apart (D-50).
+- [Phase 05]: Plan 05-01: the focus header body is horizontal_centered, not horizontal — egui 0.37's horizontal allocates only interact_size.y (24 pt) and sits at the band's top, which measured 13 pt off the 44 px band.
+- [Phase 05]: Plan 05-01: the D-47 source scan reads ui_agent_chat.rs's production half (before #[cfg(test)]), because this plan's own frame tests must construct Part variants to reach a frame; a second walk would live in the production half.
 
 ### Pending Todos
 
@@ -133,6 +138,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-11-20T22:56:49.245Z
-Stopped at: Phase 5 planned: 6 plans, checker PASS (ready to execute); D-56 (in-flight status line) added after discussion
-Resume file: .planning/phases/05-agent-chat-focus-mode/05-CONTEXT.md
+Last session: 2026-11-20T23:08:10.886Z
+Stopped at: Completed 05-01 (focus route, density, entry/exit, panel drop, in-flight status line); wave 2 next
+Resume file: None

@@ -37,10 +37,10 @@ Scope: `docs/ui-design.md` §8 steps 2, 3, 4 and 7, delivered as nine phases (ty
 
 ### Agent chat focus mode (§4.2)
 
-- [ ] **CHAT-01**: Focus mode renders the same stream in a compact density, centred at 880 px under a 44 px header
+- [x] **CHAT-01**: Focus mode renders the same stream in a compact density, centred at 880 px under a 44 px header
 - [ ] **CHAT-02**: The sidebar shows context usage, running-on facts and modified files; sections without backend truth say "not reported" instead of guessing
 - [ ] **CHAT-03**: Thinking blocks collapse automatically when the reply starts
-- [ ] **CHAT-04**: Focus mode shares one renderer with the session view — there is no second stream implementation
+- [x] **CHAT-04**: Focus mode shares one renderer with the session view — there is no second stream implementation
 - [ ] **CHAT-05**: Focus mode has a frame test covering both sidebar populated and sidebar sparse
 
 ### Settings (§4.5)
@@ -149,10 +149,10 @@ The research's seven phases were split into nine at roadmap time (granularity `f
 | SESSION-08 | Phase 4 — Session interaction and shell | Complete |
 | SESSION-09 | Phase 4 — Session interaction and shell | Complete |
 | SESSION-11 | Phase 4 — Session interaction and shell (inserted 04-15) | Complete |
-| CHAT-01 | Phase 5 — Agent chat focus mode | Pending |
+| CHAT-01 | Phase 5 — Agent chat focus mode | Complete |
 | CHAT-02 | Phase 5 — Agent chat focus mode | Pending |
 | CHAT-03 | Phase 5 — Agent chat focus mode | Pending |
-| CHAT-04 | Phase 5 — Agent chat focus mode | Pending |
+| CHAT-04 | Phase 5 — Agent chat focus mode | Complete |
 | CHAT-05 | Phase 5 — Agent chat focus mode | Pending |
 | SETTINGS-01 | Phase 6 — Settings | Pending |
 | SETTINGS-02 | Phase 6 — Settings | Pending |
