@@ -39,6 +39,14 @@ impl ClientApp {
         let colors = theme::colors(&ctx);
         let layout = LayoutClass::from_width(ctx.viewport_rect().width());
         let compact = layout != LayoutClass::Desktop;
+        // D-24: a full-screen destination replaces the whole body, and focus
+        // mode is one. Its surrounding shell panels are dropped for that route
+        // — and so is every control that would fire a flag for a panel the
+        // route does not mount (`top_bar_buttons`, the phone tab bar and the
+        // compact context strip each read the route for the same reason).
+        // `the_focus_column_is_clamped_and_centred` fails if the left panel
+        // survives, because the column's centre would move by its width.
+        let full_screen = self.router.screen() == Screen::AgentChat;
 
         // First frame only. eframe writes the whole egui `Memory` to disk every
         // 30 s and reloads it, so a `PanelState` from an earlier run — or from
@@ -59,12 +67,17 @@ impl ClientApp {
             .show(ui, |ui| self.top_bar(ui, layout));
 
         if layout == LayoutClass::Phone {
-            Panel::bottom("smutje-mobile-tabs")
-                // One touch target plus the inset that clears the home
-                // indicator.
-                .exact_size(size::TOUCH_TARGET + space::P24)
-                .frame(mobile_tab_frame(&colors))
-                .show(ui, |ui| self.mobile_tabs(ui));
+            if !full_screen {
+                // The tab bar chooses between the session's panels. Focus mode
+                // mounts none of them and its way back is the breadcrumb (D-25),
+                // so the bar is dropped rather than left selecting nothing.
+                Panel::bottom("smutje-mobile-tabs")
+                    // One touch target plus the inset that clears the home
+                    // indicator.
+                    .exact_size(size::TOUCH_TARGET + space::P24)
+                    .frame(mobile_tab_frame(&colors))
+                    .show(ui, |ui| self.mobile_tabs(ui));
+            }
             Panel::bottom("smutje-status")
                 // §2.3's 30 px status bar is the desktop's; the phone's carries
                 // the executor pill, and a 30 px bar cannot host a 44 px
@@ -108,7 +121,9 @@ impl ClientApp {
 
         // Identical in both classes: Compact drops exactly one thing, which is
         // the context panel inlined into the row (D-29).
-        if self.left_open {
+        // Focus mode owns the whole body (D-24), so none of the three mounts
+        // below run for it — see `full_screen`.
+        if self.left_open && !full_screen {
             Panel::left("smutje-left")
                 .default_size(size::SIDEBAR)
                 .size_range(190.0..=380.0)
@@ -116,7 +131,7 @@ impl ClientApp {
                 .frame(sidebar::frame(&colors))
                 .show(ui, |ui| self.sidebar(ui));
         }
-        if !compact && self.right_open {
+        if !compact && self.right_open && !full_screen {
             // The size comes from `Persisted` for the class in force. `Panel`
             // still keeps its own `PanelState` per run; `Persisted` is the
             // truth across restarts and the class is part of the id salt, so
@@ -144,8 +159,9 @@ impl ClientApp {
         }
         // The terminal panel keeps its size and its `TERM` button at Compact:
         // dropping it there would leave the button toggling nothing. Only Phone
-        // drops it, because the mobile tab bar already offers `Terminal`.
-        if self.terminal.open {
+        // drops it, because the mobile tab bar already offers `Terminal` —
+        // and focus mode, which mounts no panels at all (`full_screen`).
+        if self.terminal.open && !full_screen {
             // The role is part of the salt, not of the runtime default: §2.3
             // gives the session's terminal 168 and the editor's 230, and the
             // salt is what keeps the two sizes from sharing one `PanelState`.
@@ -194,7 +210,7 @@ impl ClientApp {
                         .inner_margin(theme::margin(space::P12)),
                 )
                 .show(ui, |ui| {
-                    if let Some(tab) = self.context_tabs(ui) {
+                    if !full_screen && let Some(tab) = self.context_tabs(ui) {
                         self.select_context_tab(&ctx, tab);
                         self.context_overlay_open = true;
                     }
@@ -204,8 +220,11 @@ impl ClientApp {
 
             // D-31: the collapsed panel still opens, as an overlay anchored
             // under the top bar so nothing between 720 and 900 px is
-            // unreachable. Its `×` clears `context_overlay_open`.
-            if self.context_overlay_open {
+            // unreachable. Its `×` clears `context_overlay_open`. Focus mode
+            // mounts no context panel, so neither half of the pair paints
+            // there: a strip that opens a drawer for a panel the route dropped
+            // is a control acting on nothing.
+            if !full_screen && self.context_overlay_open {
                 egui::Area::new(egui::Id::unique("smutje-context-overlay"))
                     .anchor(
                         egui::Align2::RIGHT_TOP,
@@ -518,6 +537,15 @@ impl ClientApp {
     /// Phone keeps only `SET`: the mobile tab bar owns every panel there.
     /// Compact keeps all five — the `RIGHT` toggle is how the collapsed panel's
     /// overlay is opened, so hiding it would strand the panel (D-31).
+    ///
+    /// Focus mode ([`Screen::AgentChat`]) keeps `SET` and `REFRESH` only:
+    /// `LEFT`, `RIGHT` and `TERM` each flip a persisted flag for a panel that
+    /// route does not mount (`TERM` even fetches terminals), so painting them
+    /// there would be a button that lies about state. `REFRESH` stays because
+    /// it performs a real reload — a control whose action exists is not a lie.
+    /// Both call sites (`top_bar` to paint the bar, `run_top_bar_button` to
+    /// resolve the index) derive the list from this one function in the same
+    /// frame, so the indices cannot drift.
     fn top_bar_buttons(&self, layout: LayoutClass) -> Vec<top_bar::TopBarButton<'static>> {
         let mut buttons = vec![top_bar::TopBarButton {
             label: "SET",
@@ -525,12 +553,15 @@ impl ClientApp {
             active: false,
         }];
         if layout != LayoutClass::Phone {
+            buttons.push(top_bar::TopBarButton {
+                label: "REFRESH",
+                hint: "Reload projects and the open session",
+                active: false,
+            });
+            if self.router.screen() == Screen::AgentChat {
+                return buttons;
+            }
             buttons.extend([
-                top_bar::TopBarButton {
-                    label: "REFRESH",
-                    hint: "Reload projects and the open session",
-                    active: false,
-                },
                 top_bar::TopBarButton {
                     label: "LEFT",
                     hint: "Toggle the projects panel",
@@ -899,13 +930,6 @@ impl ClientApp {
                     .color(colors.text_muted),
             );
         }
-    }
-
-    /// Agent chat's route body. Phase 5 owns the content (D-26 lands the route
-    /// now); a title-only body is the honest minimum and invents no controls.
-    fn agent_chat_route(&mut self, ui: &mut Ui) {
-        let colors = theme::colors(ui.ctx());
-        primitives::section_label(ui, "Agent chat", &colors);
     }
 
     /// First run's route body. Phase 7 owns the content (D-26 lands the route
@@ -2006,7 +2030,7 @@ mod tests {
             (Screen::Projects, &["NO PROJECT SELECTED"][..]),
             (Screen::Session, &["No session is open."][..]),
             (Screen::Settings, &["SETTINGS", "Account & devices"][..]),
-            (Screen::AgentChat, &["AGENT CHAT"][..]),
+            (Screen::AgentChat, &["No session is open."][..]),
             (Screen::FirstRun, &["FIRST RUN"][..]),
         ] {
             let capture = Harness::render(

@@ -21,6 +21,7 @@ mod state;
 mod task;
 mod theme;
 mod ui;
+mod ui_agent_chat;
 mod ui_context;
 mod ui_editor;
 mod ui_executor;

@@ -31,10 +31,6 @@ pub(crate) enum Density {
     #[default]
     Roomy,
     /// Focus mode: tighter row gap, boxed rows collapsed to one line.
-    // Named by the focus route in Task 2 of this plan; until that caller
-    // exists the bin target legitimately has no constructor for it (the same
-    // shape `mod router` carried while its wave landed).
-    #[allow(dead_code, reason = "the focus route constructs it in Task 2")]
     Compact,
 }
 
@@ -457,7 +453,10 @@ impl ClientApp {
     /// to hunt for. The settled cards share the slot — they are what the user
     /// just answered, so they are read in the same place — and the reducer
     /// clears them when the turn ends, so they cannot pin the composer.
-    fn permissions_ui(&mut self, ui: &mut Ui, colors: &Colors) {
+    ///
+    /// Called by the focus route (Phase 5) with the same state, so the submit
+    /// path and the prompt path cannot fork.
+    pub(crate) fn permissions_ui(&mut self, ui: &mut Ui, colors: &Colors) {
         let prompts = self.session.permissions.clone();
         let resolved = self.session.resolved.clone();
         if prompts.is_empty() && resolved.is_empty() {
@@ -508,7 +507,10 @@ impl ClientApp {
     /// The widget owns the key decision — [`crate::ui::composer::classify`] —
     /// so this screen never inspects an event: the inline `consume_key` block,
     /// its `ends_with('\n')` pop and its private `ime_active` scan are gone.
-    fn composer_ui(&mut self, ui: &mut Ui, colors: &Colors) {
+    ///
+    /// Called by the focus route (Phase 5) with the same state, so the submit
+    /// path and the prompt path cannot fork.
+    pub(crate) fn composer_ui(&mut self, ui: &mut Ui, colors: &Colors) {
         let status = self.session.status();
         let narrow = ui.available_width() < 520.0;
         // The server-reported status stays beside the composer: it is the one
@@ -627,7 +629,11 @@ impl ClientApp {
     /// and is deliberately not consulted: after a clear, the selection is the
     /// server default again even though the previous turn left a model behind
     /// (04-15).
-    fn selected_model_row(&self) -> Option<String> {
+    ///
+    /// The focus header resolves the model window against this same selection,
+    /// so the header and the composer's model button can never name different
+    /// models.
+    pub(crate) fn selected_model_row(&self) -> Option<String> {
         self.session
             .session
             .as_ref()
