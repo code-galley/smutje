@@ -20,10 +20,13 @@
 //! contains no Compact size; plan 03's 899×900 and 800 px cases are the Compact
 //! coverage.
 
+use chrono::{Duration, Utc};
 use smutje_protocol::{
-    EditorDiagnostic, EditorSeverity, EventPayload, FileEntry, FileTree, ModelInfo,
-    PermissionDecision, SessionStatus, TextPosition, TextRange, UpdateSessionRequest,
+    EditorDiagnostic, EditorSeverity, EventPayload, FileEntry, FileTree, Message, MessageId,
+    MessageRole, ModelInfo, Part, PartId, PermissionDecision, SessionStatus, TextPosition,
+    TextRange, UpdateSessionRequest,
 };
+use uuid::Uuid;
 
 use crate::{
     api::ApiError,
@@ -740,6 +743,213 @@ fn the_focus_matrix_covers_both_sidebar_states() {
             "the CHAT-05 table must keep {required:?}: {names:?}"
         );
     }
+}
+
+/// Folds one message into the app's transcript through the reducer.
+///
+/// The same call `live.poll` makes (`SessionState::apply`), never a push into
+/// `session.messages` by hand: a test that wrote the vector directly would
+/// bypass the ordering and the todo rebuild, and the frame it measured would be
+/// a state the app cannot produce.
+fn fold_message(app: &mut ClientApp, id: u128, role: MessageRole, parts: Vec<Part>) {
+    let session_id = app.selected_session.expect("the fixture selects a session");
+    let at = app
+        .session
+        .messages
+        .last()
+        .map_or_else(Utc::now, |message| message.created_at)
+        + Duration::seconds(1);
+    app.session.apply(EventPayload::MessageCreated {
+        message: Message {
+            id: MessageId::from_uuid(Uuid::from_u128(id)),
+            session_id,
+            role,
+            parts,
+            author: None,
+            created_at: at,
+        },
+    });
+}
+
+/// CHAT-04: one renderer, two routes — the same fixture paints the same rows.
+///
+/// **Why this is the behavioural half of CHAT-04.** The strings come from one
+/// `chat_stream::items` call consumed by one `chat_items_ui`, so a second
+/// renderer would have to reproduce the user's line, the agent's paragraph and
+/// the tool target *exactly* to pass. Plan 05-01's source scan is the structural
+/// half: it catches a second walk even one that renders nothing, which this
+/// assertion could not see. Neither half subsumes the other.
+#[test]
+fn the_focus_route_and_the_session_route_paint_the_same_rows() {
+    let size = egui::vec2(1440.0, 900.0);
+    let theme = ThemeChoice::Dark;
+    let session = Harness::render(&fixtures::mid_stream(), Screen::Session, size, theme);
+    let focus = Harness::render(&fixtures::mid_stream(), Screen::AgentChat, size, theme);
+
+    for signature in [
+        // The user's prose.
+        "Add retries to the push path.",
+        // The agent's prose.
+        "I'll wrap push() in a retry with exponential backoff.",
+        // The `read` call's target and the diff's path.
+        "crates/sync/src/push.rs",
+    ] {
+        session.assert_drew("mid_stream Session 1440×900", 1, &[signature]);
+        focus.assert_drew("mid_stream AgentChat 1440×900", 1, &[signature]);
+    }
+}
+
+/// CHAT-04: a reply folded **once** paints on both routes.
+///
+/// One app, two frames: the text is folded through the reducer once and then the
+/// route is flipped between two `Harness::settle` passes. `Harness::render`
+/// builds a fresh app per call, so using it here would prove nothing about
+/// shared state — the second frame would simply be a new app that never saw the
+/// fold.
+#[test]
+fn a_reply_folded_once_paints_on_both_routes() {
+    let size = egui::vec2(1440.0, 900.0);
+    let theme = ThemeChoice::Dark;
+    let reply = "Added the changelog entry.";
+
+    let mut app = fixtures::mid_stream().app();
+    fold_message(
+        &mut app,
+        70,
+        MessageRole::Assistant,
+        vec![Part::Text {
+            id: PartId::from_uuid(Uuid::from_u128(71)),
+            text: reply.to_owned(),
+        }],
+    );
+
+    let mut harness = Harness::new(size, theme);
+    app.router.go(Screen::Session);
+    let session = harness.settle(|ui| app.frame_ui(ui));
+    session.assert_drew("mid_stream Session after one folded reply", 1, &[reply]);
+
+    app.router.go(Screen::AgentChat);
+    let focus = harness.settle(|ui| app.frame_ui(ui));
+    focus.assert_drew(
+        "mid_stream AgentChat after the same folded reply",
+        1,
+        &[reply],
+    );
+}
+
+/// CHAT-01/CHAT-04: the focus route's composer is the session composer, and
+/// what it sends appears on both screens.
+///
+/// **Name note.** The plan names this test by joining the retired
+/// single-composer bool's two halves with an underscore, and
+/// `ui::discipline::no_retired_focus_bool_left` walks every `.rs` under `src/`
+/// for exactly that string — with an empty allowlist, by construction (T-04-15).
+/// The planned spelling therefore fails a project-wide guard, so the route's
+/// name sits between the two halves here. The assertions below are the plan's,
+/// unchanged; `ui::screen_tests::the_focus_route_composer` is its filter.
+///
+/// **The runtime is installed first, and that is the whole point.**
+/// `Fixture::app()` builds through `ClientApp::from_persisted`, which never calls
+/// [`crate::task::init`]; without it `task::spawn` returns `None` and
+/// `post_message`'s `if promise.is_some()` guard skips **both**
+/// `pending_send_text` and `composer.clear()` — the two claims this test exists
+/// to assert. So `task::init()` runs here (legal in a synchronous `#[test]`, and
+/// idempotent through its `OnceLock`). The consequence is bounded and
+/// deterministic: the spawned POST targets the fixture's
+/// `http://localhost:8080`, fails, and its promise is never polled by
+/// `frame_ui`, so nothing this test reads can change under it. Asserting only
+/// runtime-less observables was the alternative, and the two claims would then
+/// be vacuous.
+///
+/// The click/focus/type/Enter sequence is the one
+/// `ui_session::tests::a_known_slash_runs_and_an_unknown_one_is_posted` already
+/// proves reaches `submit_composer`; here it reaches it through the focus
+/// route's own mount of the same `composer_ui`.
+#[test]
+fn the_focus_route_composer_posts_through_the_session_composers_path() {
+    let _ = crate::task::init();
+
+    let size = egui::vec2(1440.0, 900.0);
+    let theme = ThemeChoice::Dark;
+    let sent = "ship it";
+
+    let mut app = fixtures::mid_stream().app();
+    let session_id = app.selected_session.expect("mid_stream selects a session");
+    // `Idle`, so `submit_composer` takes the send arm rather than the queue arm
+    // (`mid_stream` is `Active`, which legitimately queues instead).
+    if let Some(session) = app.session.session.as_mut() {
+        session.status = SessionStatus::Idle;
+    }
+    app.router.go(Screen::AgentChat);
+
+    let mut harness = Harness::new(size, theme);
+    let capture = harness.settle(|ui| app.frame_ui(ui));
+    let field = capture.label_center("Message").unwrap_or_else(|| {
+        panic!(
+            "the focus route's composer is not addressable as \"Message\": {:?}",
+            capture.texts
+        )
+    });
+    harness.click(field, |ui| app.frame_ui(ui));
+    harness.type_text(sent, |ui| app.frame_ui(ui));
+    harness.press(egui::Key::Enter, |ui| app.frame_ui(ui));
+
+    // The session screen's own send path ran: the same buffer `submit_composer`
+    // takes, the same promise slot, and the composer's buffer cleared.
+    assert_eq!(
+        app.pending_send_text.as_deref(),
+        Some(sent),
+        "typing and pressing Enter on the focus route must go through \
+         submit_composer/post_message"
+    );
+    assert!(
+        app.send_pending.is_some(),
+        "the POST must have been handed to the async call"
+    );
+    assert!(
+        app.composer.is_empty(),
+        "a posted draft must clear the one composer buffer: {:?}",
+        app.composer
+    );
+    assert_eq!(
+        app.router.screen(),
+        Screen::AgentChat,
+        "sending is not navigation: the route must not move"
+    );
+    assert!(
+        app.composers
+            .get(&session_id)
+            .is_none_or(|entry| entry.queue.is_empty()),
+        "an idle session must send, not queue"
+    );
+
+    // The end-to-end half. `pending_send_text` proves the post; only the fold
+    // proves the message appears, and it must appear on both routes from the
+    // state that post left behind.
+    fold_message(
+        &mut app,
+        80,
+        MessageRole::User,
+        vec![Part::Text {
+            id: PartId::from_uuid(Uuid::from_u128(81)),
+            text: sent.to_owned(),
+        }],
+    );
+
+    let focus = harness.settle(|ui| app.frame_ui(ui));
+    focus.assert_drew(
+        "mid_stream AgentChat after the sent message was folded",
+        1,
+        &[sent],
+    );
+
+    app.router.go(Screen::Session);
+    let session = harness.settle(|ui| app.frame_ui(ui));
+    session.assert_drew(
+        "mid_stream Session after the focus-sent message was folded",
+        1,
+        &[sent],
+    );
 }
 
 /// The four helpers plans 08 and 09 touch are pinned through the routes that
