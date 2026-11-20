@@ -4,14 +4,17 @@
 //!
 //! Every case names the fixture it renders and requires a string only that
 //! route can paint, so the shared shell's chrome can never satisfy the
-//! assertion. The minimum is the title-only AgentChat route's text count at the
-//! same size and theme plus two, measured from a real frame rather than
-//! guessed: a screen that silently stops drawing fails.
+//! assertion. The minimum is the title-only `FirstRun` route's text count at the
+//! same size and theme plus two, measured from a real frame rather than guessed:
+//! a screen that silently stops drawing fails.
 //!
-//! Two routes are exempt from the plus-two minimum: `AgentChat` and `FirstRun`
-//! are title-only bodies in this phase (Phase 5 and Phase 7 own their content,
-//! and `ui_main.rs` says so at each route). They cannot beat their own floor;
-//! their route-specific signature and the non-zero shape count are the guard.
+//! One route is exempt from the plus-two minimum: `FirstRun` is a title-only
+//! body in this phase (Phase 7 owns its content, and `ui_main.rs` says so at the
+//! route). It cannot beat its own floor; its route-specific signature and the
+//! non-zero shape count are the guard. `AgentChat` was exempt while it was a
+//! placeholder; since Phase 5 it paints a real focus frame — header, column,
+//! sidebar — so its floor is measured from `FirstRun` and `AgentChat` is held to
+//! the plus-two rule like every other destination.
 //!
 //! 1280×720 and 900×900 both resolve to **Desktop** under D-28, so this matrix
 //! contains no Compact size; plan 03's 899×900 and 800 px cases are the Compact
@@ -63,8 +66,11 @@ const CASES: [Case; 5] = [
     },
     Case {
         screen: Screen::AgentChat,
-        fixture: fixtures::empty,
-        signatures: &["AGENT CHAT"],
+        // Since Phase 5 this is a real focus frame, not a placeholder: the
+        // sparse fixture names the sidebar's first heading and the header's
+        // honest absence, so a focus route that stopped painting fails here.
+        fixture: fixtures::focus_sparse,
+        signatures: &["CONTEXT", "context not reported"],
     },
     Case {
         screen: Screen::FirstRun,
@@ -75,71 +81,86 @@ const CASES: [Case; 5] = [
 
 /// The shared shell's floor at `size` in `theme`.
 ///
-/// `AgentChat` is the title-only route, so its count is the chrome plus one
-/// body string. Every other route must beat it by two — its own body and a
-/// second line that route alone paints — or shell chrome could satisfy the
-/// assertion.
+/// `FirstRun` is the title-only route, so its count is the chrome plus one body
+/// string. Every other route must beat it by two — its own body and a second
+/// line that route alone paints — or shell chrome could satisfy the assertion.
+///
+/// The floor is deliberately **not** read from `AgentChat`: that route was the
+/// title-only placeholder this used to measure, and since Phase 5 it paints a
+/// header, a column and a sidebar. A floor measured from a route with content is
+/// not a floor, and leaving it there made every other case's margin meaningless
+/// the moment the shell panels were dropped from that route (05-01 recorded the
+/// frame falling from 34 texts to 15).
 ///
 /// Measured by `report_screen_text_counts`, one line per
 /// `(fixture, screen, size, class, theme)`. These are a record, not assertions:
 /// the derived `floor + 2` rule is the assertion, and a count would rot the
 /// moment a label changes.
 ///
+/// **The margins shrank when this was re-based, and `Projects` is now the one to
+/// watch.** At every Desktop size the floor is 34 and `Projects` paints exactly
+/// 36 — the rule's own minimum, with no slack — and at 390 it is 18 against 17.
+/// That is not a reason to lower the rule: `Projects` is a real destination and
+/// the floor is a real title-only frame, so the two-text gap is the honest
+/// measurement. It is a reason to keep an eye on the welcome route: a label lost
+/// there fails here, by name.
+///
 /// ```text
 /// empty Projects 1440×900 Desktop Dark: 36
-/// mid_stream Session 1440×900 Desktop Dark: 60
+/// mid_stream Session 1440×900 Desktop Dark: 63
 /// settings Settings 1440×900 Desktop Dark: 49
-/// empty AgentChat 1440×900 Desktop Dark: 34
+/// focus_sparse AgentChat 1440×900 Desktop Dark: 50
 /// empty FirstRun 1440×900 Desktop Dark: 34
 /// empty Projects 1440×900 Desktop Light: 36
-/// mid_stream Session 1440×900 Desktop Light: 60
+/// mid_stream Session 1440×900 Desktop Light: 63
 /// settings Settings 1440×900 Desktop Light: 49
-/// empty AgentChat 1440×900 Desktop Light: 34
+/// focus_sparse AgentChat 1440×900 Desktop Light: 50
 /// empty FirstRun 1440×900 Desktop Light: 34
 /// empty Projects 1280×720 Desktop Dark: 36
-/// mid_stream Session 1280×720 Desktop Dark: 58
+/// mid_stream Session 1280×720 Desktop Dark: 61
 /// settings Settings 1280×720 Desktop Dark: 49
-/// empty AgentChat 1280×720 Desktop Dark: 34
+/// focus_sparse AgentChat 1280×720 Desktop Dark: 48
 /// empty FirstRun 1280×720 Desktop Dark: 34
 /// empty Projects 1280×720 Desktop Light: 36
-/// mid_stream Session 1280×720 Desktop Light: 58
+/// mid_stream Session 1280×720 Desktop Light: 61
 /// settings Settings 1280×720 Desktop Light: 49
-/// empty AgentChat 1280×720 Desktop Light: 34
+/// focus_sparse AgentChat 1280×720 Desktop Light: 48
 /// empty FirstRun 1280×720 Desktop Light: 34
 /// empty Projects 900×900 Desktop Dark: 36
-/// mid_stream Session 900×900 Desktop Dark: 58
+/// mid_stream Session 900×900 Desktop Dark: 61
 /// settings Settings 900×900 Desktop Dark: 41
-/// empty AgentChat 900×900 Desktop Dark: 34
+/// focus_sparse AgentChat 900×900 Desktop Dark: 50
 /// empty FirstRun 900×900 Desktop Dark: 34
 /// empty Projects 900×900 Desktop Light: 36
-/// mid_stream Session 900×900 Desktop Light: 58
+/// mid_stream Session 900×900 Desktop Light: 61
 /// settings Settings 900×900 Desktop Light: 41
-/// empty AgentChat 900×900 Desktop Light: 34
+/// focus_sparse AgentChat 900×900 Desktop Light: 50
 /// empty FirstRun 900×900 Desktop Light: 34
 /// empty Projects 390×844 Phone Dark: 18
 /// mid_stream Session 390×844 Phone Dark: 39
 /// settings Settings 390×844 Phone Dark: 23
-/// empty AgentChat 390×844 Phone Dark: 15
+/// focus_sparse AgentChat 390×844 Phone Dark: 30
 /// empty FirstRun 390×844 Phone Dark: 15
 /// empty Projects 390×844 Phone Light: 18
 /// mid_stream Session 390×844 Phone Light: 39
 /// settings Settings 390×844 Phone Light: 23
-/// empty AgentChat 390×844 Phone Light: 15
+/// focus_sparse AgentChat 390×844 Phone Light: 30
 /// empty FirstRun 390×844 Phone Light: 15
 /// ```
 fn floor(size: egui::Vec2, theme: ThemeChoice) -> usize {
-    Harness::render(&fixtures::empty(), Screen::AgentChat, size, theme)
+    Harness::render(&fixtures::empty(), Screen::FirstRun, size, theme)
         .texts
         .len()
 }
 
 /// Whether this route paints a title and no body of its own in this phase.
 ///
-/// `AgentChat`'s content is Phase 5's and `FirstRun`'s is Phase 7's; until then
-/// each body is one section label, so neither can clear a floor it helps
-/// define. Both keep a route-specific signature and the non-zero shape check.
+/// `FirstRun`'s content is Phase 7's; until then its body is one section label,
+/// so it cannot clear a floor it helps define. It keeps a route-specific
+/// signature and the non-zero shape check. `AgentChat` is not in this list any
+/// more: Phase 5 gave it a real frame, so it obeys the plus-two rule.
 fn is_title_only(screen: Screen) -> bool {
-    matches!(screen, Screen::AgentChat | Screen::FirstRun)
+    matches!(screen, Screen::FirstRun)
 }
 
 /// Every screen draws at every FOUND-10 size in both themes.
@@ -251,6 +272,20 @@ fn the_matrix_covers_every_screen() {
             names[index]
         );
     }
+
+    // The exemption list is exactly `FirstRun`. `AgentChat` was in it while it
+    // was a placeholder; since Phase 5 it paints a header, a column and a
+    // sidebar, so leaving it exempt would hand the one route this phase built
+    // the weakest possible minimum (1) and hide a regression behind it.
+    assert!(
+        is_title_only(Screen::FirstRun),
+        "FirstRun is Phase 7's content and is still title-only"
+    );
+    assert!(
+        !is_title_only(Screen::AgentChat),
+        "AgentChat must clear floor + 2 like every real destination — the focus \
+         frame is no longer a title"
+    );
 }
 
 /// One session state in SESSION-09's matrix: the fixture it renders, the
@@ -293,10 +328,10 @@ struct SessionState {
 /// `orphan_result` prove their marker and their orphan are rows.
 ///
 /// `empty` is the only state whose minimum is `floor - 1`: the session route
-/// paints no title crumb while the title-only `AgentChat` frame paints both a
-/// crumb and a body, so the empty screen cannot beat the floor it helps define.
-/// Every other state must clear `floor + 2` — its own body plus a second line
-/// that state alone paints.
+/// paints no title crumb, and one label fewer than the title-only `FirstRun`
+/// frame the floor is measured from, so the empty screen cannot beat the floor
+/// it helps define. Every other state must clear `floor + 2` — its own body plus
+/// a second line that state alone paints.
 const SESSION_STATES: [SessionState; 7] = [
     SessionState {
         fixture: fixtures::empty,
@@ -504,6 +539,205 @@ fn the_table_covers_every_session_state() {
         assert!(
             names.contains(&required),
             "the phase-4 session table must keep {required:?}: {names:?}"
+        );
+    }
+}
+
+/// One sidebar state in CHAT-05's focus matrix: the fixture it renders, the
+/// strings only that state paints, and the strings it must not paint.
+///
+/// `absent` is what makes the sparse case falsifiable with a *negative*: the
+/// same iteration that requires `context not reported` forbids a `%` anywhere in
+/// the frame, so an absence "fixed" by printing `0%` goes red.
+struct FocusState {
+    fixture: fn() -> Fixture,
+    signatures: &'static [&'static str],
+    absent: &'static [&'static str],
+}
+
+/// The two sidebar states CHAT-05 names, as one table.
+///
+/// `focus_populated` answers all three answerable sections and carries §4.2's
+/// live status line; `focus_sparse` can answer none of them and must not print a
+/// percentage at all. Both are seeded in `fixtures.rs` and guarded there, so a
+/// state cannot be claimed by a fixture that cannot support it.
+///
+/// The status line appears in **both** states on purpose: it reports activity,
+/// not the sidebar, so it is not what distinguishes them (see
+/// [`fixtures::focus_sparse`]).
+const FOCUS_STATES: [FocusState; 2] = [
+    FocusState {
+        fixture: fixtures::focus_populated,
+        signatures: &[
+            "CONTEXT",
+            "RUNNING ON",
+            "LSP AND MCP",
+            "MODIFIED FILES",
+            "IN THIS SESSION",
+            "42% · $0.210",
+            "desktop-jonas",
+            "online",
+            "crates/sync/src/push.rs +4 −1",
+            "not reported",
+            "Reading crates/sync/src/push.rs…",
+        ],
+        absent: &[],
+    },
+    FocusState {
+        fixture: fixtures::focus_sparse,
+        signatures: &[
+            "CONTEXT",
+            "RUNNING ON",
+            "LSP AND MCP",
+            "MODIFIED FILES",
+            "IN THIS SESSION",
+            "context not reported",
+            "not reported",
+        ],
+        absent: &["%"],
+    },
+];
+
+/// CHAT-05: a populated and a sparse sidebar draw at both widths, in both
+/// themes.
+///
+/// Eight passes: two sidebar states × two sizes (1440×900 Desktop, 390×844
+/// Phone) × two themes. Every pass declares strings only that state paints —
+/// the three real figures for the populated case, the absences for the sparse
+/// one — so the shell's own chrome can never satisfy an assertion.
+///
+/// **The phone passes scroll.** D-54 stacks the sheet below the conversation
+/// inside the transcript's one scroll area instead of hiding it behind a
+/// toggle, so reaching it is part of the criterion: the header's title is
+/// asserted *before* the wheel (the band stays pinned), and the sheet's headings
+/// after it ([`scroll_to_the_sidebar`]). A layout that moved the sheet
+/// somewhere the page cannot scroll to fails in the helper, by name.
+#[test]
+fn the_focus_sidebar_draws_populated_and_sparse_at_both_widths_and_both_themes() {
+    for (width, height, _slug, class) in [
+        (1440.0, 900.0, "desktop", "Desktop"),
+        (390.0, 844.0, "phone", "Phone"),
+    ] {
+        let size = egui::vec2(width, height);
+        assert_eq!(
+            format!("{:?}", LayoutClass::from_width(width)),
+            class,
+            "{width}×{height} must resolve to {class}"
+        );
+
+        for theme in [ThemeChoice::Dark, ThemeChoice::Light] {
+            for state in &FOCUS_STATES {
+                let fixture = (state.fixture)();
+                // The case names the pass, so a failure says which of the eight
+                // it was.
+                let case = format!(
+                    "{} AgentChat {width}×{height} {class} {theme:?}",
+                    fixture.name
+                );
+
+                let capture = if LayoutClass::from_width(width) == LayoutClass::Desktop {
+                    Harness::render(&fixture, Screen::AgentChat, size, theme)
+                } else {
+                    let mut app = fixture.app();
+                    app.router.go(Screen::AgentChat);
+                    let mut harness = Harness::new(size, theme);
+                    let pinned = harness.settle(|ui| app.frame_ui(ui));
+                    // D-55: the band is pinned, so its title is on screen before
+                    // any scrolling — which is what makes the wheel a gesture on
+                    // the page rather than on the whole route.
+                    pinned.assert_drew(&case, 1, &["# Fix sync push retries"]);
+                    scroll_to_the_sidebar(&mut harness, &mut app, pinned)
+                };
+
+                capture.assert_drew(&case, 20, state.signatures);
+                for absent in state.absent {
+                    assert!(
+                        !capture.texts.iter().any(|text| text.contains(absent)),
+                        "{case}: the state must paint no {absent:?}: {:?}",
+                        capture.texts
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// The sparse focus frame prints no percentage anywhere — not `0%`.
+///
+/// Separate from the matrix's `absent` column on purpose: the matrix could
+/// legitimately grow another negative, but "an absence is never printed as a
+/// zero" is the milestone's one ban and must survive an edit to that column.
+///
+/// What this catches: a header or a Context section that fills a missing
+/// `ModelInfo.context_window` with zero, which would read as a measurement.
+#[test]
+fn the_sparse_focus_frame_prints_no_percentage() {
+    let capture = Harness::render(
+        &fixtures::focus_sparse(),
+        Screen::AgentChat,
+        egui::vec2(1440.0, 900.0),
+        ThemeChoice::Dark,
+    );
+    // The premise: this is a focus frame, so the absence below is the sidebar's
+    // choice and not a route that painted nothing.
+    capture.assert_drew(
+        "focus_sparse AgentChat 1440×900 Dark",
+        1,
+        &["# Fix sync push retries", "context not reported"],
+    );
+    assert!(
+        !capture.texts.iter().any(|text| text.contains('%')),
+        "a sparse sidebar must print no percentage at all: {:?}",
+        capture.texts
+    );
+}
+
+/// The focus table names both sidebar states, once each, each with a signature,
+/// and exactly one with a negative.
+///
+/// [`the_matrix_covers_every_screen`]'s guard applied to CHAT-05's table: a
+/// later edit cannot delete a state without failing, and the negative cannot
+/// drift onto both states (which would make `%`-free and populated
+/// contradictory) or off the sparse one.
+#[test]
+fn the_focus_matrix_covers_both_sidebar_states() {
+    assert_eq!(
+        FOCUS_STATES.len(),
+        2,
+        "CHAT-05 names two sidebar states: populated and sparse"
+    );
+
+    let mut names: Vec<&str> = Vec::new();
+    let mut with_absent = 0usize;
+    for state in &FOCUS_STATES {
+        let fixture = (state.fixture)();
+        assert!(
+            !state.signatures.is_empty(),
+            "{} must declare at least one signature string, or its case is \
+             unfalsifiable",
+            fixture.name
+        );
+        if !state.absent.is_empty() {
+            with_absent += 1;
+        }
+        names.push(fixture.name);
+    }
+
+    for name in &names {
+        let repeats = names.iter().filter(|other| *other == name).count();
+        assert!(
+            repeats == 1,
+            "{name} appears {repeats} times in FOCUS_STATES, expected exactly once: {names:?}"
+        );
+    }
+    assert_eq!(
+        with_absent, 1,
+        "exactly one state — the sparse one — must declare an absent string: {names:?}"
+    );
+    for required in ["focus_populated", "focus_sparse"] {
+        assert!(
+            names.contains(&required),
+            "the CHAT-05 table must keep {required:?}: {names:?}"
         );
     }
 }
@@ -1522,6 +1756,40 @@ fn click_phone_tab(
     panic!(
         "could not reach the {:?} tab by scrolling the tab strip",
         tab.label()
+    );
+}
+
+/// Scrolls the focus route's page until the stacked sidebar is on screen.
+///
+/// The phone layout puts the fact sheet **below the conversation, inside the
+/// transcript's own `ScrollArea`** (D-54), so the sheet is reachable by moving
+/// the page and nothing else. A helper that wrote a scroll offset directly would
+/// hide exactly the defect D-54 forbids — a sheet a thumb cannot get to — so the
+/// gesture is the same wheel a reader sends, and the failure names the frame's
+/// texts instead of an offset.
+///
+/// The transcript opens pinned to the bottom and the sheet is the last block of
+/// its content, so the settled capture usually already shows it; the wheel is
+/// the fallback for a viewport short enough that it does not. Each step is a
+/// **negative** y delta — content motion toward later content — because later
+/// content is where the sheet lives. A sidebar that never arrives panics here.
+fn scroll_to_the_sidebar(harness: &mut Harness, app: &mut ClientApp, capture: Capture) -> Capture {
+    let mut capture = capture;
+    for _ in 0..4 {
+        if let Some(rect) = capture.rect_of("CONTEXT")
+            && phone_frame().contains_rect(rect)
+        {
+            return capture;
+        }
+        capture = harness.wheel(
+            egui::pos2(PHONE.x * 0.5, PHONE.y * 0.4),
+            egui::vec2(0.0, -320.0),
+            |ui| app.frame_ui(ui),
+        );
+    }
+    panic!(
+        "could not reach the sidebar at 390×844 by scrolling the page: {:?}",
+        capture.texts
     );
 }
 
