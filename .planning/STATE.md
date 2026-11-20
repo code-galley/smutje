@@ -1,18 +1,16 @@
 ---
-gsd_state_version: "1.0"
-current_phase: 04
-current_phase_name: Session interaction and shell
+gsd_state_version: 1.0
+milestone: v1.0
+milestone_name: milestone
 status: executing
-stopped_at: Phase 4 planned — 9 plans, verification passed
-last_updated: "2026-11-18T14:55:32.983Z"
-last_activity: 2026-11-18
-last_activity_desc: Phase 04 execution started
-state_head: eb8914a01ce596c0ac8cdbf082847a4254a38d05
+stopped_at: Completed 04-10-PLAN.md
+last_updated: "2026-11-20T17:28:22.906Z"
+last_activity: 2026-11-20
 progress:
   total_phases: 9
   completed_phases: 3
-  total_plans: 35
-  completed_plans: 26
+  total_plans: 40
+  completed_plans: 36
   percent: 33
 ---
 
@@ -40,15 +38,16 @@ See: .planning/PROJECT.md (updated 2026-11-16)
 ## Current Position
 
 Phase: 04 (Session interaction and shell) — EXECUTING
-Plan: 1 of 9
-Status: Executing Phase 04
-Last activity: 2026-11-18 — Phase 04 execution started
+Plan: 2 of 14
+Status: Ready to execute
+Last activity: 2026-11-20
 
 Progress: [░░░░░░░░░░] 0%
 
 ## Performance Metrics
 
 **Velocity:**
+
 - Total plans completed: 26
 - Average duration: —
 - Total execution time: 0.0 hours
@@ -62,6 +61,7 @@ Progress: [░░░░░░░░░░] 0%
 | 03 | 8 | - | - |
 
 **Recent Trend:**
+
 - Last 5 plans: —
 - Trend: —
 
@@ -72,6 +72,7 @@ Progress: [░░░░░░░░░░] 0%
 |------|----------|-------|-------|
 | Phase 01 P01 | 10min | 3 tasks | 9 files |
 | Phase 01 P02 | 4min | 2 tasks | 12 files |
+| Phase 04 P10 | 2min | 2 tasks | 2 files |
 
 ## Accumulated Context
 
@@ -90,6 +91,9 @@ Decisions are logged in PROJECT.md Key Decisions table. Recent decisions affecti
 - [Phase 01]: Plan 01-02: every emphasis in bins/client/src/ui is a real Weight at a Role; zero RichText::strong() remains, enforced by no_strong_in_ui.
 - [Phase 01]: Plan 01-02: diff_counts uses Role::Meta; shell_block ok/failed and permission_prompt Allow-once were the actual second strong() sites and got Bold/Code and Bold/Label.
 - [Phase 01]: Plan 01-02: rs_files_under lives in the cfg(test) ui::discipline module and is reused by plans 01-05 and 01-06.
+- [Phase 04]: Plan 04-10: select_session writes Screen::Session as its first statement, before the already-selected guard, so the Open button, palette row, new-session path and startup restore all navigate from one writer (UAT test 12).
+- [Phase 04]: Plan 04-10: the palette's Project arm routes to Screen::Projects at its call site, not inside select_project, because that method is also the reconcile path.
+- [Phase 04]: Plan 04-10: a startup restore that selects the last session now lands on the session screen instead of the project screen — accepted; the decision entry for 04-14 records it.
 
 ### Pending Todos
 
@@ -112,6 +116,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-11-18T13:17:44.736Z
-Stopped at: Phase 4 planned — 9 plans, verification passed
-Resume file: .planning/phases/04-session-interaction-and-shell/04-01-PLAN.md
+Last session: 2026-11-20T17:28:22.903Z
+Stopped at: Completed 04-10-PLAN.md
+Resume file: None
