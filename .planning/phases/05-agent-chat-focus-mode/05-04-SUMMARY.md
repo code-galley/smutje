@@ -53,7 +53,7 @@ completed: 2026-11-21
 ## Performance
 
 - **Duration:** ~70 min
-- **Tasks:** 3/3
+- **Tasks:** 3/3 (4 per-task commits: one follow-up corrects a doc comment the observation below made false)
 - **Files modified:** 2 (0 created)
 - **New tests:** 9 (3 fixture guards, 3 focus-matrix tests, 3 cross-route tests)
 - **Suite:** 362 passed / 1 ignored → **371 passed / 1 ignored**
@@ -73,6 +73,9 @@ completed: 2026-11-21
 1. **Task 1: the two focus fixtures — one with every fact, one with none** — `1847532` (feat)
 2. **Task 2: the eight-case matrix, and the FOUND-10 floor re-based with it** — `39a1921` (test)
 3. **Task 3: one renderer, one state, one composer — the cross-route tests** — `f68f706` (test)
+4. **Task 2 follow-up: the matrix's doc comment kept honest about when the sheet is reached** — `78e4f0e` (test)
+
+**Plan metadata:** `0acd223` (docs: SUMMARY, STATE, ROADMAP, REQUIREMENTS), plus one follow-up docs commit that records the follow-up above and the workspace gate.
 
 ## Files Modified
 
@@ -105,7 +108,7 @@ completed: 2026-11-21
 
 ### Plan prose that did not match the tree
 
-- **"The phone cases reach the sidebar by scrolling the page."** They call `scroll_to_the_sidebar`, but the sheet is the last block of one `ScrollArea` that is `stick_to_bottom(true)`, so `CONTEXT` is already in the settled frame and the helper returns on its first check — **0 wheel steps** in all four phone passes (measured with a temporary diagnostic). The wheel loop (up to 4 × `vec2(0.0, -320.0)`) stays as the fallback and as the failure path: a sheet hidden behind a toggle, mounted outside the scroll area, or placed where the page cannot reach it produces the helper's panic. No offset is ever written by the test.
+- **"The phone cases reach the sidebar by scrolling the page."** They call `scroll_to_the_sidebar`, but the sheet is the last block of one `ScrollArea` that is `stick_to_bottom(true)`, so `CONTEXT` is already in the settled frame and the helper returns on its first check — **0 wheel steps** in all four phone passes (measured with a temporary diagnostic). The wheel loop (up to 4 × `vec2(0.0, -320.0)`) stays as the fallback and as the failure path: a sheet hidden behind a toggle, mounted outside the scroll area, or placed where the page cannot reach it produces the helper's panic. No offset is ever written by the test. The matrix's doc comment originally said "before/after the wheel"; `78e4f0e` corrects it to what is observed, because a comment that describes a gesture the test never sends is the kind of claim this phase exists to remove.
 - **"The tightest margin before this change was Projects at 390: 18 against a floor of 15."** After the re-base the floor is 34 at every Desktop size, where `Projects` paints 36 — exactly `floor + 2`, with no slack — and 15 at Phone, where `Projects` paints 18. Nothing sits *below* the rule, so nothing was lowered or fixed; the shrinking margin is recorded in `floor`'s doc comment, which is what the plan asked for.
 - **`floor()`'s "34 at 1440" record** was stale for `AgentChat` (05-01 dropped the shell panels from that route and took the frame to 15 texts at 1440). The regenerated table now records `focus_sparse` at 50/48 and `FirstRun` at 34, so the floor and the table agree again.
 - The plan's `assert_drew(case, 20, signatures)` minimum is met with room: the eight passes measured 58/50 (1440 Dark), 58/50 (1440 Light), 35/30 (390 Dark), 35/30 (390 Light) distinct texts. No minimum was adjusted.
@@ -152,6 +155,7 @@ Every command ran through `mbx`, from `/Users/scheffel.m/workspace/smutje`.
 | `mbx clippy --workspace --all-targets -- -D warnings` | exit 0 |
 | `mbx test -p smutje-client` (full) | exit 0 — **371 passed, 0 failed, 1 ignored** (baseline 362 + this plan's 9) |
 | `mbx build -p smutje-client --target wasm32-unknown-unknown` | exit 0 |
+| `mbx test --workspace` (AGENTS.md's full gate) | exit 0 — 54 targets reported `test result: ok`, no failures |
 
 ## New test names and what they assert
 
@@ -187,6 +191,6 @@ None. The sparse state's `not reported` rows are the feature (D-51/D-52), not pl
 
 ## Self-Check: PASSED
 
-- `bins/client/src/ui/fixtures.rs` and `bins/client/src/ui/screen_tests.rs` are the only files in the three commits (`git show --stat`).
-- Commits `1847532`, `39a1921`, `f68f706` are in `git log`.
-- `mbx test -p smutje-client` 371/0/1, `mbx clippy --workspace --all-targets -- -D warnings`, `mbx fmt --all -- --check` and `mbx build -p smutje-client --target wasm32-unknown-unknown` all exit 0.
+- `bins/client/src/ui/fixtures.rs` and `bins/client/src/ui/screen_tests.rs` are the only source files in the four per-task commits (`git show --stat`).
+- Commits `1847532`, `39a1921`, `f68f706`, `78e4f0e` and the metadata commit `0acd223` are in `git log`.
+- `mbx test -p smutje-client` 371/0/1, `mbx test --workspace` exit 0, `mbx clippy --workspace --all-targets -- -D warnings`, `mbx fmt --all -- --check` and `mbx build -p smutje-client --target wasm32-unknown-unknown` all exit 0.
