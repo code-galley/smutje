@@ -183,6 +183,13 @@ Plans:
 
 **Wave 8** *(blocked on Wave 7 completion)*
 - [x] 04-09-PLAN.md — The seven-state session matrix at both sizes, the phase's nine decisions, and the gate
+
+**Gap closure** *(from `04-UAT.md` — 2 blockers, tests 12 and 13)*
+- [ ] 04-10-PLAN.md — Open on a conversation row opens that session (gap 1; pre-existing since spec phase 6, `6af4d84`)
+- [ ] 04-11-PLAN.md — A new session is idle by construction and by default (gap 2; introduced by plan 04-04)
+- [ ] 04-12-PLAN.md — An accepted turn is marked active before it starts (gap 2)
+- [ ] 04-13-PLAN.md — A restart heals sessions left mid-turn, and never a device-assigned one (gap 2)
+- [ ] 04-14-PLAN.md — Both invariants recorded, and the phase gate
 **UI hint**: yes
 **Notes**: Correct the terminal height to the design's 168 (session) / 230 (editor) from today's 280 and record it. Ids must be salted by screen from this phase on — two mounted chat screens must not share a scroll offset or a composer focus. `FocusRequest { target, token }` replaces the single `focus_composer` bool; the global Cmd/Ctrl+Enter path becomes composer-scoped.
 
