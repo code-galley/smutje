@@ -14,6 +14,7 @@
 //! Callers reach components through their module (`ui::tool_card::ToolCard`);
 //! only [`Gallery`] is re-exported, because the shell opens it by name.
 
+pub mod chat_sidebar;
 pub mod composer;
 pub mod diff;
 pub mod executor_option;

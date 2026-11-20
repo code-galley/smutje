@@ -1,0 +1,528 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! The focus mode's fact sheet — the header figure and the five sidebar
+//! sections, from one set of pure builders so the two can never disagree. A row
+//! either carries a live fact (and a status tone) or carries the word `not
+//! reported` and **no** tone; there is no third state.
+//!
+//! Every builder here is `#[must_use]` and takes plain data, so every figure the
+//! header or the sidebar can print is a table test rather than a frame read.
+//! Nothing in this module fetches: a source that has not loaded is another
+//! honest absence (D-52).
+
+use smutje_protocol::{ExecutorState, ModelInfo, TokenUsage};
+
+use crate::{
+    reducer::LiveDiff,
+    ui::{primitives::StatusTone, text},
+};
+
+/// The one phrase an unanswerable row or section uses (D-52). Never a zero, a
+/// dash or an empty line: a word is a fact about knowledge, a blank is not.
+pub(crate) const NOT_REPORTED: &str = "not reported";
+
+/// The five sections every focus-mode sidebar paints, in `docs/ui-design.md`
+/// §4.2's order (D-51). A missing section reads as "this app has no such
+/// feature", so the list is fixed and always complete.
+///
+/// These are the design's own words, not pre-uppercased copy:
+/// [`crate::ui::primitives::section_label`] uppercases at paint time, so the
+/// heading and the test that pins the order read the same string.
+pub(crate) const HEADINGS: [&str; 5] = [
+    "Context",
+    "Running on",
+    "LSP and MCP",
+    "Modified files",
+    "In this session",
+];
+
+/// One line in a sidebar section.
+///
+/// `tone` is the whole rule: `Some` means the system reported a live state, so
+/// the row paints a dot and a word; `None` means the row is words only.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Row {
+    /// The row's sentence.
+    pub(crate) text: String,
+    /// The live state behind the sentence, or `None` for words only.
+    pub(crate) tone: Option<StatusTone>,
+}
+
+impl Row {
+    /// A row that states a fact with no live state behind it.
+    #[must_use]
+    pub(crate) fn fact(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            tone: None,
+        }
+    }
+
+    /// A row backed by a reported state: it paints a dot and its word.
+    #[must_use]
+    pub(crate) fn live(text: impl Into<String>, tone: StatusTone) -> Self {
+        Self {
+            text: text.into(),
+            tone: Some(tone),
+        }
+    }
+
+    /// The absence every section falls back to (D-52).
+    #[must_use]
+    pub(crate) fn not_reported() -> Self {
+        Self::fact(NOT_REPORTED)
+    }
+}
+
+/// One sidebar section: a heading that always paints and the rows under it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Section {
+    /// The heading, before `section_label` uppercases it.
+    pub(crate) heading: &'static str,
+    /// The rows under it — never empty: an answerable section with nothing to
+    /// say carries exactly one [`Row::not_reported`] (D-52).
+    pub(crate) rows: Vec<Row>,
+}
+
+/// The context window of the model that **spent the tokens**.
+///
+/// `models` is the loaded model list (`None` until Settings or the composer's
+/// picker has fetched it), `usage` the session's accumulated usage,
+/// `selection` the session's model row and `last_model` the qualified id of the
+/// model the last `Usage` event named.
+///
+/// Tokens > 0 means `last_model` is set and is the model those tokens were
+/// spent on, so its window is the only honest denominator. Resolving the
+/// session selection first would print `usage(model A) / window(model B)` as a
+/// fact after a mid-session model change — the exact fabrication D-45 bans.
+/// There is no fallback across the two: once usage exists, a `last_model` that
+/// does not resolve yields `None` (→ `context not reported`), because borrowing
+/// another model's window would be the lie. Before any usage has arrived, the
+/// selection is the only model that can be meant.
+#[must_use]
+pub(crate) fn model_window(
+    models: Option<&[ModelInfo]>,
+    usage: &TokenUsage,
+    selection: Option<&str>,
+    last_model: Option<&str>,
+) -> Option<u64> {
+    let wanted = if usage.total_tokens() > 0 {
+        last_model
+    } else {
+        selection
+    };
+    let wanted = wanted?;
+    models?
+        .iter()
+        .find(|model| model.qualified_id() == wanted)
+        .map(|model| model.context_window)
+}
+
+/// The percentage of `window` the session has spent, rounded to the nearest
+/// whole.
+///
+/// `None` when nothing has been spent or the window is zero: a percentage of no
+/// usage is not 0 %, it is unanswerable, and `0%` is exactly the invented figure
+/// this phase bans.
+///
+/// Deliberately not clamped: a turn that overran its window reads as `104 %`,
+/// which is a fact. The `u32` conversion only refuses a value no real turn can
+/// produce, rather than wrapping it into a small, plausible-looking number.
+#[must_use]
+pub(crate) fn context_percent(usage: &TokenUsage, window: u64) -> Option<u32> {
+    let total = usage.total_tokens();
+    if total == 0 || window == 0 {
+        return None;
+    }
+    let percent = (u128::from(total) * 100 + u128::from(window) / 2) / u128::from(window);
+    u32::try_from(percent).ok()
+}
+
+/// The header's one figure: `42% · $0.210`, or `context not reported`.
+///
+/// Both halves must resolve: a percentage needs the model's
+/// [`context_window`](ModelInfo::context_window) **and** a `Usage` event. When
+/// either is missing the whole figure is the absence, because a percentage
+/// printed against an unknown window would be a guess dressed as a measurement.
+///
+/// The money half is [`text::format_cost`] rather than a second money formatter,
+/// so the header and the rest of the app can never disagree about a cost; a
+/// usage event that carried no cost says `cost not reported` instead of letting
+/// `format_cost(None)`'s `$—` stand in for a real figure.
+#[must_use]
+pub(crate) fn context_label(usage: &TokenUsage, window: Option<u64>) -> String {
+    let Some(percent) = window.and_then(|window| context_percent(usage, window)) else {
+        return format!("context {NOT_REPORTED}");
+    };
+    format!("{percent}% · {}", cost_phrase(usage))
+}
+
+/// The Context section's rows: used tokens, the percentage, and what it cost.
+///
+/// The header's rule decides here too — `vec![Row::not_reported()]` whenever the
+/// figure cannot be computed — and the three facts are stated in the same units
+/// the header uses.
+///
+/// **No auto-compact threshold row.** The design shows one, but nothing reports
+/// a session's threshold and the model's window is not it: a hard-coded number
+/// would be invented, so the row is absent until a backend reports it.
+#[must_use]
+pub(crate) fn context_rows(usage: &TokenUsage, window: Option<u64>) -> Vec<Row> {
+    let Some(window) = window else {
+        return vec![Row::not_reported()];
+    };
+    let Some(percent) = context_percent(usage, window) else {
+        return vec![Row::not_reported()];
+    };
+    vec![
+        Row::fact(format!(
+            "{} of {} tokens",
+            text::format_tokens(usage.total_tokens()),
+            text::format_tokens(window)
+        )),
+        Row::fact(format!("{percent}% of window")),
+        Row::fact(match usage.cost_usd {
+            Some(cost) => format!("spent {}", text::format_cost(Some(cost))),
+            None => "cost not reported".to_owned(),
+        }),
+    ]
+}
+
+/// The Running-on section's rows: the device and its reported state.
+///
+/// `device` is already a display label (the device's name, or its short id when
+/// the device list has not loaded), and `state` is the
+/// [`ExecutorStatus.state`](smutje_protocol::ExecutorStatus) the server
+/// reported. Neither is inferred: a session being open is not evidence that an
+/// executor is online, so an unreported state paints no dot at all.
+///
+/// `Offline` is [`StatusTone::Idle`], **not** [`StatusTone::Bad`]. §2.1 draws
+/// offline at `text.faint` and reserves `danger` for a failure; an executor that
+/// is simply not attached has not failed, and a red dot beside the word
+/// "offline" would say that it had.
+#[must_use]
+pub(crate) fn running_rows(device: Option<&str>, state: Option<ExecutorState>) -> Vec<Row> {
+    if device.is_none() && state.is_none() {
+        return vec![Row::not_reported()];
+    }
+    let mut rows = vec![Row::fact(device.unwrap_or(NOT_REPORTED))];
+    if let Some(state) = state {
+        let (word, tone) = match state {
+            ExecutorState::Online => ("online", StatusTone::Good),
+            ExecutorState::Busy => ("busy", StatusTone::Waiting),
+            ExecutorState::Offline => ("offline", StatusTone::Idle),
+        };
+        rows.push(Row::live(word, tone));
+    }
+    rows
+}
+
+/// The Modified-files section's rows: one per live diff, path and counts.
+///
+/// An empty list is **not** evidence that nothing changed: `live_diffs` is
+/// in-memory and per-turn, so a session whose changes were not streamed here
+/// looks identical to one that changed nothing. Hence `not reported` rather than
+/// "no changes".
+///
+/// The caller passes a slice in `BTreeMap` order, which is path order, so the
+/// rows are already sorted without a second sort here.
+#[must_use]
+pub(crate) fn modified_rows(diffs: &[&LiveDiff]) -> Vec<Row> {
+    if diffs.is_empty() {
+        return vec![Row::not_reported()];
+    }
+    diffs
+        .iter()
+        .map(|diff| {
+            Row::fact(format!(
+                "{} +{} −{}",
+                diff.path, diff.additions, diff.deletions
+            ))
+        })
+        .collect()
+}
+
+/// The money half of the header figure and of the Context section.
+///
+/// One phrase, so the two can never print a cost differently.
+#[must_use]
+fn cost_phrase(usage: &TokenUsage) -> String {
+    match usage.cost_usd {
+        Some(cost) => text::format_cost(Some(cost)),
+        None => "cost not reported".to_owned(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A usage event of 84k tokens, the size the header's worked example uses.
+    fn usage(cost_usd: Option<f64>) -> TokenUsage {
+        TokenUsage {
+            input_tokens: 70_000,
+            output_tokens: 14_000,
+            cost_usd,
+        }
+    }
+
+    fn model(provider: &str, id: &str, context_window: u64) -> ModelInfo {
+        ModelInfo {
+            provider: provider.to_owned(),
+            id: id.to_owned(),
+            name: id.to_owned(),
+            context_window,
+            max_output_tokens: 8_192,
+            supports_tools: true,
+            supports_reasoning: false,
+            cost: None,
+        }
+    }
+
+    fn diff(path: &str, additions: u32, deletions: u32) -> LiveDiff {
+        LiveDiff {
+            path: path.to_owned(),
+            patch: String::new(),
+            additions,
+            deletions,
+        }
+    }
+
+    /// D-45: the figure is both halves or the absence. Never `0%`.
+    ///
+    /// What this catches: a label that prints `0%` for a session whose usage has
+    /// not arrived, a percentage with no window behind it, and a missing cost
+    /// rendered as `$—`, which reads as a figure rather than an absence.
+    #[test]
+    fn context_label_says_not_reported_without_both_halves() {
+        let cases: [(&str, TokenUsage, Option<u64>, &str); 4] = [
+            (
+                "no usage yet",
+                TokenUsage::default(),
+                Some(200_000),
+                "context not reported",
+            ),
+            (
+                "no window resolved",
+                usage(Some(0.21)),
+                None,
+                "context not reported",
+            ),
+            (
+                "both halves",
+                usage(Some(0.21)),
+                Some(200_000),
+                "42% · $0.210",
+            ),
+            (
+                "usage without a cost",
+                usage(None),
+                Some(200_000),
+                "42% · cost not reported",
+            ),
+        ];
+        for (case, usage, window, expected) in cases {
+            assert_eq!(context_label(&usage, window), expected, "{case}");
+        }
+
+        // The absence must carry no percentage at all: `0%` is the invented
+        // figure this phase bans, and "0% of window" would look measured.
+        let absent = context_label(&TokenUsage::default(), Some(200_000));
+        assert!(
+            !absent.contains('%'),
+            "an unanswerable figure must print no percentage: {absent:?}"
+        );
+    }
+
+    /// The percentage is a measurement, rounded — and absent when it would be a
+    /// guess.
+    #[test]
+    fn context_percent_rounds_to_the_nearest_whole() {
+        assert_eq!(context_percent(&usage(Some(0.21)), 200_000), Some(42));
+        assert_eq!(
+            context_percent(
+                &TokenUsage {
+                    input_tokens: 199_600,
+                    output_tokens: 0,
+                    cost_usd: None,
+                },
+                200_000
+            ),
+            Some(100),
+            "99.8 % rounds to 100, it does not truncate to 99"
+        );
+        assert_eq!(
+            context_percent(&TokenUsage::default(), 200_000),
+            None,
+            "zero tokens is unanswerable, not 0 %"
+        );
+        assert_eq!(
+            context_percent(&usage(Some(0.21)), 0),
+            None,
+            "a zero window has no percentage"
+        );
+    }
+
+    /// The three Context facts, in the header's units and with its cost rule.
+    #[test]
+    fn context_rows_report_used_max_percent_and_cost() {
+        let rows = context_rows(&usage(Some(0.21)), Some(200_000));
+        assert_eq!(
+            rows,
+            vec![
+                Row::fact("84.0k of 200.0k tokens"),
+                Row::fact("42% of window"),
+                Row::fact("spent $0.210"),
+            ]
+        );
+
+        let no_cost = context_rows(&usage(None), Some(200_000));
+        assert_eq!(no_cost[2], Row::fact("cost not reported"));
+    }
+
+    /// D-45: the window belongs to the model that spent the tokens.
+    ///
+    /// The second case is the one that matters: selection B with `last_model` A
+    /// and usage > 0 must answer A's window. A `model_window` that resolved the
+    /// selection first would print `usage(A) / window(B)` after a mid-session
+    /// model change — a measured number divided by the wrong denominator.
+    #[test]
+    fn model_window_follows_the_model_that_spent_the_tokens() {
+        let models = [
+            model("anthropic", "claude-sonnet-4", 200_000),
+            model("openai", "gpt-5", 400_000),
+        ];
+        let listed = Some(models.as_slice());
+        let zero = TokenUsage::default();
+
+        assert_eq!(
+            model_window(listed, &zero, Some("anthropic/claude-sonnet-4"), None),
+            Some(200_000),
+            "before any usage the selection is the only model that can be meant"
+        );
+        assert_eq!(
+            model_window(
+                listed,
+                &usage(Some(0.21)),
+                Some("openai/gpt-5"),
+                Some("anthropic/claude-sonnet-4")
+            ),
+            Some(200_000),
+            "after usage the window is the spending model's, not the selection's"
+        );
+        assert_eq!(
+            model_window(
+                listed,
+                &usage(Some(0.21)),
+                Some("openai/gpt-5"),
+                Some("unknown/model")
+            ),
+            None,
+            "an unresolvable last_model borrows no other model's window"
+        );
+        assert_eq!(
+            model_window(listed, &usage(Some(0.21)), Some("openai/gpt-5"), None),
+            None,
+            "usage with no last_model cannot be attributed to any window"
+        );
+        assert_eq!(
+            model_window(None, &usage(Some(0.21)), None, Some("openai/gpt-5")),
+            None,
+            "an unloaded model list is an absence, not a default"
+        );
+        assert_eq!(
+            model_window(listed, &zero, Some("openai/gpt-5"), None),
+            Some(400_000),
+            "the selection resolves before any usage has arrived"
+        );
+    }
+
+    /// D-52: every answerable section with nothing to say keeps exactly one
+    /// plain line, and it carries no tone.
+    ///
+    /// Exactly one, not zero and not two: the heading stays and a single
+    /// `not reported` stands under it, because omitting the section reads as
+    /// "this app has no such feature".
+    #[test]
+    fn a_section_with_nothing_to_report_keeps_one_plain_line() {
+        for (case, rows) in [
+            (
+                "context with no usage and no window",
+                context_rows(&TokenUsage::default(), None),
+            ),
+            (
+                "running with no device and no state",
+                running_rows(None, None),
+            ),
+            ("modified with no live diffs", modified_rows(&[])),
+        ] {
+            assert_eq!(
+                rows,
+                vec![Row::not_reported()],
+                "{case}: exactly one plain line"
+            );
+            assert_eq!(rows[0].tone, None, "{case}: a plain line carries no tone");
+        }
+    }
+
+    /// §2.1: offline is `text.faint`, not `danger`.
+    ///
+    /// What this catches: a red dot beside the word "offline" (an executor that
+    /// is not attached has not failed), a synthesised state when only one half
+    /// is known, and a dot on a row whose state nobody reported.
+    #[test]
+    fn running_rows_name_the_device_and_the_state() {
+        let online = running_rows(Some("desktop-jonas"), Some(ExecutorState::Online));
+        assert_eq!(online.len(), 2);
+        assert_eq!(online[0], Row::fact("desktop-jonas"));
+        assert_eq!(online[1].text, "online");
+        assert_eq!(online[1].tone, Some(StatusTone::Good));
+
+        let offline = running_rows(Some("laptop"), Some(ExecutorState::Offline));
+        assert_eq!(offline[1].text, "offline");
+        assert_eq!(
+            offline[1].tone,
+            Some(StatusTone::Idle),
+            "offline is faint, never a failure (§2.1)"
+        );
+
+        let busy = running_rows(Some("laptop"), Some(ExecutorState::Busy));
+        assert_eq!(busy[1], Row::live("busy", StatusTone::Waiting));
+
+        // A device with no reported state: the name is a fact, the state is not
+        // — so one plain row and no dot.
+        let unnamed_state = running_rows(Some("desktop-jonas"), None);
+        assert_eq!(unnamed_state, vec![Row::fact("desktop-jonas")]);
+
+        // A state with no device: the state is real, the name is not.
+        let nameless_state = running_rows(None, Some(ExecutorState::Online));
+        assert_eq!(nameless_state[0], Row::not_reported());
+        assert_eq!(nameless_state[1], Row::live("online", StatusTone::Good));
+
+        assert_eq!(running_rows(None, None), vec![Row::not_reported()]);
+    }
+
+    /// An empty diff map is not evidence that nothing changed.
+    ///
+    /// What this catches: "no changes" inferred from a per-turn map that may
+    /// simply not have been streamed here, and a silently dropped diff.
+    #[test]
+    fn modified_rows_count_the_live_diffs() {
+        assert_eq!(modified_rows(&[]), vec![Row::not_reported()]);
+
+        let push = diff("crates/sync/src/push.rs", 4, 1);
+        assert_eq!(
+            modified_rows(&[&push]),
+            vec![Row::fact("crates/sync/src/push.rs +4 −1")]
+        );
+
+        let agent = diff("crates/agent/src/run.rs", 9, 0);
+        assert_eq!(
+            modified_rows(&[&agent, &push]),
+            vec![
+                Row::fact("crates/agent/src/run.rs +9 −0"),
+                Row::fact("crates/sync/src/push.rs +4 −1"),
+            ],
+            "the caller's path order is preserved, not re-sorted"
+        );
+    }
+}
