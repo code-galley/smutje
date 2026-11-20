@@ -1917,3 +1917,99 @@ all.
   gutter and the Problems list share one severity-to-colour table — the
   alternative (moving `severity_label` into `editor_util`) was the same edit with
   more churn.
+
+## 2026-11-20 — A fresh session is idle, and `Active` means a turn is in flight
+
+SESSION-05 / plans 04-11 and 04-13. The invariant `04-UAT.md` test 13 broke, and
+that phase 4 broke by making `Active` load-bearing: a status is a fact about a
+turn, so a session that has never run one is `Idle`.
+
+- **The status is written at creation, never inherited.**
+  `PgStore::create_session` names the column and binds
+  `status_to_str(SessionStatus::Idle)`, and migration `0005` also moves the
+  column default to `idle`, because a lifecycle value must not come from a schema
+  default. Both halves are asserted independently
+  (`create_session_writes_idle_explicitly`), so a forgotten column cannot
+  silently reintroduce `Active`.
+- **Every reader already agreed; the writer did not.** The composer chip, the
+  sidebar row, `is_streaming`, `send_plan`'s decision, the flush gate and
+  `devcli`'s completion wait all read `Active` as "in flight", while
+  `migrations/0001_init.sql` defaulted a new session to it. The enum's doc
+  comment described the odd reading out and is corrected in
+  `crates/protocol/src/model.rs` — a comment change only: no wire change, no
+  additive requirement, no protocol version bump.
+- **The client rule is correct and stays untouched.** `Active` alone queues even
+  when nothing streams (T-04-31, `docs/decisions.md` `:1521-1546` and
+  `:1747-1789`). A `streaming` gate strands the pre-first-token window and every
+  inter-step gap, so the fix belongs where the invariant was broken; `send_plan`'s
+  behaviour is unchanged and `an_idle_session_does_not_queue`,
+  `an_active_session_queues_between_steps` and
+  `the_send_decision_covers_every_branch` pass unmodified.
+- **A restart is part of the invariant.** `PgStore::reset_orphaned_sessions` runs
+  at the top of `AppState::assemble`, before `active_sessions` and the permission
+  broker exist, and returns server-executed sessions from `active`,
+  `waiting_for_permission` and `migrating` to `idle`
+  (`a_restart_does_not_leave_a_server_session_busy`).
+- **Device-assigned sessions are never rewritten.** Their executor owns the
+  status and may still be running them, so the reset and the migration's backfill
+  share one predicate, `executor_device_id IS NULL`; `handoff::reclaim_sessions`
+  is what repairs those, on reap.
+- **The migration's backfill is the same statement run once.** Deployment day is
+  healed by `0005`, every later boot by the code copy; the code copy is the
+  tested one, and each comment points at the other.
+- **This one was phase 4's.** Plan 04-04 (`444a38f`) added `SendPlan::Queue`;
+  phase 3 posted the first message directly, which is why the wedge appeared in
+  this UAT and not before.
+
+## 2026-11-20 — An accepted turn is marked active before it starts
+
+SESSION-05 / plan 04-12. `maybe_start`'s window, and why it is a correctness
+problem rather than a latency one.
+
+- **Acceptance is the moment, not the agent loop.** `maybe_start` inserts into
+  `active_sessions` and spawns, while `run_turn` spends seconds on config,
+  providers, tooling, sync and the sandbox before `AgentLoop::run` publishes
+  `Active`. In that window the client sees `Idle`, sends, and `maybe_start`
+  refuses the message it will never re-read.
+- **The write publishes, so a connected client hears it.** It goes through
+  `ServerAgentStore::set_session_status`, which appends and publishes
+  `SessionUpdated`; writing `state.store` directly would leave the feed stale.
+  `an_accepted_turn_is_marked_active_before_it_runs` reads the hub with
+  `try_recv` and never awaits, so it asserts the ordering rather than a timing.
+- **A failed write is logged and the turn still runs.** `AgentLoop::run` writes
+  the same status before the first model call anyway, and losing a message over a
+  status write would be worse than a short idle window.
+- **The refusal paths stay status-neutral.** No model, an online remote executor,
+  or an already-running turn leave the status alone; a session that never runs
+  must stay idle (`project_session_message_flow`), and a real turn's
+  idle → active → idle loop is pinned from the event log
+  (`a_turn_moves_the_session_from_idle_to_active_and_back`).
+
+## 2026-11-20 — Selecting a session routes, including when it is already selected
+
+FOUND-01 / plan 04-10, for `04-UAT.md` test 12. The CONVERSATIONS card's Open
+button had two defects, and the route belongs in the method rather than at the
+call sites.
+
+- **Pre-existing, not a phase-4 regression.** The Open arm has never carried a
+  route call since spec phase 6 (`6af4d84`, 2026-11-10); the sidebar arm worked
+  only because it paired `select_session` with `router.go`. A reader who assumes
+  this was a phase-4 regression will look in the wrong commit.
+- **The route is the method's first statement** — before the already-selected
+  guard. `select_session` early-returns for a session that is already selected,
+  which is exactly the reported repro (the breadcrumb keeps `selected_session`,
+  D-24), so a route call after the guard leaves the click with no field changed
+  and no screen drawn (`the_conversation_open_button_opens_the_session`).
+- **One writer per affordance.** `select_session` now routes for all four
+  session-shaped call sites (Open, session created, startup restore, palette
+  row), following `open_settings`; the sidebar's own `router.go` stays as a
+  redundant, idempotent statement and the method's doc comment says so.
+- **The palette's project row got its own call.** The project-shaped twin of the
+  same omission; it is not centralised into `select_project` because the
+  reconcile path calls that too, and a route from there would decide which screen
+  a fresh start opens (`opening_a_session_from_the_palette_navigates`).
+- **A restart now opens the restored session.** A deliberate, user-visible
+  change: `reconcile_session` calls `select_session`, so a restart lands on the
+  session screen instead of the project screen. Nothing persists a route, so
+  nothing contradicts it, and this bullet is where a later reader finds the
+  decision rather than the diff.

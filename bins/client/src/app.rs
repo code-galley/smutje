@@ -92,6 +92,13 @@ pub enum SendPlan {
 /// inter-step gap (a running tool, a provider call). Gating the queue on it was
 /// the bug this function exists to prevent — a message posted in one of those
 /// gaps is stored, published, and never answered.
+///
+/// `Active` is trustworthy because the server creates sessions `Idle` and
+/// writes `Active` only when a turn is accepted
+/// (`bins/server/tests/api.rs::project_session_message_flow`,
+/// `an_accepted_turn_is_marked_active_before_it_runs`). Do not narrow this
+/// gate to `streaming`: it is false pre-first-token and in every tool or
+/// provider gap, and narrowing it was the bug T-04-31 exists to prevent.
 #[must_use]
 pub fn send_plan(
     known: bool,

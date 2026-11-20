@@ -121,7 +121,9 @@ pub struct Project {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SessionStatus {
-    /// The agent may run and the session accepts messages.
+    /// A turn is in flight: the server has accepted a turn for this session
+    /// and has not finished it. A session that has never run a turn is
+    /// `Idle` — `Active` is never the state of a fresh session.
     #[default]
     Active,
     /// No work in flight; waiting for the next user message.
