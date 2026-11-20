@@ -278,6 +278,38 @@ impl PgStore {
         Ok(())
     }
 
+    /// Resets sessions a previous process left mid-turn, returning how many.
+    ///
+    /// A turn cannot survive a restart: `active_sessions` and the permission
+    /// broker's pending prompts live in memory and start empty, so nothing can
+    /// finish or answer a session the last process left `active`,
+    /// `waiting_for_permission` or `migrating` — and the client queues on those
+    /// statuses, which makes the session's composer silently stop sending.
+    ///
+    /// Device-assigned sessions are excluded: their executor owns the status and
+    /// may genuinely still be running them (`handoff::reclaim_sessions` is what
+    /// repairs those, when the device is reaped).
+    ///
+    /// The predicate is the one-shot backfill in
+    /// `migrations/0005_session_status_default_idle.sql`; that migration heals
+    /// deployment day and this runs again on every boot. Change both together.
+    /// `updated_at` is deliberately untouched: a boot repair is not
+    /// user-visible activity, and bumping it would reorder every stale
+    /// conversation in the sidebar and the project list.
+    pub async fn reset_orphaned_sessions(&self) -> Result<u64> {
+        let result = sqlx::query(
+            "UPDATE sessions SET status = $1 \
+             WHERE status IN ($2, $3, $4) AND executor_device_id IS NULL",
+        )
+        .bind(status_to_str(SessionStatus::Idle))
+        .bind(status_to_str(SessionStatus::Active))
+        .bind(status_to_str(SessionStatus::WaitingForPermission))
+        .bind(status_to_str(SessionStatus::Migrating))
+        .execute(&self.pool)
+        .await?;
+        Ok(result.rows_affected())
+    }
+
     /// Returns `true` when the database answers a trivial query.
     pub async fn ping(&self) -> bool {
         sqlx::query_scalar::<_, i32>("SELECT 1")

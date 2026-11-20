@@ -82,6 +82,17 @@ impl AppState {
     }
 
     async fn assemble(store: PgStore, settings: Settings) -> anyhow::Result<Self> {
+        // A turn cannot survive a restart, so anything the previous process left
+        // mid-turn is unreachable — and the client queues on those statuses.
+        // Heal it here, before the in-memory `active_sessions` set and the
+        // permission broker build a world in which those turns are still alive.
+        let reset = store.reset_orphaned_sessions().await?;
+        if reset > 0 {
+            tracing::warn!(
+                sessions = reset,
+                "reset sessions left mid-turn by a previous run"
+            );
+        }
         let executor_timeout = settings.executor_timeout;
         let dev_user = store
             .upsert_user(
