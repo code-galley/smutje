@@ -41,7 +41,7 @@ Scope: `docs/ui-design.md` §8 steps 2, 3, 4 and 7, delivered as nine phases (ty
 - [x] **CHAT-02**: The sidebar shows context usage, running-on facts and modified files; sections without backend truth say "not reported" instead of guessing
 - [x] **CHAT-03**: Thinking blocks collapse automatically when the reply starts
 - [x] **CHAT-04**: Focus mode shares one renderer with the session view — there is no second stream implementation
-- [ ] **CHAT-05**: Focus mode has a frame test covering both sidebar populated and sidebar sparse
+- [x] **CHAT-05**: Focus mode has a frame test covering both sidebar populated and sidebar sparse
 
 ### Settings (§4.5)
 
@@ -153,7 +153,7 @@ The research's seven phases were split into nine at roadmap time (granularity `f
 | CHAT-02 | Phase 5 — Agent chat focus mode | Complete |
 | CHAT-03 | Phase 5 — Agent chat focus mode | Pending |
 | CHAT-04 | Phase 5 — Agent chat focus mode | Complete |
-| CHAT-05 | Phase 5 — Agent chat focus mode | Pending |
+| CHAT-05 | Phase 5 — Agent chat focus mode | Complete |
 | SETTINGS-01 | Phase 6 — Settings | Pending |
 | SETTINGS-02 | Phase 6 — Settings | Pending |
 | SETTINGS-03 | Phase 6 — Settings | Pending |

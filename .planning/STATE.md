@@ -3,14 +3,14 @@ gsd_state_version: 1.0
 milestone: v1.0
 milestone_name: milestone
 status: executing
-stopped_at: Completed 05-02 (honest header figure, five-section fact sheet, Desktop right panel / stacked below it); 05-04 next
-last_updated: "2026-11-20T23:16:11.111Z"
+stopped_at: Completed 05-04 (eight-pass focus sidebar matrix, re-based FOUND-10 floor, cross-route proofs); 05-05 next
+last_updated: "2026-11-20T23:23:49.887Z"
 last_activity: 2026-11-20
 progress:
   total_phases: 9
   completed_phases: 4
   total_plans: 48
-  completed_plans: 45
+  completed_plans: 46
   percent: 33
 ---
 
@@ -38,7 +38,7 @@ See: .planning/PROJECT.md (updated 2026-11-16)
 ## Current Position
 
 Phase: 05 (Agent chat focus mode) — EXECUTING (3 of 6 plans complete)
-Plan: 3 of 6 executed (05-01 route+density, 05-02 figure+sidebar, 05-03 thinking); 05-04 next
+Plan: 4 of 6 executed (05-01 route+density, 05-02 figure+sidebar, 05-03 thinking); 05-04 next
 Status: Ready to execute
 Last activity: 2026-11-20
 
@@ -81,6 +81,7 @@ Progress: [████████░░] 90%
 | Phase 04 P16 | 50min | 4 tasks | 10 files |
 | Phase 05 P01 | 40min | 4 tasks | 5 files |
 | Phase 05 P02 | 65min | 3 tasks | 3 files |
+| Phase 05 P04 | 70min | 3 tasks | 2 files |
 
 ## Accumulated Context
 
@@ -119,6 +120,9 @@ Decisions are logged in PROJECT.md Key Decisions table. Recent decisions affecti
 - [Phase 05]: Plan 05-01: the D-47 source scan reads ui_agent_chat.rs's production half (before #[cfg(test)]), because this plan's own frame tests must construct Part variants to reach a frame; a second walk would live in the production half.
 - [Phase 05]: Plan 05-02: model_window resolves last_model whenever usage.total_tokens() > 0 and the session selection only before any usage — no cross-fallback, because printing usage(model A) / window(model B) after a mid-session change is the fabrication D-45 bans (unit test case: selection B + last_model A + usage > 0 → A's window).
 - [Phase 05]: Plan 05-02: a sidebar Row carries tone: Option<StatusTone>, and the None arm paints a plain label with no dot painter, so LSP/MCP and presence cannot wear a dot; ChatSidebar::new enforces D-52's one plain line at the section seam and Offline maps to StatusTone::Idle, not Bad (§2.1).
+- [Phase 05]: Plan 05-04: focus_populated appends an unanswered read call-4 after seed_live_diff, because seed_live_diff answers its own edit call-3 and would leave chat_stream::in_flight empty; the guard asserts both the last message's shape and in_flight's answer
+- [Phase 05]: Plan 05-04: the plan's composer test is named the_focus_route_composer_posts_through_the_session_composers_path, not the_focus_composer_…, because ui::discipline::no_retired_focus_bool_left forbids the retired identifier under src/ with an empty allowlist; its assertions are unchanged
+- [Phase 05]: Plan 05-04: FOUND-10's floor is measured from FirstRun and AgentChat lost its is_title_only exemption; the exemption list is now pinned by an assertion because is_title_only gives min = 1 and removing the exemption was otherwise invisible
 
 ### Pending Todos
 
@@ -141,6 +145,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-11-20T23:16:11.108Z
-Stopped at: Completed 05-02 (honest header figure, five-section fact sheet, Desktop right panel / stacked below it); 05-04 next
+Last session: 2026-11-20T23:23:49.883Z
+Stopped at: Completed 05-04 (eight-pass focus sidebar matrix, re-based FOUND-10 floor, cross-route proofs); 05-05 next
 Resume file: None

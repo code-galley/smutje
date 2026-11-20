@@ -221,7 +221,7 @@ Plans:
 - [x] 05-03-PLAN.md — Thinking collapses when the answer starts and stays open once the user opens it, per part, in memory
 
 **Wave 3** *(blocked on Wave 2 completion)*
-- [ ] 05-04-PLAN.md — The populated and sparse focus fixtures, the eight-pass sidebar matrix and the one-renderer proofs
+- [x] 05-04-PLAN.md — The populated and sparse focus fixtures, the eight-pass sidebar matrix and the one-renderer proofs
 
 **Wave 4** *(blocked on Wave 3 completion)*
 - [ ] 05-05-PLAN.md — The phone floor walk over the focus route, the compressed header and the pinned composer
@@ -302,7 +302,7 @@ Phases execute in numeric order: 1 → 2 → 3 → 4 → 5 → 6 → 7 → 8 →
 | 2. Routing, layout class and frame-test harness | 10/10 | Complete    | 2026-11-17 |
 | 3. Session transcript | 8/8 | Complete    | 2026-11-18 |
 | 4. Session interaction and shell | 16/16 | Complete    | 2026-11-20 |
-| 5. Agent chat focus mode | 3/6 | In Progress|  |
+| 5. Agent chat focus mode | 4/6 | In Progress|  |
 | 6. Settings | 0/TBD | Not started | - |
 | 7. First run | 0/TBD | Not started | - |
 | 8. Editor and terminal | 0/TBD | Not started | - |
