@@ -2903,3 +2903,327 @@ fn every_focus_hit_target_meets_the_touch_floor() {
         }
     }
 }
+
+/// Asserts `label`'s node reports the same rect as `before`, and returns it.
+///
+/// All four edges, because a control can keep its top edge and lose its height —
+/// a composer that scrolled away under the thumb while its top stayed put would
+/// pass a `top`-only comparison.
+fn assert_did_not_move(
+    capture: &Capture,
+    before: egui::Rect,
+    label: &str,
+    case: &str,
+    when: &str,
+) -> egui::Rect {
+    let now = capture.rect_of(label).unwrap_or_else(|| {
+        panic!(
+            "{case}: {label:?} left the frame {when}: {:?}",
+            capture.texts
+        )
+    });
+    for (edge, was, is) in [
+        ("left", before.left(), now.left()),
+        ("right", before.right(), now.right()),
+        ("top", before.top(), now.top()),
+        ("bottom", before.bottom(), now.bottom()),
+    ] {
+        assert!(
+            (was - is).abs() <= 0.5,
+            "{case}: {label:?} moved {when}: {edge} {was:.1} -> {is:.1} \
+             ({before:?} -> {now:?})"
+        );
+    }
+    now
+}
+
+/// D-55 at 390×844: the 44 px header compresses, and nothing below it is
+/// painted inside it.
+///
+/// **The band is derived from real chrome.** `TOP_BAR` is the shell's top panel
+/// at every class (`ui_main.rs:64-67`) and the band starts one inner margin
+/// below it: `P8` for the phone `CentralPanel` (`ui_main.rs:89-94`), where the
+/// desktop and compact panels use `P12` (`ui_main.rs:210`, `:251`). A shell
+/// margin change moves this band with it, which is why it is arithmetic over the
+/// constants and not a literal.
+///
+/// **Which test owns what.** `ui_agent_chat::tests::the_focus_header_is_exactly_
+/// 44_px` owns the "the header is 44 px" claim, and states the design's own
+/// literal so it can catch the constant drifting. This test owns the *phone*
+/// band's contents: one line, inside the band, with the content below starting
+/// below it.
+///
+/// **What it catches.** A header whose body outgrew its band: the title's centre
+/// is measured against `band_top + HEADER_HEIGHT / 2`, so a body 16 px taller
+/// than the band moves it 8 pt and fails, with the measured centre in the
+/// message. A title that wrapped instead of truncating: it is taller than the
+/// band and `band.contains_rect` fails. A control that overlaps the band. And a
+/// header that dropped its second fact while compressing.
+///
+/// **The lower bound is the only bound, on purpose.** At 390 `focus_populated`
+/// overflows the page and the stacked sheet shares it, so the page opens pinned
+/// to `stick_to_bottom`, where the first row is culled and a partially clipped
+/// row reports its *layout* rect — above the viewport top — which would fail
+/// correct code. Inventing a tolerance wide enough to admit a clipped row would
+/// make the assertion unfalsifiable, so the upper side is left to the title
+/// centre and the band sweep, and this half is measured at scroll offset zero
+/// (`scroll_page_to_show`), where no clipping can excuse a row drawn into the
+/// band.
+#[test]
+fn the_phone_focus_header_compresses_and_never_overlaps() {
+    for theme in [ThemeChoice::Dark, ThemeChoice::Light] {
+        let case = format!("focus_populated AgentChat 390×844 {theme:?} header");
+        let mut app = fixtures::focus_populated().app();
+        app.router.go(Screen::AgentChat);
+        let mut harness = Harness::new(PHONE, theme);
+        let settled = harness.settle(|ui| app.frame_ui(ui));
+        let capture =
+            scroll_page_to_show(&mut harness, &mut app, settled, FOCUS_FIRST_ROW, &case);
+
+        let band_top = size::TOP_BAR + space::P8;
+        let band = egui::Rect::from_min_max(
+            egui::pos2(0.0, band_top),
+            egui::pos2(PHONE.x, band_top + crate::ui_agent_chat::HEADER_HEIGHT),
+        );
+
+        let title = capture.rect_of(FOCUS_TITLE).unwrap_or_else(|| {
+            panic!(
+                "{case}: the focus header's title {FOCUS_TITLE:?} is not in the frame: {:?}",
+                capture.texts
+            )
+        });
+        let centre = band_top + crate::ui_agent_chat::HEADER_HEIGHT / 2.0;
+        assert!(
+            (title.center().y - centre).abs() <= 4.0,
+            "{case}: the title must sit at the centre of the {} px band starting at \
+             {band_top} (expected centre {centre}, band {band:?}), measured {} ({title:?}) — \
+             a header body taller than its band moves it",
+            crate::ui_agent_chat::HEADER_HEIGHT,
+            title.center().y
+        );
+        assert!(
+            band.contains_rect(title),
+            "{case}: the title must be truncated, never wrapped: it leaves the {band_top}..{} \
+             band ({band:?}), measured {title:?}",
+            band.bottom()
+        );
+        assert!(
+            title.height() <= 28.0,
+            "{case}: the title must be one line at phone body size, measured {} pt tall ({title:?})",
+            title.height()
+        );
+
+        // D-55's second half, at scroll offset zero: nothing below the header is
+        // laid out inside it.
+        let first = capture.rect_of(FOCUS_FIRST_ROW).unwrap_or_else(|| {
+            panic!(
+                "{case}: the transcript's first row {FOCUS_FIRST_ROW:?} is not in the frame: {:?}",
+                capture.texts
+            )
+        });
+        assert!(
+            first.top() >= band.bottom() - 1.0,
+            "{case}: the first transcript row starts at {:.1}, inside the header band whose \
+             bottom is {:.1} ({first:?})",
+            first.top(),
+            band.bottom()
+        );
+
+        // "Nothing in the header may overlap the column below it", read both
+        // ways round: a control either ends above the band or starts below it.
+        let overlapping: Vec<String> = phone_targets(&capture)
+            .into_iter()
+            .filter(|(_, rect)| {
+                !(rect.bottom() <= band.top() + 0.5 || rect.top() >= band.bottom() - 0.5)
+            })
+            .map(|(name, rect)| format!("{name}: {rect:?}"))
+            .collect();
+        assert!(
+            overlapping.is_empty(),
+            "{case}: {} interactive node(s) overlap the {} px header band {band:?}:\n{}",
+            overlapping.len(),
+            crate::ui_agent_chat::HEADER_HEIGHT,
+            overlapping.join("\n")
+        );
+
+        // Compressing must not have dropped the second fact.
+        let figure = capture.rect_of(FOCUS_FIGURE).unwrap_or_else(|| {
+            panic!(
+                "{case}: the header's figure {FOCUS_FIGURE:?} is not painted: {:?}",
+                capture.texts
+            )
+        });
+        assert!(
+            band.contains_rect(figure),
+            "{case}: the header figure must stay inside the band {band:?}, measured {figure:?}"
+        );
+    }
+}
+
+/// D-54's corollary at 390: the sheet and the transcript share one page, and the
+/// composer and header do not move while that page scrolls.
+///
+/// **Which gesture this sends, and why.** The plan asks for "scroll until the
+/// sheet arrives"; 05-04 measured that the settled phone frame already reports
+/// `CONTEXT` without any wheel, because the sheet is the *last* block of the
+/// page the transcript also lives on and the page opens pinned to the bottom. A
+/// test that wheeled and then asserted "now visible" would therefore be vacuous.
+/// This one asserts the honest invariant instead, on rects that the wheel
+/// demonstrably moves:
+///
+/// - the sheet and the transcript move by the **same** delta, which is what
+///   makes them one `ScrollArea` rather than a sheet pinned outside it;
+/// - the composer's `TextInput`, the model button and the header's title move by
+///   **zero** across four wheel passes — the input does not scroll away under
+///   the thumb, and the header stays pinned;
+/// - a second pass puts the transcript's first row inside the frame, so the
+///   direction the deltas claim is the direction a reader can actually travel;
+/// - wheeling back down returns the page to the resting offset
+///   `stick_to_bottom` gives it, which is what makes the first delta a scroll
+///   and not a one-way jump.
+///
+/// What it catches: a composer mounted inside the scroll area (it moves on the
+/// first wheel), a header that scrolls with the content, and a sheet painted
+/// outside the page — that last one fails the delta equality, not a visibility
+/// check.
+#[test]
+fn the_phone_composer_stays_pinned_while_the_sidebar_scrolls() {
+    for theme in [ThemeChoice::Dark, ThemeChoice::Light] {
+        let case = format!("focus_populated AgentChat 390×844 {theme:?} pinned");
+        let mut app = fixtures::focus_populated().app();
+        app.router.go(Screen::AgentChat);
+        let mut harness = Harness::new(PHONE, theme);
+        let settled = harness.settle(|ui| app.frame_ui(ui));
+
+        let composer = composer_rect(&settled, &case);
+        let title = settled.rect_of(FOCUS_TITLE).unwrap_or_else(|| {
+            panic!(
+                "{case}: the focus header's title is not in the frame: {:?}",
+                settled.texts
+            )
+        });
+        let row = settled.rect_of(FOCUS_FIRST_ROW).unwrap_or_else(|| {
+            panic!(
+                "{case}: the transcript's first row is not in the frame: {:?}",
+                settled.texts
+            )
+        });
+        let sheet = settled.rect_of("CONTEXT").unwrap_or_else(|| {
+            panic!(
+                "{case}: the stacked sheet's first heading is not in the settled frame: {:?}",
+                settled.texts
+            )
+        });
+        // The premise, with no gesture: the two ends of one page, transcript
+        // first. If this ever fails, the page no longer overflows and the test
+        // below is measuring a scroll that cannot happen.
+        assert!(
+            row.top() < sheet.top(),
+            "{case}: the transcript must be laid out above the sheet on one page: row {row:?} \
+             against sheet {sheet:?}"
+        );
+
+        let moved = harness.wheel(page_pointer(), egui::vec2(0.0, PAGE_STEP), |ui| {
+            app.frame_ui(ui)
+        });
+        let row_moved = moved.rect_of(FOCUS_FIRST_ROW).unwrap_or_else(|| {
+            panic!(
+                "{case}: the transcript's first row left the frame on the first wheel: {:?}",
+                moved.texts
+            )
+        });
+        let sheet_moved = moved.rect_of("CONTEXT").unwrap_or_else(|| {
+            panic!(
+                "{case}: the sheet's first heading left the frame on the first wheel: {:?}",
+                moved.texts
+            )
+        });
+        let row_delta = row_moved.top() - row.top();
+        let sheet_delta = sheet_moved.top() - sheet.top();
+        assert!(
+            row_delta >= 100.0,
+            "{case}: a {PAGE_STEP} pt wheel must move the page, but the first row moved \
+             {row_delta:.1} pt ({row:?} -> {row_moved:?})"
+        );
+        assert!(
+            (sheet_delta - row_delta).abs() <= 1.0,
+            "{case}: the sheet and the transcript must be one scroll area, but the sheet moved \
+             {sheet_delta:.1} pt against the transcript's {row_delta:.1}"
+        );
+        assert_did_not_move(&moved, composer, "Message", &case, "on the first wheel");
+        assert_did_not_move(
+            &moved,
+            title,
+            FOCUS_TITLE,
+            &case,
+            "on the first wheel",
+        );
+
+        let top = harness.wheel(page_pointer(), egui::vec2(0.0, PAGE_STEP), |ui| {
+            app.frame_ui(ui)
+        });
+        let row_top = top.rect_of(FOCUS_FIRST_ROW).unwrap_or_else(|| {
+            panic!(
+                "{case}: the transcript's first row left the frame at the top of the page: {:?}",
+                top.texts
+            )
+        });
+        assert!(
+            phone_frame().contains_rect(row_top),
+            "{case}: two {PAGE_STEP} pt wheels must bring the transcript's first row inside the \
+             frame, measured {row_top:?}"
+        );
+        assert_did_not_move(&top, composer, "Message", &case, "at the top of the page");
+        let title_top = assert_did_not_move(
+            &top,
+            title,
+            FOCUS_TITLE,
+            &case,
+            "at the top of the page",
+        );
+        let band_bottom = size::TOP_BAR + space::P8 + crate::ui_agent_chat::HEADER_HEIGHT;
+        assert!(
+            title_top.top() >= size::TOP_BAR + space::P8 - 0.5
+                && title_top.bottom() <= band_bottom + 0.5,
+            "{case}: the pinned header must stay inside the {}..{band_bottom} band, measured \
+             {title_top:?}",
+            size::TOP_BAR + space::P8
+        );
+
+        // And back down: the page returns to the offset `stick_to_bottom` had it
+        // at, so the deltas above were a scroll and not a one-way jump.
+        // Two passes: the page is ~1200 pt taller than its viewport (measured:
+        // two `+600` passes reach the top), so two `-600` passes return it.
+        harness.wheel(page_pointer(), egui::vec2(0.0, -PAGE_STEP), |ui| {
+            app.frame_ui(ui)
+        });
+        let back = harness.wheel(page_pointer(), egui::vec2(0.0, -PAGE_STEP), |ui| {
+            app.frame_ui(ui)
+        });
+        let row_back = back.rect_of(FOCUS_FIRST_ROW).unwrap_or_else(|| {
+            panic!(
+                "{case}: the transcript's first row left the frame wheeling back down: {:?}",
+                back.texts
+            )
+        });
+        assert!(
+            (row_back.top() - row.top()).abs() <= 1.0,
+            "{case}: wheeling back down must return the page to the resting offset, but the first \
+             row is at {:.1} against {:.1} ({row_back:?} against {row:?})",
+            row_back.top(),
+            row.top()
+        );
+        let sheet_back = back.rect_of("CONTEXT").unwrap_or_else(|| {
+            panic!(
+                "{case}: the sheet's first heading left the frame wheeling back down: {:?}",
+                back.texts
+            )
+        });
+        assert!(
+            (sheet_back.top() - sheet.top()).abs() <= 1.0,
+            "{case}: the sheet must come back with the page, measured {sheet_back:?} against \
+             {sheet:?}"
+        );
+        assert_did_not_move(&back, composer, "Message", &case, "wheeling back down");
+    }
+}
