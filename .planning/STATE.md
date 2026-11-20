@@ -2,16 +2,16 @@
 gsd_state_version: 1.0
 milestone: v1.0
 milestone_name: milestone
-status: phase_complete
-stopped_at: "Phase 04 verified 70/70 (human_needed only on the blocked browser pass); Phase 05 ready to plan"
-last_updated: "2026-11-20T22:15:00.000Z"
+status: executing
+stopped_at: Phase 5 context gathered (D-44…D-55); ready to plan
+last_updated: "2026-11-20T22:36:00.938Z"
 last_activity: 2026-11-20
 progress:
   total_phases: 9
   completed_phases: 4
   total_plans: 42
   completed_plans: 42
-  percent: 44
+  percent: 33
 ---
 
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
@@ -133,6 +133,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-11-20T21:40:00.000Z
-Stopped at: Phase 04 verified 70/70 and marked complete (2026-11-20); SESSION-04/08/09 flipped. Next: Phase 05 (Agent chat focus mode) — no CONTEXT.md yet, so discuss before planning. Still unplanned: `1bf1e95` adds `bins/client/src/ui/cook.rs` (never declared in `ui/mod.rs`, references `theme::BRAND_*` constants that do not exist, so it does not compile) plus an untracked `animation-sample/Cooking.dc.html`.
-Resume file: .planning/phases/04-session-interaction-and-shell/.continue-here.md
+Last session: 2026-11-20T22:36:00.934Z
+Stopped at: Phase 5 context gathered (D-44…D-55); ready to plan
+Resume file: .planning/phases/05-agent-chat-focus-mode/05-CONTEXT.md
