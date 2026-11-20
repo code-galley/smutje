@@ -2732,3 +2732,174 @@ fn a_failed_model_change_leaves_the_selection_and_surfaces_the_error() {
             .collect::<Vec<_>>()
     );
 }
+
+// ---------------------------------------------------------------------------
+// The focus route's phone pass (CHAT-05, D-54, D-55)
+// ---------------------------------------------------------------------------
+
+/// The first transcript row `fixtures::focus_populated` paints.
+const FOCUS_FIRST_ROW: &str = "Add retries to the push path.";
+
+/// The focus header's title, as `focus_header` formats it (D-45, D-55).
+const FOCUS_TITLE: &str = "# Fix sync push retries";
+
+/// The header's one figure when both halves resolve (D-45).
+const FOCUS_FIGURE: &str = "42% · $0.210";
+
+/// The interactive nodes the focus route registers at 390×844.
+///
+/// Measured on `focus_populated` and `orphan_result` in both themes: **13** in
+/// all four passes, before and after the page is scrolled — the top bar's four
+/// controls, the composer's input, model button and send button, the status
+/// bar's executor pill, the disclosure the fixture carries, and the collapsed
+/// tool row. A record, not an assertion: the floor below is the assertion.
+const FOCUS_TARGETS_MEASURED: usize = 13;
+
+/// The focus walk's non-vacuity floor: two below the measured count, the same
+/// slack `phone_tab_floor` keeps, so one node leaving the frame does not make
+/// the test flaky while a route that paints only the shell's chrome falls far
+/// below it.
+const FOCUS_TARGET_FLOOR: usize = FOCUS_TARGETS_MEASURED - 2;
+
+/// The wheel step the phone page assertions send, in points.
+///
+/// Positive `y` is content motion toward **earlier** content, measured on this
+/// page: one `+600` pass moves every row down by exactly 600, and a second
+/// brings the first row from `-48` to `156`. That is the direction a thumb uses
+/// to walk back up a transcript that opened pinned to its newest row.
+const PAGE_STEP: f32 = 600.0;
+
+/// Where a wheel sent at a point inside the phone's transcript lands.
+fn page_pointer() -> egui::Pos2 {
+    egui::pos2(PHONE.x * 0.5, PHONE.y * 0.4)
+}
+
+/// Wheels the focus page until `label`'s node sits inside the phone frame.
+///
+/// **`rect_of` is not visibility.** A `ScrollArea` culls a row's paint but
+/// AccessKit still reports its *layout* rect, so a row 300 px above the viewport
+/// answers `rect_of` — and a rect above the viewport is not a thumb target.
+/// `phone_frame().contains_rect` is the stronger predicate the loop uses, and it
+/// is what makes the floor walk measure the row it names rather than its echo.
+///
+/// **The gesture is the reader's, not a written offset.** `stick_to_bottom`
+/// opens the page pinned to the newest row (05-04 measured the sheet in that
+/// frame), so everything above it is laid out at negative `y`; the wheel below
+/// is the same one a reader sends. The loop is bounded and its failure prints
+/// every target's rect, because a row the page cannot reach must not be
+/// reportable as a pass by [`assert_phone_floor`].
+fn scroll_page_to_show(
+    harness: &mut Harness,
+    app: &mut ClientApp,
+    capture: Capture,
+    label: &str,
+    case: &str,
+) -> Capture {
+    let mut capture = capture;
+    for _ in 0..4 {
+        if let Some(rect) = capture.rect_of(label)
+            && phone_frame().contains_rect(rect)
+        {
+            return capture;
+        }
+        capture = harness.wheel(page_pointer(), egui::vec2(0.0, PAGE_STEP), |ui| {
+            app.frame_ui(ui)
+        });
+    }
+    let targets: Vec<String> = phone_targets(&capture)
+        .into_iter()
+        .map(|(name, rect)| format!("{name}: {rect:?}"))
+        .collect();
+    panic!("{case}: could not scroll {label:?} into the frame at 390×844: {targets:#?}");
+}
+
+/// CHAT-05 / SESSION-09's phone floor, on the **focus** route.
+///
+/// Two fixtures × two themes at 390×844, because the two boxed presentations
+/// take different branches of `tool_run_ui`: `focus_populated` carries an `edit`
+/// card (a `Card`, with a live diff behind it) and `orphan_result` a resolved
+/// `bash` (a `Shell`), so a walk over one of them would leave the other's
+/// collapsed row unmeasured — 04-VERIFICATION's gap in its focus-mode form.
+///
+/// **Non-vacuity is part of the assertion.** The floor is
+/// [`FOCUS_TARGET_FLOOR`] (two below the [`FOCUS_TARGETS_MEASURED`] nodes
+/// measured at the time of writing), and two by-name guards run *before* any
+/// height: the composer's `TextInput` and this fixture's collapsed row. Without
+/// them a route that painted the top bar's `SET` button and nothing else would
+/// clear a count and report success (Pitfall 7); the guards fail naming the row
+/// that is missing instead.
+///
+/// **The row is measured on screen.** The page opens pinned to its newest row,
+/// so the collapsed row is laid out above the fold with a layout rect that would
+/// pass a height check while no thumb could reach it; [`scroll_page_to_show`]
+/// scrolls it into the frame first. The collapsed row is a
+/// `primitives::clickable_row` at `touch_min_size(ui).y.max(space::P24)`
+/// (`ui_session.rs:1057`), which is 44 px at 390 and 24 px at 1440 — which is
+/// why this walk never runs at Desktop.
+///
+/// The row is also bounded from *above* — `TOUCH_TARGET + P8` — because a floor
+/// alone would pass a 200 px band that swallowed the transcript.
+#[test]
+fn every_focus_hit_target_meets_the_touch_floor() {
+    for theme in [ThemeChoice::Dark, ThemeChoice::Light] {
+        for (fixture, row_label) in [
+            (
+                fixtures::focus_populated as fn() -> Fixture,
+                "Expand edit crates/sync/src/push.rs",
+            ),
+            (
+                fixtures::orphan_result as fn() -> Fixture,
+                "Expand bash cargo test -p smutje-sync",
+            ),
+        ] {
+            let rendered = fixture();
+            let case = format!("{} AgentChat 390×844 {theme:?}", rendered.name);
+            let mut app = rendered.app();
+            app.router.go(Screen::AgentChat);
+            let mut harness = Harness::new(PHONE, theme);
+            let settled = harness.settle(|ui| app.frame_ui(ui));
+            let capture =
+                scroll_page_to_show(&mut harness, &mut app, settled, row_label, &case);
+
+            let targets = phone_targets(&capture);
+            let names: Vec<&str> = targets.iter().map(|(name, _)| name.as_str()).collect();
+            assert!(
+                targets.len() >= FOCUS_TARGET_FLOOR,
+                "{case}: the walk checked only {} nodes, below its {FOCUS_TARGET_FLOOR} floor \
+                 ({FOCUS_TARGETS_MEASURED} at the time of writing): {names:#?}",
+                targets.len()
+            );
+
+            // Guard 1: the composer's input. A route that forgot to mount the
+            // composer would otherwise be measured on the shell's chrome.
+            assert!(
+                targets.iter().any(|(name, _)| name.contains("\"Message\"")),
+                "{case}: the walk found no composer input (\"Message\") — the route paints no \
+                 TextInput: {names:#?}"
+            );
+            // Guard 2: this fixture's collapsed row. This is the control the
+            // phase added, and the one `interact_size` cannot reach.
+            let row = targets
+                .iter()
+                .find(|(name, _)| name.contains(row_label))
+                .map(|(_, rect)| *rect)
+                .unwrap_or_else(|| {
+                    panic!(
+                        "{case}: the walk found no {row_label:?} row — the collapsed tool row is \
+                         not a hit target: {names:#?}"
+                    )
+                });
+            assert!(
+                row.height() >= size::TOUCH_TARGET - 0.5
+                    && row.height() <= size::TOUCH_TARGET + space::P8,
+                "{case}: the collapsed row is {:.1} px tall, expected the {} px floor and not a \
+                 band taller than {} px: {row:?}",
+                row.height(),
+                size::TOUCH_TARGET,
+                size::TOUCH_TARGET + space::P8
+            );
+
+            assert_phone_floor(&capture, &case, FOCUS_TARGET_FLOOR, FOCUS_TARGETS_MEASURED);
+        }
+    }
+}
