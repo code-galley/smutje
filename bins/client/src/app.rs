@@ -616,6 +616,15 @@ impl ClientApp {
     pub fn select_session(&mut self, ctx: &Context, session_id: SessionId) {
         self.router.go(Screen::Session);
         if self.selected_session == Some(session_id) {
+            // `new()` restores `persisted.selected_session` before the sessions
+            // arrive, so the restore path reaches this guard with the session
+            // already selected — and the early return used to skip both the
+            // history load and the event stream. The chat then stayed empty and
+            // no live event was folded until "Reload messages": the frame tests
+            // never covered the restored selection. Open whatever the session
+            // is missing, and a re-click of the current row heals a dead socket
+            // the same way.
+            self.open_session_stream(ctx, session_id);
             return;
         }
         if let Some(previous) = self.selected_session {
@@ -647,6 +656,44 @@ impl ClientApp {
         self.session = state;
         self.load_composer();
         if after.is_none() {
+            self.load_messages(session_id);
+        }
+        self.live.connect(
+            ctx,
+            &self.api.base,
+            &self.api.token,
+            session_id,
+            after,
+            self.now,
+        );
+    }
+
+    /// Opens the history and the event stream for a session that is already
+    /// selected.
+    ///
+    /// The restore path and a re-click of the current row both arrive here with
+    /// `selected_session` already set. A socket that is open, handshaking or
+    /// retrying for this session is left alone; a missing or failed one is
+    /// (re)connected, and the history is fetched only when this state has none.
+    fn open_session_stream(&mut self, ctx: &Context, session_id: SessionId) {
+        let healthy = self.live.session_id == Some(session_id)
+            && self.live.state != crate::live::LinkState::Failed;
+        if healthy {
+            return;
+        }
+        // The restore path skipped the whole body above, so the metadata and the
+        // per-session draft have to be filled here too; a re-click of a live row
+        // keeps whatever it already has.
+        if self.session.session.is_none() {
+            self.session.session = self
+                .sessions
+                .iter()
+                .find(|session| session.id == session_id)
+                .cloned();
+            self.load_composer();
+        }
+        let after = self.session.last_event_id;
+        if self.session.messages.is_empty() {
             self.load_messages(session_id);
         }
         self.live.connect(
@@ -1548,6 +1595,37 @@ mod tests {
         assert_eq!(
             app.composer, "B's draft",
             "A's text must never appear in B's draft"
+        );
+    }
+
+    /// Regression: the startup restore selects `persisted.selected_session`
+    /// before the sessions load, so `reconcile_session` calls `select_session`
+    /// with the row already selected. The early return used to skip both the
+    /// history fetch and the event stream, which left the chat empty and never
+    /// folding live events until "Reload messages" was clicked.
+    #[test]
+    fn a_restored_selection_opens_its_event_stream() {
+        let ctx = Context::default();
+        let mut app = offline_app(fixtures::permission_pending());
+        let session_id = app
+            .selected_session
+            .expect("the fixture selects its session");
+        // What `ClientApp::new` leaves behind: the row is selected, no socket.
+        app.live.close();
+        assert_eq!(app.live.state, crate::live::LinkState::Idle);
+        assert_eq!(app.live.session_id, None);
+
+        app.select_session(&ctx, session_id);
+
+        assert_eq!(
+            app.live.session_id,
+            Some(session_id),
+            "an already-selected session must still open its event stream"
+        );
+        assert_ne!(
+            app.live.state,
+            crate::live::LinkState::Idle,
+            "the restore path must leave the link connecting (or failed), never idle"
         );
     }
 
