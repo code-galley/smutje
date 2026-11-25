@@ -2178,3 +2178,59 @@ replay ends at the true `idle`.
   appends neither a resolution nor a status.
 - **Still no hub publish.** This remains a boot-time log append; `assemble`
   runs before any controller can subscribe.
+
+## 2026-11-26 — Permission prompts are transcript rows; D-41's prompt placement is superseded by directive
+
+D-41 (`.planning/phases/03-session-transcript/03-CONTEXT.md`) drew open,
+user-actionable state as chrome: the pending permission prompt was pinned
+between the transcript and the composer, outside the `ScrollArea`, on the
+reason that "the one thing a user must answer cannot be something they have to
+hunt for". The user has overridden that explicitly — prompts should appear
+inline from now on — so this is a deliberate change to a recorded decision,
+not a regression. What stands of D-41: history is items (as amended by D-43),
+and the todo list stays a context-panel snapshot. Only the prompt's placement
+changes. `docs/ui-design.md` never stated the pinned behaviour; §6 already
+says prompts "appear inline in chat on every controller", so the screen is now
+consistent with the contract and the visual language is untouched.
+
+- **The prompt sits with the tool call it interrupts.**
+  `ui_session::permission_rows_ui` (the renamed `permissions_ui`) paints inside
+  the scroll area: open prompts in `session.permissions` order as the final
+  rows, then the settled cards from `session.resolved` (still turn-bounded),
+  then the existing 12 pt tail. The jump target (`last_rect`) and the
+  tail-space logic move to the last painted row — prompt rows included — so
+  `stick_to_bottom` and the jump control behave exactly as they do for
+  messages. The pinned call and its D-41 comment are deleted; exactly one
+  prompt paints.
+- **"Cannot hunt for it" is answered by the scroll contract, not by pinning.**
+  At the bottom, `stick_to_bottom(true)` keeps the newest rows — the prompt
+  among them — in view the way streamed tokens always have. Scrolled up, the
+  jump control is the way back, and its target now ends at the prompt.
+- **A new prompt never yanks a reading user.** The choice was arming
+  `jump_to_latest` when a prompt appears versus leaving the jump control; the
+  recorded rules pick the second. D-27, as recorded, governs Esc and modals
+  only — no scroll rule exists under it — but UI-design §6's "controller
+  reconnect replays missed events without a visible jump" and SESSION-07's
+  stick-only-when-already-at-bottom contract both say content arriving does
+  not move the view. A prompt arriving mid-read leaves the offset unchanged,
+  `a_prompt_arriving_scrolled_up_leaves_the_view_and_reaches_the_prompt` pins
+  it, and the jump control carries the user back.
+- **Answers dispatch after the pass, not during paint.** The rows painter
+  collects picks and `session_view` posts them once the scroll area has let
+  `self` go — the same frame the click landed on, with `permission_answers`
+  showing the optimistic card as before.
+- **The diagnostic stays chrome.** "The executor is waiting for a permission
+  answer that is not in this stream." keeps its notice-banner slot, the
+  composer panel is untouched, and the "N permission(s) pending" status label
+  beside it stays. The trade-off, named honestly: scrolled up, the floating
+  jump control can now overlap prompt-card content near the viewport's bottom
+  right instead of floating beside chrome — the overlay has always floated
+  over transcript rows, so this is the existing behaviour reaching more rows,
+  not a new one.
+- **The frame guard inverted.** `a_pending_permission_stays_out_of_the_scroll_area`
+  — written to catch exactly this move — is now
+  `a_pending_permission_paints_as_the_transcripts_final_row`: the prompt
+  paints below the newest stream row, above the composer, exactly once
+  (`Role::Label`-counted, since egui files one paint as both a `Label` and a
+  `TextRun` node), at 1440×900 and 390×844 in both themes.
+

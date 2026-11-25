@@ -337,10 +337,6 @@ impl ClientApp {
         }
 
         ui.add_space(space::P8);
-        // D-41: the prompt is chrome outside the scroll area, pinned above the
-        // composer, because the one thing a user must answer cannot be
-        // something they have to hunt for.
-        self.permissions_ui(ui, &colors);
 
         // The salt names the session: two mounted session views (Phase 5's
         // focus mode, a phone sheet) must not share the panel's state.
@@ -368,6 +364,7 @@ impl ClientApp {
         let session_id = self.selected_session;
         let mut jump = self.transcript.jump_to_latest;
         let mut last_rect = None;
+        let mut answers = Vec::new();
         let out = ScrollArea::vertical()
             .id_salt(("transcript", session_id))
             .stick_to_bottom(true)
@@ -375,6 +372,13 @@ impl ClientApp {
             .show(ui, |ui| {
                 let items = crate::chat_stream::items(&self.session);
                 self.chat_items_ui(ui, &items, &colors, &mut last_rect);
+                // The prompts are the transcript's final rows, not chrome
+                // (D-41 superseded, 2026-11-26): the pending ask paints with
+                // the tool call it interrupts and the settled cards follow it,
+                // so they scroll with the history. They update `last_rect`, so
+                // the tail below and the jump target both end at the prompts
+                // and sticking still holds them in view.
+                self.permission_rows_ui(ui, &colors, &mut last_rect, &mut answers);
                 // Keep the last row clear of the composer edge. The gap is part
                 // of the jump target below: a rect that stopped at the last row
                 // would land the view 12 pt short of the end, where the offset
@@ -436,24 +440,47 @@ impl ClientApp {
                 self.transcript.jump_to_latest = true;
             }
         }
+
+        // Dispatch what the pass picked, after the area has let `self` go: the
+        // rows painter takes `&self`, so the answers it collected during
+        // layout post here — the same frame the click landed on, with the
+        // optimistic card following from `permission_answers`.
+        if let Some(session_id) = session_id {
+            for (request_id, decision) in answers {
+                self.answer_permission(session_id, &request_id, decision);
+            }
+        }
     }
 
-    /// Open prompts, then the ones answered this turn (SESSION-04).
+    /// Open prompts, then the ones answered this turn (SESSION-04), as the
+    /// transcript's final rows.
     ///
-    /// D-41: the prompt is chrome above the composer, outside the scroll area,
-    /// because the one thing a user must answer cannot be something they have
-    /// to hunt for. The settled cards share the slot — they are what the user
-    /// just answered, so they are read in the same place — and the reducer
-    /// clears them when the turn ends, so they cannot pin the composer.
-    fn permissions_ui(&mut self, ui: &mut Ui, colors: &Colors) {
+    /// The user has overridden D-41 ("open state is chrome", 2026-11-26): a
+    /// pending prompt belongs to the turn it interrupts, so it paints with the
+    /// pending tool call instead of pinned above the composer, and the settled
+    /// cards follow it as rows. Both scroll with the history. Reachability no
+    /// longer comes from pinning: `stick_to_bottom` keeps the newest rows on
+    /// screen while the user is at the bottom, and the jump control is the way
+    /// back when they are not — a new prompt never arms `jump_to_latest` by
+    /// itself, the same no-yank rule the stream's appended tokens follow.
+    ///
+    /// Picks are collected into `answers` rather than posted here so this
+    /// painter can take `&self` mid-layout; `session_view` dispatches them once
+    /// the scroll area has returned. `last_rect` moves to the painted rows, so
+    /// the caller's tail gap and jump target include them; an empty transcript
+    /// paints its rows alone and still arms both.
+    fn permission_rows_ui(
+        &self,
+        ui: &mut Ui,
+        colors: &Colors,
+        last_rect: &mut Option<egui::Rect>,
+        answers: &mut Vec<(String, smutje_protocol::PermissionDecision)>,
+    ) {
         let prompts = self.session.permissions.clone();
         let resolved = self.session.resolved.clone();
         if prompts.is_empty() && resolved.is_empty() {
             return;
         }
-        let Some(session_id) = self.selected_session else {
-            return;
-        };
 
         for prompt in prompts {
             if let Some(decision) = self.permission_answers.get(&prompt.request_id).copied() {
@@ -470,7 +497,7 @@ impl ClientApp {
                     .choices(&prompt.choices)
                     .show(ui, colors);
                 if let Some(decision) = picked {
-                    self.answer_permission(session_id, &prompt.request_id, decision);
+                    answers.push((prompt.request_id.clone(), decision));
                 }
             }
             ui.add_space(space::P8);
@@ -489,6 +516,11 @@ impl ClientApp {
                 .show(ui, colors);
             ui.add_space(space::P8);
         }
+
+        // The rows just painted are the transcript's end: hand the bottom to
+        // the caller's jump target so a jump lands on the prompts and the
+        // 12 pt tail below is measured from them.
+        *last_rect = Some(ui.min_rect());
     }
 
     /// Draws the composer through [`crate::ui::composer`] (SESSION-05).
@@ -717,7 +749,8 @@ impl ClientApp {
     /// `chat_stream::items` is the only place a protocol part becomes a row;
     /// this painter walks its result once and never scans `messages` itself.
     /// `last_rect` is set after the final row so the caller's jump target is
-    /// the bottom of what was painted — an empty transcript leaves it `None`.
+    /// the bottom of what was painted; the permission rows painted after this
+    /// overwrite it when they exist. An empty transcript leaves it `None`.
     fn chat_items_ui(
         &self,
         ui: &mut Ui,
@@ -1168,7 +1201,8 @@ mod tests {
     use egui::vec2;
     use serde_json::json;
     use smutje_protocol::{
-        EventPayload, Message, Part, PartId, PermissionDecision, Session, SessionId,
+        EventPayload, Message, Part, PartId, PermissionDecision, PermissionPrompt, Session,
+        SessionId,
     };
     use uuid::Uuid;
 
@@ -1495,36 +1529,237 @@ mod tests {
         );
     }
 
-    /// A pending permission prompt stays above the composer.
+    /// A pending permission prompt is a row in the transcript, not chrome.
     ///
-    /// What this catches: moving `permissions_ui` into the item loop, where the
-    /// prompt would scroll away with the history. The prompt is painted before
-    /// the composer panel claims the bottom, so this holds; if that changes, the
-    /// assertion inverts (D-41).
+    /// What this catches: a return to the retired D-41 placement, where the
+    /// prompt painted between the notice and the composer panel, above every
+    /// transcript row and outside the scroll area. The user's 2026-11-26
+    /// directive supersedes that decision, so the old assertion inverts: the
+    /// prompt now paints **below** the newest stream rows, as the transcript's
+    /// final rows, and still above the composer. Exactly one prompt paints —
+    /// the row, with no second copy pinned in chrome.
     #[test]
-    fn a_pending_permission_stays_out_of_the_scroll_area() {
-        let size = vec2(1440.0, 900.0);
-        let case = "permission_pending Session 1440×900 Dark";
-        let capture = Harness::render(
-            &fixtures::permission_pending(),
-            Screen::Session,
-            size,
-            ThemeChoice::Dark,
+    fn a_pending_permission_paints_as_the_transcripts_final_row() {
+        for theme in [ThemeChoice::Dark, ThemeChoice::Light] {
+            for (width, height) in [(1440.0, 900.0), (390.0, 844.0)] {
+                let size = vec2(width, height);
+                let case = format!("permission_pending Session {width}×{height} {theme:?} inline");
+                let capture = Harness::render(
+                    &fixtures::permission_pending(),
+                    Screen::Session,
+                    size,
+                    theme,
+                );
+
+                capture.assert_drew(&case, 1, &["Run the test suite?"]);
+
+                // One card, not two: the row inside the transcript must be the
+                // only copy, so a half-removed pinned call fails here even
+                // where both paints happen to sit plausibly. `Role::Label`
+                // only: egui files the same paint again as a `TextRun` node,
+                // which would double every count.
+                let prompts = capture
+                    .tree
+                    .as_ref()
+                    .expect("the capture carries an AccessKit tree")
+                    .nodes
+                    .iter()
+                    .filter(|(_, node)| {
+                        node.role() == egui::Role::Label
+                            && (node.label() == Some("Run the test suite?")
+                                || node.value() == Some("Run the test suite?"))
+                    })
+                    .count();
+                assert_eq!(
+                    prompts, 1,
+                    "{case}: the prompt must paint once, in the transcript: {:?}",
+                    capture.texts
+                );
+
+                let prompt = capture
+                    .label_center("Run the test suite?")
+                    .unwrap_or_else(|| {
+                        panic!("{case}: the prompt is missing: {:?}", capture.texts)
+                    });
+                // `section_label` uppercases, so the composer's own heading paints MESSAGE.
+                let composer = capture.label_center("MESSAGE").unwrap_or_else(|| {
+                    panic!(
+                        "{case}: the composer heading is missing: {:?}",
+                        capture.texts
+                    )
+                });
+                assert!(
+                    prompt.y < composer.y,
+                    "{case}: the permission row painted below the composer ({prompt:?} then {composer:?})"
+                );
+
+                // Below the newest stream row: the bound that inverts the old
+                // pinned placement, which painted above every visible row.
+                // Candidates descend the transcript, so whichever is visible
+                // lowest is the comparison; the newest of them is the last
+                // stream item when nothing is culled.
+                let last_stream_row = [
+                    "DIFF · crates/sync/src/push.rs  +4 −1",
+                    "retry(|| send())?",
+                    "I'll wrap push() in a retry with exponential backoff.",
+                ]
+                .into_iter()
+                .filter_map(|text| capture.label_center(text))
+                .max_by(|first, second| first.y.total_cmp(&second.y))
+                .unwrap_or_else(|| {
+                    panic!(
+                        "{case}: no stream row painted, so the prompt has nothing to follow: {:?}",
+                        capture.texts
+                    )
+                });
+                assert!(
+                    last_stream_row.y < prompt.y,
+                    "{case}: the prompt painted above the stream rows it should follow \
+                     ({prompt:?} then {last_stream_row:?}) — the pinned chrome is back"
+                );
+            }
+        }
+    }
+
+    /// Settled prompts paint as rows too, and an open ask leads them.
+    ///
+    /// The 2026-11-26 decision moves the whole slot into the transcript: the
+    /// settled cards the user just answered follow the open rows. What this
+    /// catches: settled cards re-pinned to chrome, or their order flipped so
+    /// the card a user is deciding on trails the ones already answered. The
+    /// state is real (two asks in one turn, one already answered by another
+    /// editor); desktop width only, because three cards exceed the phone
+    /// transcript's window and the matrix covers the settled card there.
+    #[test]
+    fn a_settled_permission_paints_as_a_row_behind_the_open_one() {
+        for theme in [ThemeChoice::Dark, ThemeChoice::Light] {
+            let size = vec2(1440.0, 900.0);
+            let case = format!("permission_mixed Session 1440×900 {theme:?} inline");
+            let mut app = fixtures::permission_resolved().app();
+            app.session.permissions = vec![PermissionPrompt {
+                request_id: "perm-3".to_owned(),
+                tool: "bash".to_owned(),
+                description: "Push to origin/?".to_owned(),
+                choices: vec![PermissionDecision::AllowOnce, PermissionDecision::DenyOnce],
+                any_editor: true,
+            }];
+            if let Some(session) = app.session.session.as_mut() {
+                session.status = SessionStatus::WaitingForPermission;
+            }
+            app.router.go(Screen::Session);
+            let capture = Harness::new(size, theme).settle(|ui| app.frame_ui(ui));
+
+            capture.assert_drew(&case, 1, &["Push to origin/?", "For this session by Ana"]);
+
+            let open = capture.label_center("Push to origin/?").unwrap_or_else(|| {
+                panic!("{case}: the open prompt is missing: {:?}", capture.texts)
+            });
+            let settled = capture
+                .label_center("For this session by Ana")
+                .unwrap_or_else(|| {
+                    panic!("{case}: the settled card is missing: {:?}", capture.texts)
+                });
+            let composer = capture.label_center("MESSAGE").unwrap_or_else(|| {
+                panic!(
+                    "{case}: the composer heading is missing: {:?}",
+                    capture.texts
+                )
+            });
+            let last_stream_row = [
+                "DIFF · crates/sync/src/push.rs  +4 −1",
+                "retry(|| send())?",
+                "I'll wrap push() in a retry with exponential backoff.",
+            ]
+            .into_iter()
+            .filter_map(|text| capture.label_center(text))
+            .max_by(|first, second| first.y.total_cmp(&second.y))
+            .unwrap_or_else(|| panic!("{case}: no stream row painted: {:?}", capture.texts));
+
+            assert!(
+                last_stream_row.y < open.y && open.y < settled.y && settled.y < composer.y,
+                "{case}: the rows must run stream → open prompt → settled card → composer \
+                 ({last_stream_row:?} then {open:?} then {settled:?} then {composer:?})"
+            );
+        }
+    }
+
+    /// A prompt arriving while the user is scrolled up neither yanks the view
+    /// nor strands the ask: the offset holds, the jump control appears, and
+    /// using it lands on the prompt.
+    ///
+    /// The scroll half of the 2026-11-26 decision: a new prompt never arms
+    /// `jump_to_latest` by itself — the stream never drags a reading user
+    /// anywhere (see
+    /// `scrolling_up_stops_the_follow_and_new_output_does_not_move_the_view`),
+    /// and "cannot hunt for it" is answered by stick-to-bottom at
+    /// the bottom plus this control above it, not by pinning. What this
+    /// also catches: a jump target that stops at the last message, leaving
+    /// the prompt — the thing the jump is *for* — below the fold.
+    #[test]
+    fn a_prompt_arriving_scrolled_up_leaves_the_view_and_reaches_the_prompt() {
+        let mut app = long_session();
+        let mut harness = Harness::new(vec2(1440.0, 900.0), ThemeChoice::Dark);
+        settle(&mut harness, &mut app);
+        harness.wheel(egui::pos2(720.0, 420.0), egui::vec2(0.0, 240.0), |ui| {
+            app.frame_ui(ui)
+        });
+        settle(&mut harness, &mut app);
+        assert!(
+            !app.transcript.at_bottom,
+            "the test needs the view scrolled up before the prompt arrives"
         );
 
-        let prompt = capture
-            .label_center("Run the test suite?")
-            .unwrap_or_else(|| panic!("{case}: the prompt is missing: {:?}", capture.texts));
-        // `section_label` uppercases, so the composer's own heading paints MESSAGE.
-        let composer = capture.label_center("MESSAGE").unwrap_or_else(|| {
+        // The prompt arrives mid-read.
+        let before = app.transcript.offset;
+        app.session.permissions = vec![PermissionPrompt {
+            request_id: "perm-1".to_owned(),
+            tool: "bash".to_owned(),
+            description: "Run the test suite?".to_owned(),
+            choices: vec![PermissionDecision::AllowOnce, PermissionDecision::DenyOnce],
+            any_editor: true,
+        }];
+        if let Some(session) = app.session.session.as_mut() {
+            session.status = SessionStatus::WaitingForPermission;
+        }
+
+        let capture = settle(&mut harness, &mut app);
+        assert!(
+            (app.transcript.offset - before).abs() < 1.0,
+            "a new prompt moved a scrolled-up view: before {before}, after {}",
+            app.transcript.offset
+        );
+        assert!(
+            !app.transcript.jump_to_latest,
+            "a new prompt must not arm the jump on its own"
+        );
+        let centre = capture.label_center("↓ latest").unwrap_or_else(|| {
             panic!(
-                "{case}: the composer heading is missing: {:?}",
+                "the user is scrolled up, so the jump control must be offered: {:?}",
                 capture.texts
             )
         });
+
+        // The control is the way back, and its target is the prompt: settle to
+        // the end and the ask is the last thing in the view.
+        harness.click(centre, |ui| app.frame_ui(ui));
+        let passes = settle_until_at_bottom(&mut harness, &mut app, 120);
+        let capture = settle(&mut harness, &mut app);
         assert!(
-            prompt.y < composer.y,
-            "{case}: the permission prompt painted below the composer ({prompt:?} then {composer:?})"
+            app.transcript.at_bottom,
+            "the jump must return to the bottom (reached it in {passes} passes)"
+        );
+        assert!(
+            capture
+                .texts
+                .iter()
+                .any(|text| text.contains("Run the test suite?")),
+            "the prompt must be in view at the bottom it jumped to: {:?}",
+            capture.texts
+        );
+        assert!(
+            capture.label_center("↓ latest").is_none(),
+            "the control must disappear once the view is back: {:?}",
+            capture.texts
         );
     }
 
