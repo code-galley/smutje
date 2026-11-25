@@ -1079,10 +1079,25 @@ impl ClientApp {
                 } else {
                     RichText::new(name)
                 };
-                if ui.selectable_label(selected, label.small()).clicked() {
+                // SESSION-09: neither a `.small()` selectable nor a `.small()`
+                // button carries a minimum of its own, so both ask for the
+                // phone floor. Desktop's `touch_min_size` is zero, which keeps
+                // the tab strip exactly as it was.
+                let tab = ui.add(
+                    egui::Button::selectable(selected, label.small())
+                        .min_size(primitives::touch_min_size(ui)),
+                );
+                if tab.clicked() {
                     activate = Some(path.clone());
                 }
-                if ui.small_button("×").on_hover_text("Close tab").clicked() {
+                let close_button = ui
+                    .add(
+                        egui::Button::new("×")
+                            .small()
+                            .min_size(primitives::touch_min_size(ui)),
+                    )
+                    .on_hover_text("Close tab");
+                if close_button.clicked() {
                     close = Some(path);
                 }
             }

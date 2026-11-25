@@ -17,9 +17,11 @@
 //! contains no Compact size; plan 03's 899×900 and 800 px cases are the Compact
 //! coverage.
 
+use chrono::Utc;
 use smutje_protocol::{
-    EditorDiagnostic, EditorSeverity, EventPayload, ModelInfo, PermissionDecision, SessionStatus,
-    TextPosition, TextRange, UpdateSessionRequest,
+    EditorDiagnostic, EditorSeverity, EventPayload, FileEntry, FileTree, ModelInfo,
+    PermissionDecision, SessionStatus, SyncChange, SyncChangeStatus, SyncDiffResponse,
+    SyncFileDiff, SyncStatus, TextPosition, TextRange, UpdateSessionRequest,
 };
 
 use crate::{
@@ -1238,28 +1240,48 @@ fn phone_targets(capture: &Capture) -> Vec<(String, egui::Rect)> {
 
 /// SESSION-09 / T-04-24: every interactive node at 390×844 is ≥44 px tall.
 ///
-/// The walk runs over the widest control set (`permission_pending`: header,
-/// prompt buttons, composer) and then over the Sessions tab (the sidebar's two
-/// controls), in both themes — a palette swap must not change geometry.
+/// The walk runs over **all seven** [`MobileTab`] variants in both themes,
+/// because the phone step is one `interact_size` value and the hand-painted
+/// controls live in the tab bodies it cannot reach. Each pass mounts what its
+/// tab needs, so the walk is not measuring an empty body:
+///
+/// - `Chat` and `Sessions` render `permission_pending` (the widest control set
+///   and the sidebar);
+/// - `Files` mounts a real tree with an expanded directory and a selected file
+///   (the row targets and both small buttons);
+/// - `Editor` opens one file, so its tab strip and close button paint;
+/// - `Terminal` paints its empty-state `New terminal` control;
+/// - `Diff` mounts `diff_card`'s live diff plus a working-copy diff;
+/// - `jj` (`MobileTab::Sync`) mounts a status with one change.
 ///
 /// **Non-vacuity is part of the assertion.** Each pass demands a minimum number
 /// of *checked* nodes, because the failure Pitfall 7 names is a walk that
 /// silently measures nothing and reports success. The floors are set just below
-/// the counts measured at the time of writing (**22** on Chat, **16** on
-/// Sessions), so an unrelated row leaving the viewport does not make the test
-/// flaky while a tree that collapsed still falls far below them.
+/// the counts measured at the time of writing, so an unrelated row leaving the
+/// viewport does not make the test flaky while a tree that collapsed still
+/// falls far below them.
 #[test]
 fn every_phone_hit_target_meets_the_touch_floor() {
-    // Chat tab: the widest control set the phone can paint.
+    // Every tab, so a hand-painted control in Files/Diff/jj/Editor cannot hide
+    // behind a walk that only ever rendered Chat. The third value is the
+    // measured count the floor is set just below.
+    const TABS: [(MobileTab, usize, usize); 7] = [
+        (MobileTab::Sessions, 14, 16),
+        (MobileTab::Chat, 20, 22),
+        (MobileTab::Files, 15, 17),
+        (MobileTab::Editor, 17, 19),
+        (MobileTab::Terminal, 11, 13),
+        (MobileTab::Diff, 13, 15),
+        (MobileTab::Sync, 15, 17),
+    ];
+
     for theme in [ThemeChoice::Dark, ThemeChoice::Light] {
-        let case = format!("permission_pending Session Chat 390×844 {theme:?}");
-        let capture = Harness::render(
-            &fixtures::permission_pending(),
-            Screen::Session,
-            PHONE,
-            theme,
-        );
-        assert_phone_floor(&capture, &case, 20, 22);
+        for (tab, min_checked, measured) in TABS {
+            let mut app = phone_tab_app(tab);
+            let case = format!("permission_pending Session {tab:?} 390×844 {theme:?}");
+            let capture = Harness::render_with(PHONE, theme, |ui| app.frame_ui(ui));
+            assert_phone_floor(&capture, &case, min_checked, measured);
+        }
 
         // The status bar's executor pill is the control the phone chrome had to
         // grow for, and it is the one the `interact_size` step cannot reach at
@@ -1267,6 +1289,9 @@ fn every_phone_hit_target_meets_the_touch_floor() {
         // by name, so the pill's *own* node is what satisfies the floor rather
         // than some neighbouring 44 px control (T-04-24, task 1's third
         // criterion).
+        let mut app = phone_tab_app(MobileTab::Chat);
+        let case = format!("permission_pending Session Chat 390×844 {theme:?}");
+        let capture = Harness::render_with(PHONE, theme, |ui| app.frame_ui(ui));
         let pill = capture.rect_of("no executor").unwrap_or_else(|| {
             panic!(
                 "{case}: the status bar's executor pill is not in the frame: {:?}",
@@ -1279,14 +1304,6 @@ fn every_phone_hit_target_meets_the_touch_floor() {
             pill.height(),
             size::TOUCH_TARGET
         );
-
-        // Sessions tab: the sidebar, whose two controls task 2 fixed.
-        let mut app = fixtures::permission_pending().app();
-        app.router.go(Screen::Session);
-        app.mobile_tab = MobileTab::Sessions;
-        let case = format!("permission_pending Session Sessions 390×844 {theme:?}");
-        let capture = Harness::render_with(PHONE, theme, |ui| app.frame_ui(ui));
-        assert_phone_floor(&capture, &case, 14, 16);
 
         // 04-15: the composer's model button and every row of the picker it
         // opens. The trigger asks for the floor itself via `touch_min_size`
@@ -1333,7 +1350,106 @@ fn every_phone_hit_target_meets_the_touch_floor() {
     }
 }
 
-/// The walk itself, shared by the Chat and Sessions passes.
+/// The app one phone-tab pass renders, with the content that tab needs.
+///
+/// Chat/Sessions/Terminal use the permission-pending session as-is; Files,
+/// Editor, Diff and jj mount real content so their hand-painted rows and small
+/// buttons are actually measured rather than skipped by an empty body.
+fn phone_tab_app(tab: MobileTab) -> crate::app::ClientApp {
+    let mut app = match tab {
+        MobileTab::Diff => fixtures::diff_card().app(),
+        _ => fixtures::permission_pending().app(),
+    };
+
+    match tab {
+        MobileTab::Files => {
+            let root = FileTree {
+                path: String::new(),
+                entries: vec![
+                    FileEntry {
+                        path: "crates".to_owned(),
+                        name: "crates".to_owned(),
+                        is_dir: true,
+                        size: 0,
+                    },
+                    FileEntry {
+                        path: "README.md".to_owned(),
+                        name: "README.md".to_owned(),
+                        is_dir: false,
+                        size: 42,
+                    },
+                ],
+            };
+            app.files.root = Some(root);
+            app.files.expanded.insert("crates".to_owned());
+            app.files.dirs.insert(
+                "crates".to_owned(),
+                FileTree {
+                    path: "crates".to_owned(),
+                    entries: vec![FileEntry {
+                        path: "crates/sync".to_owned(),
+                        name: "sync".to_owned(),
+                        is_dir: true,
+                        size: 0,
+                    }],
+                },
+            );
+            app.files.selected = Some("README.md".to_owned());
+        }
+        MobileTab::Editor => {
+            let path = "crates/sync/src/push.rs".to_owned();
+            app.editor.store.open(path.clone(), "fn push() {}\n");
+            app.editor.tabs.insert(
+                path.clone(),
+                EditorTabState::new(path.clone(), "fn push() {}\n".to_owned()),
+            );
+            app.files.selected = Some(path);
+        }
+        MobileTab::Diff => {
+            app.sync.diff = Some(SyncDiffResponse {
+                files: vec![SyncFileDiff {
+                    path: "crates/sync/src/push.rs".to_owned(),
+                    status: SyncChangeStatus::Modified,
+                    patch: "@@ -1,1 +1,1 @@\n-old();\n+retry();\n".to_owned(),
+                    additions: 1,
+                    deletions: 1,
+                    binary: false,
+                }],
+            });
+            app.sync.attempted_diff = true;
+        }
+        MobileTab::Sync => {
+            let change = SyncChange {
+                change_id: "kxqzvmplwxyz".to_owned(),
+                commit_id: "a1b2c3d4e5f6".to_owned(),
+                description: "Add retry to push".to_owned(),
+                author_name: "Smutje".to_owned(),
+                author_email: "agent@smutje.local".to_owned(),
+                timestamp: Utc::now(),
+                bookmarks: Vec::new(),
+                conflicted: false,
+            };
+            app.sync.status = Some(SyncStatus {
+                initialized: true,
+                workspace: None,
+                remote: None,
+                bookmark: "main".to_owned(),
+                head: Some(change.clone()),
+                changes: vec![change],
+                conflicts: Vec::new(),
+                large_files: Vec::new(),
+            });
+            app.sync.attempted_status = true;
+        }
+        MobileTab::Chat | MobileTab::Sessions | MobileTab::Terminal => {}
+    }
+
+    app.router.go(Screen::Session);
+    app.mobile_tab = tab;
+    app
+}
+
+/// The walk itself, shared by every tab and both themes.
 fn assert_phone_floor(capture: &Capture, case: &str, min_checked: usize, measured: usize) {
     let targets = phone_targets(capture);
     let checked = targets.len();

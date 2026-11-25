@@ -409,7 +409,17 @@ impl ClientApp {
                 );
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.small_button("↻").on_hover_text("Reload tree").clicked() {
+                // SESSION-09: the small class gives no minimum, so at phone
+                // width the glyph is raised to the touch target. Desktop keeps
+                // the size the small class gives it.
+                let reload = ui
+                    .add(
+                        egui::Button::new("↻")
+                            .small()
+                            .min_size(primitives::touch_min_size(ui)),
+                    )
+                    .on_hover_text("Reload tree");
+                if reload.clicked() {
                     refresh = true;
                 }
             });
@@ -468,7 +478,14 @@ impl ClientApp {
                     Label::new(RichText::new(&path).monospace().strong().color(colors.text))
                         .truncate(),
                 );
-                if ui.small_button("Open editor").clicked() {
+                // SESSION-09: the small class gives no minimum, so the row's
+                // button asks for the phone floor itself.
+                let open = ui.add(
+                    egui::Button::new("Open editor")
+                        .small()
+                        .min_size(primitives::touch_min_size(ui)),
+                );
+                if open.clicked() {
                     self.open_editor_path(path);
                 }
             });
@@ -496,8 +513,11 @@ impl ClientApp {
                 "·"
             };
             let indent = depth as f32 * space::P12;
+            // SESSION-09: the phone walk measures this row's own rect, so it
+            // must reach the touch target there. Desktop keeps the 21 px row.
+            let height = 21.0_f32.max(primitives::touch_min_size(ui).y);
 
-            let (response, _) = primitives::clickable_row(ui, 21.0, selected, colors, |ui| {
+            let (response, _) = primitives::clickable_row(ui, height, selected, colors, |ui| {
                 ui.horizontal(|ui| {
                     ui.add_space(indent);
                     ui.label(
@@ -551,7 +571,16 @@ impl ClientApp {
         ui.horizontal(|ui| {
             primitives::section_label(ui, "Working-copy diff", &colors);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.small_button("↻").on_hover_text("Reload diff").clicked() {
+                // SESSION-09: ask for the phone floor explicitly; `.small()`
+                // itself has no minimum.
+                let reload = ui
+                    .add(
+                        egui::Button::new("↻")
+                            .small()
+                            .min_size(primitives::touch_min_size(ui)),
+                    )
+                    .on_hover_text("Reload diff");
+                if reload.clicked() {
                     refresh = true;
                 }
             });
@@ -761,11 +790,16 @@ impl ClientApp {
                 );
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui
-                    .small_button("↻")
-                    .on_hover_text("Reload jj state")
-                    .clicked()
-                {
+                // SESSION-09: ask for the phone floor explicitly; `.small()`
+                // itself has no minimum.
+                let reload = ui
+                    .add(
+                        egui::Button::new("↻")
+                            .small()
+                            .min_size(primitives::touch_min_size(ui)),
+                    )
+                    .on_hover_text("Reload jj state");
+                if reload.clicked() {
                     self.sync.status = None;
                     self.sync.attempted_status = false;
                     self.load_sync(project);

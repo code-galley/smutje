@@ -69,7 +69,7 @@ recorded in `deferred-items.md`.
 | SESSION-08 | The bottom panel offers Terminal and Problems; Problems lists open diagnostics honestly | frame | `mbx test -p smutje-client ui::screen_tests::the_bottom_panel` | plan 07 |
 | SESSION-09 | Session at 1440×900 **and** 390×844, both themes, **seven** states | frame | `mbx test -p smutje-client ui::screen_tests::the_session_states` | plan 09 |
 | SESSION-09 | The composer sits above the whole bottom chrome (tab strip and status bar) at phone width | frame | `mbx test -p smutje-client ui::screen_tests::the_composer_sits` | plan 08 |
-| SESSION-09 | Every interactive node at 390×844 is ≥44 px tall (excluding `ScrollBar`/`Splitter`), with a checked count | frame | `mbx test -p smutje-client ui::screen_tests::every_phone_hit_target` | plan 08 |
+| SESSION-09 | Every interactive node at 390×844 is ≥44 px tall (excluding `ScrollBar`/`Splitter`), with a per-tab checked count, over all seven `MobileTab`s (Sessions, Chat, Files, Editor, Terminal, Diff, jj) | frame | `mbx test -p smutje-client ui::screen_tests::every_phone_hit_target` | plan 08 |
 | SESSION-09 | No interactive node overlaps the composer's `TextInput` rect | frame | `mbx test -p smutje-client ui::screen_tests::nothing_overlaps` | plan 08 |
 | SESSION-09 | Two mounted session views keep focus and scroll independent | frame | `mbx test -p smutje-client ui::screen_tests::two_mounted` | plan 05 |
 | — | `focus_composer` is gone; nothing reads it | scan | `mbx test -p smutje-client ui::discipline::` | plan 05 |
