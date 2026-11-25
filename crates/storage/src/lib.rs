@@ -318,6 +318,41 @@ impl PgStore {
             .collect()
     }
 
+    /// Lists sessions whose most recent permission event is an ask.
+    ///
+    /// This is the candidate set for boot healing: a session can be `idle` yet
+    /// still carry a `PermissionAsked` the event log never resolved (legacy
+    /// state from before the repair, or any path that idles a session without
+    /// settling its prompt). [`EventRepository`] has no "open prompt" query, so
+    /// this window over `payload->>'type'` finds the sessions worth scanning in
+    /// one pass.
+    ///
+    /// It is a filter, not the source of truth. Asks are sequential, so the
+    /// newest permission event being an ask is the only cheap necessary
+    /// condition; the per-session event scan in the boot path is still the
+    /// authority on whether a prompt is actually unresolved. A false positive
+    /// (an ask whose resolution was ordered strangely, or a later unrelated
+    /// event) costs exactly one scan and appends nothing.
+    ///
+    /// Cost: one window query per boot, then one log scan per returned session.
+    pub async fn dangling_permission_ask_session_ids(&self) -> Result<Vec<SessionId>> {
+        let rows = sqlx::query(
+            "SELECT session_id FROM ( \
+                 SELECT session_id, payload->>'type' AS kind, \
+                        row_number() OVER (PARTITION BY session_id ORDER BY event_log.id DESC) AS rn \
+                 FROM event_log \
+                 WHERE payload->>'type' IN ('permission_asked', 'permission_resolved') \
+             ) latest \
+             WHERE rn = 1 AND kind = 'permission_asked' \
+             ORDER BY session_id",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter()
+            .map(|row| Ok(SessionId::from_uuid(row.try_get("session_id")?)))
+            .collect()
+    }
+
     /// Resets sessions a previous process left mid-turn, returning how many.
     ///
     /// A turn cannot survive a restart: `active_sessions` and the permission

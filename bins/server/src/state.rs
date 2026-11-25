@@ -10,7 +10,7 @@ use anyhow::Context as _;
 use smutje_auth::{AuthClient, AuthConfig};
 use smutje_protocol::{Event, EventId, EventPayload, PermissionDecision, SessionId, User};
 use smutje_providers::MockProvider;
-use smutje_storage::{EventRepository, PgStore, SecretCipher, UserRepository};
+use smutje_storage::{EventRepository, PgStore, SecretCipher, SessionRepository, UserRepository};
 use smutje_tools::MemoryTodoStore;
 use tokio::sync::broadcast;
 use uuid::Uuid;
@@ -96,11 +96,16 @@ fn unresolved_permission_requests(events: &[Event]) -> Vec<String> {
 ///
 /// No hub publish: this runs during `assemble`, before any controller can
 /// subscribe, and the appended event log is what a replayed client reads.
+///
+/// Returns the number of prompts closed and the sessions that had at least one,
+/// so `assemble` can append the post-reset `SessionUpdated` for exactly those
+/// sessions.
 async fn close_orphaned_permissions(
     store: &PgStore,
     session_ids: &[SessionId],
-) -> anyhow::Result<u64> {
+) -> anyhow::Result<(u64, Vec<SessionId>)> {
     let mut resolved = 0;
+    let mut healed = Vec::new();
     for &session_id in session_ids {
         let mut after: Option<EventId> = None;
         let mut events = Vec::new();
@@ -112,7 +117,12 @@ async fn close_orphaned_permissions(
             after = page.last().map(|event| event.id);
             events.extend(page);
         }
-        for request_id in unresolved_permission_requests(&events) {
+        let open = unresolved_permission_requests(&events);
+        if open.is_empty() {
+            continue;
+        }
+        healed.push(session_id);
+        for request_id in open {
             store
                 .append_event(
                     session_id,
@@ -126,7 +136,7 @@ async fn close_orphaned_permissions(
             resolved += 1;
         }
     }
-    Ok(resolved)
+    Ok((resolved, healed))
 }
 
 impl AppState {
@@ -150,15 +160,23 @@ impl AppState {
         // Heal it here, before the in-memory `active_sessions` set and the
         // permission broker build a world in which those turns are still alive.
         //
-        // Read the ids first: the reset below flips them to `idle`, and only
-        // the still-mid-turn rows can hold a prompt the dead process never
-        // settled. Closing those prompts is a log-only repair; the status
-        // reset stays exactly as it was and publishes nothing at boot.
-        let orphaned = store.orphaned_session_ids().await?;
-        let closed = close_orphaned_permissions(&store, &orphaned).await?;
+        // Read the ids first: the reset below flips them to `idle`. Two sets can
+        // hold a prompt the dead process never settled: the rows still
+        // mid-turn, and rows that are already `idle` but whose newest
+        // permission event is an ask (legacy state, or any path that idled a
+        // session without resolving its prompt). The second query is a cheap
+        // candidate filter; the per-session scan below is the authority.
+        let mut candidates = store.orphaned_session_ids().await?;
+        for id in store.dangling_permission_ask_session_ids().await? {
+            if !candidates.contains(&id) {
+                candidates.push(id);
+            }
+        }
+        let (closed, healed) = close_orphaned_permissions(&store, &candidates).await?;
         if closed > 0 {
             tracing::warn!(
                 prompts = closed,
+                sessions = healed.len(),
                 "closed permission prompts left open by a previous run"
             );
         }
@@ -168,6 +186,20 @@ impl AppState {
                 sessions = reset,
                 "reset sessions left mid-turn by a previous run"
             );
+        }
+        // A client replays `SessionUpdated`, not the session row, so a repaired
+        // log must end at the true status. Append the post-reset row for every
+        // session whose prompt was closed: without this the replay stops at the
+        // stale `waiting_for_permission` status and the client queues forever.
+        // Still a log-only boot repair — no hub publish, because no controller
+        // can be subscribed yet.
+        for session_id in healed {
+            let Some(session) = store.get_session(session_id).await? else {
+                continue;
+            };
+            store
+                .append_event(session_id, EventPayload::SessionUpdated { session })
+                .await?;
         }
         let executor_timeout = settings.executor_timeout;
         let dev_user = store

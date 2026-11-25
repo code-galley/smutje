@@ -2149,3 +2149,32 @@ whose answer the new process cannot find, so `POST …/permissions/{id}` returns
 The residual is by design: a prompt cannot survive a restart, so the answer the
 user was about to give is lost and the tool call is denied. Recorded in
 `.planning/phases/04-session-interaction-and-shell/deferred-items.md`.
+
+### 2026-11-26 — A healed log must record the status, and the candidate query is a filter
+
+The first cut of the boot repair above appended only `PermissionResolved`, but
+the client replays `SessionUpdated`, not the session row. A session whose log
+ended at an old `SessionUpdated(waiting_for_permission)` still looked like it was
+waiting after the card disappeared, and `flush_ready` kept queueing new messages
+forever. The repair now appends a `SessionUpdated` carrying the current
+(post-reset) row for every session where it closed at least one prompt, so a
+replay ends at the true `idle`.
+
+- **The scan must also see sessions that are already `idle`.** `orphaned_
+  session_ids` only knows active/waiting/migrating rows, which misses legacy
+  state and any future path that idles a session without settling its prompt.
+  `PgStore::dangling_permission_ask_session_ids` adds the rows whose most recent
+  permission event is an ask, and the boot path unions the two sets.
+- **The window query is a candidate filter, not the source of truth.** Asks are
+  sequential, so "newest permission event is an ask" is the cheap necessary
+  condition. The per-session event scan (keeping only genuinely unresolved
+  requests) is still the authority; a false positive costs one scan and appends
+  nothing.
+- **The cost, honestly:** one window query over `event_log` per boot, then one
+  full event-log scan per candidate session. The second is the same scan the
+  original repair already did for orphaned rows.
+- **The repair stays idempotent.** After the first boot the newest permission
+  event is the appended resolution and the row is `idle`, so a second boot
+  appends neither a resolution nor a status.
+- **Still no hub publish.** This remains a boot-time log append; `assemble`
+  runs before any controller can subscribe.

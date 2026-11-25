@@ -670,18 +670,195 @@ async fn a_restart_resolves_permission_prompts_left_open() {
         .list_events(session_id, None, Some(500))
         .await
         .unwrap();
-    let last = events.last().expect("the log keeps the boot resolution");
+    assert!(
+        events.iter().any(|event| event.payload
+            == EventPayload::PermissionResolved {
+                request_id: "perm-open".to_owned(),
+                decision: PermissionDecision::DenyOnce,
+                decided_by: None,
+            }),
+        "the boot must append a DenyOnce resolution for the open prompt: {events:?}"
+    );
+    let last = events.last().expect("the log keeps the boot status");
+    let EventPayload::SessionUpdated { session: updated } = &last.payload else {
+        panic!(
+            "the healed log must end with a SessionUpdated: {:?}",
+            last.payload
+        );
+    };
     assert_eq!(
-        last.payload,
-        EventPayload::PermissionResolved {
-            request_id: "perm-open".to_owned(),
-            decision: PermissionDecision::DenyOnce,
-            decided_by: None,
-        },
-        "the boot must append a DenyOnce resolution for the open prompt"
+        updated.status,
+        SessionStatus::Idle,
+        "the replayed status must be the post-reset one, not the stale waiting status"
     );
 
     // A second boot must not append a second resolution.
+    let settings = Settings::for_tests(harness.database_url.clone(), TOKEN);
+    let _again = AppState::from_store(harness.store.clone(), settings)
+        .await
+        .expect("the third boot must build state");
+    let after_second_boot = harness
+        .store
+        .list_events(session_id, None, Some(500))
+        .await
+        .unwrap();
+    assert_eq!(
+        after_second_boot.len(),
+        events.len(),
+        "a second boot must append nothing: {:?}",
+        after_second_boot
+    );
+}
+
+/// An `idle` row can still carry an unresolved ask: legacy state from before
+/// the boot repair existed, or any path that idles a session without settling
+/// its prompt. `orphaned_session_ids` only sees active/waiting/migrating rows,
+/// so these sessions were never healed and a replay kept the card and the stale
+/// `waiting_for_permission` status.
+///
+/// The repair must reach them too, and must end the logged status at the row's
+/// true `idle` so the client's `flush_ready` can run instead of queueing every
+/// new message forever.
+#[tokio::test]
+async fn a_restart_heals_an_idle_session_with_a_dangling_permission_ask() {
+    let Some(harness) = harness().await else {
+        return;
+    };
+
+    let (status, project) = call(
+        &harness.app,
+        Method::POST,
+        "/api/v1/projects",
+        Some(TOKEN),
+        Some(json!({ "name": "restart-idle-permission" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{project}");
+    let project_id = project["id"].as_str().unwrap().to_string();
+
+    let (status, created) = call(
+        &harness.app,
+        Method::POST,
+        "/api/v1/sessions",
+        Some(TOKEN),
+        Some(json!({ "project_id": project_id, "title": "legacy-idle" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let session_id = created["id"]
+        .as_str()
+        .unwrap()
+        .parse::<SessionId>()
+        .unwrap();
+
+    // Seed the legacy shape: the row ends `idle`, the log ends with an ask, and
+    // an older `SessionUpdated(waiting)` is still what a replay would stop at.
+    harness
+        .store
+        .set_session_status(session_id, SessionStatus::WaitingForPermission)
+        .await
+        .unwrap();
+    let waiting = harness
+        .store
+        .get_session(session_id)
+        .await
+        .unwrap()
+        .unwrap();
+    harness
+        .store
+        .append_event(
+            session_id,
+            EventPayload::SessionUpdated {
+                session: waiting.clone(),
+            },
+        )
+        .await
+        .unwrap();
+    harness
+        .store
+        .set_session_status(session_id, SessionStatus::Idle)
+        .await
+        .unwrap();
+    harness
+        .store
+        .append_event(
+            session_id,
+            EventPayload::PermissionAsked {
+                prompt: PermissionPrompt {
+                    request_id: "perm-legacy".to_owned(),
+                    tool: "bash".to_owned(),
+                    description: "Run the test suite?".to_owned(),
+                    choices: vec![PermissionDecision::AllowOnce, PermissionDecision::DenyOnce],
+                    any_editor: true,
+                },
+            },
+        )
+        .await
+        .unwrap();
+
+    let idle = harness
+        .store
+        .get_session(session_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        idle.status,
+        SessionStatus::Idle,
+        "the legacy session must start idle, or the orphaned-reset path would hide the bug"
+    );
+
+    let settings = Settings::for_tests(harness.database_url.clone(), TOKEN);
+    let _restarted = AppState::from_store(harness.store.clone(), settings)
+        .await
+        .expect("the second boot must build state");
+
+    let after = harness
+        .store
+        .get_session(session_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        after.status,
+        SessionStatus::Idle,
+        "healing a dangling ask must not move an idle row"
+    );
+
+    let events = harness
+        .store
+        .list_events(session_id, None, Some(500))
+        .await
+        .unwrap();
+    let resolution = events
+        .iter()
+        .position(|event| {
+            event.payload
+                == EventPayload::PermissionResolved {
+                    request_id: "perm-legacy".to_owned(),
+                    decision: PermissionDecision::DenyOnce,
+                    decided_by: None,
+                }
+        })
+        .expect("the boot must append a DenyOnce resolution for the dangling ask");
+    let last = events.last().expect("the log keeps the boot status");
+    assert!(
+        events.len() - 1 > resolution,
+        "the status event must come after the resolution: {events:?}"
+    );
+    let EventPayload::SessionUpdated { session: updated } = &last.payload else {
+        panic!(
+            "the healed log must end with a SessionUpdated, not {:?}",
+            last.payload
+        );
+    };
+    assert_eq!(
+        updated.status,
+        SessionStatus::Idle,
+        "the replayed status must be idle so the client stops queueing"
+    );
+
+    // A second boot has no dangling ask left, so it appends nothing at all.
     let settings = Settings::for_tests(harness.database_url.clone(), TOKEN);
     let _again = AppState::from_store(harness.store.clone(), settings)
         .await

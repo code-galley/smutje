@@ -146,6 +146,18 @@ impl ClientApp {
                             .permissions
                             .retain(|prompt| prompt.request_id != request);
                         self.permission_answers.remove(&request);
+                        // The status is the other half of the stale prompt: a
+                        // replay can leave `waiting_for_permission` with no
+                        // card to answer, and `flush_ready` refuses to post
+                        // while it sees that status. There is nothing left to
+                        // wait for, so settle the row to `idle` and let the
+                        // queue move.
+                        if self.session.permissions.is_empty()
+                            && self.session.status() == SessionStatus::WaitingForPermission
+                            && let Some(session) = self.session.session.as_mut()
+                        {
+                            session.status = SessionStatus::Idle;
+                        }
                         self.toast_info("That permission prompt is no longer pending.");
                     } else {
                         self.toast_error(format!("Permission answer failed: {error}"));
@@ -2096,6 +2108,37 @@ mod tests {
                 .any(|toast| toast.text == "That permission prompt is no longer pending."),
             "the 404 must be explained, not reported as a generic answer failure: {:?}",
             app.toasts
+        );
+
+        // The stale status is the other half of the bug: `flush_ready` refuses
+        // to post while the row says `waiting_for_permission`, so dropping the
+        // card alone still queues every new message forever.
+        assert_eq!(
+            app.session.status(),
+            SessionStatus::Idle,
+            "the 404 must settle the stale waiting status once no prompt is left"
+        );
+
+        // A message submitted after the heal takes the send path, not the
+        // queue. The post itself is asynchronous and not observed here; the
+        // queue is the one synchronous observable that separates send from
+        // queue without a live server.
+        app.router.go(Screen::Session);
+        let mut harness = Harness::new(vec2(1440.0, 900.0), ThemeChoice::Dark);
+        let capture = settle(&mut harness, &mut app);
+        let field = capture
+            .label_center("Message")
+            .expect("the composer's TextEdit is addressable as \"Message\"");
+        harness.click(field, |ui| app.frame_ui(ui));
+        harness.type_text("after the stale prompt", |ui| app.frame_ui(ui));
+        harness.press(egui::Key::Enter, |ui| app.frame_ui(ui));
+
+        assert!(
+            app.composers
+                .get(&app.selected_session.expect("a session is open"))
+                .is_none_or(|queued| queued.queue.is_empty()),
+            "a message after the 404 must be sent, not queued: {:?}",
+            app.composers
         );
     }
 }
