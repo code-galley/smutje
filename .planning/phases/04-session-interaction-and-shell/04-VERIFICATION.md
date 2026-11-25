@@ -1,8 +1,8 @@
 ---
 phase: 04-session-interaction-and-shell
-verified: 2026-11-25T22:00:34Z
+verified: 2026-11-25T22:34:35Z
 status: human_needed
-score: 65/66 must-haves verified
+score: 66/66 must-haves verified
 covered_files:
   - ".planning/phases/04-session-interaction-and-shell/04-01-PLAN.md"
   - ".planning/phases/04-session-interaction-and-shell/04-01-SUMMARY.md"
@@ -43,11 +43,12 @@ covered_files:
   - "bins/client/src/ui_session.rs"
   - "bins/server/src/agent_support.rs"
   - "bins/server/src/routes/sessions.rs"
+  - "bins/server/tests/api.rs"
   - "crates/protocol/src/api.rs"
   - "crates/storage/src/lib.rs"
   - "docs/decisions.md"
-covered_digest: "v4:sha256:76d437278ea81a1379c1023bdfc9f2221149034c39788d5661aee30e0cf69a4c"
-behavior_unverified: 1
+covered_digest: "v4:sha256:68a64d5479fdbdf337df5f7cf0c84425257e0ac75fe3d37e79cba3b3aeabde2c"
+behavior_unverified: 0
 overrides_applied: 0
 re_verification:
   previous_status: gaps_found
@@ -59,11 +60,6 @@ re_verification:
     - "The queue flushes one message per completed turn and never into the turn a just-resolved post started (the `SendPlan::Queue` branch arms `awaiting_turn_until`, and a test pins the CR-03 interleaving)"
   gaps_remaining: []
   regressions: []
-behavior_unverified_items:
-  - truth: "A model chosen mid-turn never changes the turn already in flight: the running turn captured its model at start and the row is read again at the next turn (04-15 truth 2; ROADMAP success criterion 6)."
-    test: "Start a turn on the mock provider with a known session model, PATCH the session's model while that turn is still running, let the turn finish, then start the next turn."
-    expected: "The running turn's model calls all use the model resolved at its start; the next turn resolves the PATCHed model (or the server default after a null PATCH)."
-    why_human: "No test drives a PATCH during a live turn. The invariant is an ordering property — `run_turn` loads the session once (`turn.rs:84-86`), `run_inner` resolves the model once (`agent/run.rs:158`), and `pick_model_id` is never re-read mid-turn (`agent/run.rs:374-382`) — and presence checks cannot see that a later event or another controller does not mutate the held row mid-flight. `session_model_outranks_agent_config_and_default` proves precedence, not mid-turn immutability."
 advisory:
   - finding: "A failed permission-answer POST leaves the optimistic answer in `permission_answers`, so the prompt renders as answered (decision shown, no buttons) while the server never recorded it, until a `PermissionResolved` event or a reload."
     category: other
@@ -82,21 +78,18 @@ human_verification:
   - test: "Panel resize feel: grab both splitters at 1440 and 900, drag to their limits"
     expected: "The cursor changes and the split tracks the pointer; after a quit each class returns at its own size"
     why_human: "The harness proves a synthetic drag moves the splitter and that the size is persisted (`a_dragged_size_is_persisted_and_reopened`) and that a click cannot persist a clamp (`a_click_does_not_persist_a_clamped_panel_width`), not that the handle grabs where a hand expects."
-  - test: "Change a session's model during a running turn, then after it"
-    expected: "The running turn keeps its model; the next turn uses the chosen one; clearing to server default makes the next turn use the configured default"
-    why_human: "No test drives a PATCH mid-turn (see `behavior_unverified_items`); the picker's copy says 'Model for the next turn', but the invariant has no behavioural evidence. Recorded as a warning, not a pass."
 ---
 
 # Phase 4: Session interaction and shell — Verification Report
 
 **Phase Goal:** The session screen becomes usable rather than readable — a user can answer a permission, send and queue a message, and arrange the panels they need.
-**Verified:** 2026-11-25T22:00:34Z
+**Verified:** 2026-11-25T22:34:35Z
 **Status:** human_needed
-**Re-verification:** Yes — after the 2026-11-25 gap closure (commits `7e50564`, `d1616e9`, `3651763`, `d1bda0e`) and the inserted plan 04-15. Every verdict below was re-derived from the current tree; the previous report's prose was not copied.
+**Re-verification:** Yes — after the 2026-11-25 gap closure (commits `7e50564`, `d1616e9`, `3651763`, `d1bda0e`), the inserted plan 04-15, and the follow-up test commit `248791e`. Every verdict below was re-derived from the current tree; the previous report's prose was not copied.
 
 ## What was run
 
-The gap fixes are committed on `main` at `d1bda0e`; this report was derived from that checkout.
+The gap fixes are committed on `main` at `248791e`; this report was derived from that checkout (follow-up commit `248791e` adds only the mid-turn model test).
 
 | Command | Run by | Result |
 |---|---|---|
@@ -112,9 +105,13 @@ The gap fixes are committed on `main` at `d1bda0e`; this report was derived from
 | `mbx test -p smutje-client a_dragged_size_is_persisted_and_reopened` | verifier | 1 passed |
 | `mbx test -p smutje-client a_resolved_post_keeps_the_prompt_until_the_event` | verifier | 1 passed |
 | `mbx test -p smutje-client a_message_queued_behind_a_post_waits_for_the_turn` | verifier | 1 passed |
+| `mbx test -p smutje-server --test api a_model_changed_mid_turn` | verifier, 2026-11-25 | 1 passed (follow-up commit `248791e`) |
+| `mbx test -p smutje-server` (lib + api + executors) | follow-up record, 2026-11-25 | 24 + 19 + 16 passed, 0 failed |
+| `mbx clippy -p smutje-server --all-targets -- -D warnings` | follow-up record | exit 0 |
+| `mbx fmt --all` (re-run) | follow-up record | exit 0 |
 | `gsd-tools query verify.artifacts` on plans 04-01, 04-04, 04-07, 04-08, 04-15 | verifier | all declared artifacts exist and pass (6/6, 4/4, 3/3, 6/6, 4/4) |
 
-The workspace-wide half of the gate (Postgres-backed storage and server suites) was not re-run by this verifier; the orchestration record above is from this tree, and the gap-closure commits touch only `bins/client/**` and `docs/decisions.md` plus `04-VALIDATION.md`, so no server or storage behaviour changed under them.
+The full workspace gate (including the Postgres-backed storage and server suites) was not re-run by this verifier; the orchestration record above is from this tree, the follow-up record covers the full server suite, and the gap-closure commits touch only `bins/client/**` and `docs/decisions.md` plus `04-VALIDATION.md`, so no server or storage behaviour changed under them. The follow-up `248791e` adds a test only.
 
 ## Goal Achievement
 
@@ -127,7 +124,7 @@ The workspace-wide half of the gate (Postgres-backed storage and server suites) 
 | 3 | Context and bottom panels resize, collapse, and return at the same size after a restart on the same device class | ✓ VERIFIED (one assertion gap) | Per-class store: `PanelPrefs`/`PanelLayout` (`state.rs:42-110`), `panels(class)`/`panels_mut` (`:210-230`); `a_blob_with_a_short_panels_object_loads` (`:1114`), `panel_prefs_round_trip_per_class` (`:1136`). Mount: class-salted ids `right_panel_salt`/`terminal_panel_salt` (`ui_main.rs:1943-1958`), `default_size(stored)` (`:124-127`, `:151-152`). **The clamp write-back is fixed:** `write_back_panel_size` (`ui_main.rs:297-313`) returns unless `resized`, and `panel_is_being_resized` (`:321-324`) reads the panel's own handle id (`id_source.with("__resize")`, `:1935`) and requires `dragged()`/`drag_stopped()`. That id matches egui 0.37's own `resize_widget_id` (`egui-0.37.0/src/containers/panel.rs:37`) and `Id::with` is documented identical to `with_salt` (`id.rs:130-140`). Tests: `a_click_does_not_persist_a_clamped_panel_width` (`ui_main.rs:2661` — stored 760, window 900 clamps the panel to ≤668, settle + one click leaves 760), `a_dragged_size_is_persisted_and_reopened` (`screen_tests.rs:1020` — a real 50 px drag persists ~218 and a fresh app reopens 30 px higher), `the_terminal_panel_opens_at_the_persisted_size` (`:966`), collapse `a_collapsed_panel_is_not_mounted` (`:1081`), `collapsing_the_terminal_is_remembered_per_class` (`ui_main.rs:2626`), `the_initial_state_reads_the_blob` (`:2693`). **Assertion gap (unchanged):** the *context panel's* persisted reopen width is wired identically but no test measures it; only the bottom panel's is asserted. |
 | 4 | Draws in both themes at 1440×900 and 390×844, composer above the status bar, empty/mid-stream/permission-pending legible | ✓ VERIFIED by assertion for drawing; legibility is by eye only | `the_session_states_draw_at_desktop_and_phone_width` (`screen_tests.rs:393`) renders **28 cases** (7 states × 2 sizes × 2 themes) with per-state unique signatures and a derived floor. `the_table_covers_every_session_state` (`:466`) keeps the table at seven. `the_composer_sits_above_the_chrome` (`:1487`) asserts the composer's bottom against the mobile tab strip's reported rect **and** against `844 − (TOUCH_TARGET + P24) − TOUCH_TARGET`. `nothing_overlaps_the_composer` (`:1547`) measures every interactive node against the composer's `TextInput`, including the jump overlay. **Not proven by assertion:** "legibly" — contrast and composition (see human_verification). |
 | 5 | At phone width every hit target meets the minimum touch size and nothing overlaps the composer | ✓ VERIFIED (both clauses) | **The walk covers all seven tabs.** `every_phone_hit_target_meets_the_touch_floor` (`screen_tests.rs:1264`) loops Sessions, Chat, Files, Editor, Terminal, Diff and jj in both themes with a per-tab non-vacuity floor (`TABS`, `:1268`) and real fixtures (`phone_tab_app`, `:1358`); `assert_phone_floor` (`:1453`) fails on too few checked nodes and names every sub-floor node with role and height. The predicate is `is_input(role) \|\| role == Unknown` and excludes only `ScrollBar`/`Splitter` (`phone_targets`, `:1212`), so a raw `allocate_exact_size` row is measured as an `Unknown` node with its real bounds (confirmed in egui: focusable raw widgets get a node, `context.rs:1562-1566` and `response.rs:990-1006`). The fix sites are real: file/dir rows `height = 21.0.max(touch_min_size.y)` (`ui_context.rs:518`), reload tree (`:417-420`), Open editor (`:483-486`), reload diff (`:577-580`), reload jj (`:795-799`), Editor tab label and close `×` (`ui_editor.rs:1086-1100`). `touch_min_size` is `Vec2::ZERO` off-phone (`primitives.rs:342-348`), so desktop keeps 21 px rows and the stock sizes; `the_touch_floor_is_a_phone_step` (`theme.rs:1779`) asserts 44 at 390 and 24 at 1440 in one test. Remaining interactive controls in those bodies are stock `Button`/`TextEdit`/`SelectableLabel` (lifted by the phone `interact_size` step) or `CollapsingHeader` (which clamps to `interact_size.y`, egui `collapsing_header.rs:567-568`). The status-bar pill and the 04-15 model picker rows are asserted separately by name. |
-| 6 | A user can set the model for an existing session from the session screen; it applies to the next turn (never to a turn already running), persists on the session, and reaches every controller through `SessionUpdated` | ✓ VERIFIED (one invariant behaviour-unverified) | Wire: `UpdateSessionRequest` double-optional (`protocol/api.rs:74`, test `:319`). Storage: `set_session_model` (`storage/lib.rs:509`, test `postgres.rs:203`). Server: `PATCH /api/v1/sessions/{id}` (`routes/sessions.rs:67-96`) goes through `ServerAgentStore::set_session_model` (`agent_support.rs:43-52`), which writes the row, appends `SessionUpdated` and publishes it; tests `updating_a_session_model_sets_clears_and_announces_it` (`api.rs:610`), `..._rejects_empty_bodies...` (`:708`), `..._another_users...` (`:769`). Next turn: `run_turn` reloads the row (`turn.rs:84-86`) and `pick_model_id` prefers `session.model` (`agent/run.rs:374-382`, test `:986`). Client: `Api::patch_session` (`api.rs:280`), `set_session_model`/`apply_session_row` (`app.rs:892-927`), picker on the composer button (`ui_session.rs:611-695`, `composer.rs:279-285`), tests `picking_a_model_patches_once_and_the_header_reads_it` (`screen_tests.rs:1690`), `clearing_to_the_server_default...` (`:1820`), `escape_closes_the_model_picker_without_patching` (`:1908`), `an_empty_model_list_says_so...` (`:1940`), `a_failed_model_change...` (`:1967`). **Mid-turn immutability has no behavioural test** — see `behavior_unverified_items`; the code resolves once at start and never re-reads the row, and the picker's heading says "Model for the next turn". |
+| 6 | A user can set the model for an existing session from the session screen; it applies to the next turn (never to a turn already running), persists on the session, and reaches every controller through `SessionUpdated` | ✓ VERIFIED | Wire: `UpdateSessionRequest` double-optional (`protocol/api.rs:74`, test `:319`). Storage: `set_session_model` (`storage/lib.rs:509`, test `postgres.rs:203`). Server: `PATCH /api/v1/sessions/{id}` (`routes/sessions.rs:67-96`) goes through `ServerAgentStore::set_session_model` (`agent_support.rs:43-52`), which writes the row, appends `SessionUpdated` and publishes it; tests `updating_a_session_model_sets_clears_and_announces_it` (`api.rs:610`), `..._rejects_empty_bodies...` (`:708`), `..._another_users...` (`:769`). Next turn: `run_turn` reloads the row (`turn.rs:84-86`) and `pick_model_id` prefers `session.model` (`agent/run.rs:374-382`, test `:986`). Client: `Api::patch_session` (`api.rs:280`), `set_session_model`/`apply_session_row` (`app.rs:892-927`), picker on the composer button (`ui_session.rs:611-695`, `composer.rs:279-285`), tests `picking_a_model_patches_once_and_the_header_reads_it` (`screen_tests.rs:1690`), `clearing_to_the_server_default...` (`:1820`), `escape_closes_the_model_picker_without_patching` (`:1908`), `an_empty_model_list_says_so...` (`:1940`), `a_failed_model_change...` (`:1967`). **Mid-turn immutability is now exercised:** `a_model_changed_mid_turn_applies_to_the_next_turn_not_the_running_one` (`bins/server/tests/api.rs`) parks a two-call turn on its permission prompt after the first model call, PATCHes `mock/alpha` → `mock/beta` while it waits (asserting the row and the `SessionUpdated` announcement), releases the prompt, and asserts both recorded `ChatRequest.model`s of the first turn are `alpha`, then that a second turn resolves `beta` and persists it. The rendezvous is the prompt, not a sleep; `next_event` blocks on the hub broadcast. `run_inner` resolves once before its loop (`agent/run.rs:158-161`) and every step sends `model_info.id` (`:203`), which is exactly what the test observes. |
 
 ### Observable truths (all 15 plans, 66 must-have truths)
 
@@ -147,11 +144,11 @@ The workspace-wide half of the gate (Postgres-backed storage and server suites) 
 | 04-12 | accepted turn is Active before spawn; refusal path unchanged; real turn ends idle | 3 ✓ (`turn.rs:55-57` before `tokio::spawn:69`; test `api.rs:285`) |
 | 04-13 | restart resets server-executed mid-turn rows; device-assigned rows keep status; repair before serving | 3 ✓ (`lib.rs:299-315` with `executor_device_id IS NULL`; `state.rs:89`; test `api.rs:464`) |
 | 04-14 | `Active` doc says "turn in flight"; `send_plan` invariant comment; three decision entries; gate green | 4 ✓ (`protocol/model.rs:123-128`, `app.rs:95-102`, `deny.toml:28`; gate 5 of 6 as above) |
-| 04-15 | set the model from the session screen and the next turn runs on it; a mid-turn choice never changes the running turn; row + `SessionUpdated` + every controller; the model button opens the picker and `pick_model` is consumed; clearing says server default and drops `last_model` as the selection | 4 ✓, 1 ⚠ (mid-turn immutability has no test — `behavior_unverified_items`) |
+| 04-15 | set the model from the session screen and the next turn runs on it; a mid-turn choice never changes the running turn; row + `SessionUpdated` + every controller; the model button opens the picker and `pick_model` is consumed; clearing says server default and drops `last_model` as the selection | 5 ✓ (mid-turn immutability now proved by `api.rs::a_model_changed_mid_turn_applies_to_the_next_turn_not_the_running_one`, commit `248791e`) |
 
-**Score: 65/66 truths verified (1 present, behaviour-unverified: the mid-turn model invariant).**
+**Score: 66/66 truths verified.**
 
-The previous pass verified 61 truths across 14 plans and failed four. All four are now verified. Plan 04-15 was inserted after that pass (roadmap success criterion 6 / SESSION-11), so the must-have set grew by five; the score denominator is therefore 66. `re_verification.previous_score` keeps the recorded 57/61.
+The previous pass verified 61 truths across 14 plans and failed four. All four are now verified. Plan 04-15 was inserted after that pass (roadmap success criterion 6 / SESSION-11), so the must-have set grew by five, and the follow-up test `248791e` closes its last behaviour-unverified truth; the score denominator is therefore 66 and every truth has evidence. `re_verification.previous_score` keeps the recorded 57/61.
 
 ### Required artifacts
 
@@ -178,6 +175,7 @@ The previous pass verified 61 truths across 14 plans and failed four. All four a
 | `crates/storage/migrations/0005_session_status_default_idle.sql` | ✓ | default `idle` + one-shot backfill excluding device-assigned rows |
 | `bins/server/src/routes/sessions.rs` | ✓ | PATCH handler `:67-96`: owned, trims, 400s absent/empty, returns the row |
 | `bins/server/src/agent_support.rs` | ✓ | `set_session_model` `:43-52`: row → append `SessionUpdated` → publish, append failure warned |
+| `bins/server/tests/api.rs` | ✓ | `a_model_changed_mid_turn_applies_to_the_next_turn_not_the_running_one` (follow-up `248791e`): prompt as rendezvous, PATCH mid-flight, alpha/alpha then beta |
 | `bins/server/src/turn.rs` | ✓ | `set_session_status(Active)` `:55-57` before `tokio::spawn` `:69`; session reloaded at turn start `:84-86` |
 | `bins/server/src/state.rs` | ✓ | `reset_orphaned_sessions()` `:89`, before hub/broker/`active_sessions` |
 | `crates/agent/src/run.rs` | ✓ | `resolve_model_id` `:374-382`; `pick_model_id` session-first `:962-970`; precedence test `:986` |
@@ -202,7 +200,7 @@ The previous pass verified 61 truths across 14 plans and failed four. All four a
 | `theme.rs` phone step | `screen_tests.rs` walk | one `interact_size.y` step; the walk visits all seven tabs with per-tab floors | ✓ WIRED |
 | `ui_main.rs::write_back_panel_size` | `state.rs::panels_mut` | writes `Persisted` + `dirty_persist`, gated on this panel's `__resize` handle | ✓ WIRED |
 | `routes/sessions.rs` PATCH | `agent_support::ServerAgentStore` | the row write, event append and publish stay together | ✓ |
-| `agent/run.rs::resolve_model_id` | session row | `run_turn` reloads the row at turn start; the running turn holds its own copy | ✓ WIRED (mid-turn immutability: see `behavior_unverified_items`) |
+| `agent/run.rs::resolve_model_id` | session row | `run_turn` reloads the row at turn start; `run_inner` resolves once and every step sends the same `model_info.id`; the running turn holds its own copy | ✓ WIRED — `a_model_changed_mid_turn_applies_to_the_next_turn_not_the_running_one` |
 
 `gsd-tools query verify.key-links` reports these cross-module links as "target not referenced in source" because it matches literal path strings; that heuristic is not evidence of a broken link here. Each row was traced by hand, and the behavioural half is covered by the named tests.
 
@@ -230,7 +228,7 @@ The previous pass verified 61 truths across 14 plans and failed four. All four a
 | Queue behind a post waits for the turn | `mbx test -p smutje-client a_message_queued_behind_a_post_waits_for_the_turn` | 1 passed | ✓ PASS |
 | Whole client suite (phone/theme matrix, panels, composer, queue, model picker) | `mbx test -p smutje-client` | 327 passed, 1 ignored, 0 failed | ✓ PASS |
 | Workspace gate | orchestrator record | fmt/clippy/729 tests/2 wasm checks green; `deny` unavailable | ✓ PASS, 5 of 6 (not a deny pass) |
-| Mid-turn model change | — | no test drives a PATCH mid-turn | ⚠ PRESENT_BEHAVIOR_UNVERIFIED |
+| Mid-turn model change never reaches the running turn | `mbx test -p smutje-server --test api a_model_changed_mid_turn` | 1 passed (alpha/alpha, then beta) | ✓ PASS |
 | Browser pass | — | no bundle in the tree; `trunk`/`wasm-bindgen` absent | ? SKIP (human, blocked) |
 
 ### Probe execution
@@ -245,7 +243,7 @@ Not applicable — the phase declares no `scripts/**/tests/probe-*.sh` and no pr
 | SESSION-05 | 04-03, 04-04, 04-05, 04-11, 04-12, 04-13, 04-14 | line 31 `[x]`, table line 146 `Complete` | ✓ SATISFIED | `ui/composer.rs`; `app.rs:103/714/827/1362`; `screen_tests.rs:670`; the CR-03 race is closed and the existing queue tests hold |
 | SESSION-08 | 04-06, 04-07, 04-09 | line 34 `[ ]`, table line 149 `Pending` | ✓ SATISFIED (bottom half fully asserted; context width code-verified only) | `state.rs:42-110`; `ui_main.rs:124-152/297-324`; `screen_tests.rs:966/1020/1081`; `ui_main.rs:2661` |
 | SESSION-09 | 04-08, 04-09, 04-02, 04-05 | line 35 `[ ]`, table line 150 `Pending` | ✓ SATISFIED as written and ROADMAP SC5's floor now holds | `screen_tests.rs:393/1264`; `theme.rs:983-990/1779`; every session-screen body's bypass sites floored |
-| SESSION-11 | 04-15 | line 36 `[x]`, table line 151 `Complete` | ✓ SATISFIED (mid-turn immutability is a behaviour-unverified warning) | `protocol/api.rs:74`; `storage/lib.rs:509`; `routes/sessions.rs:67-96`; `agent_support.rs:43-52`; `agent/run.rs:374-382/962-970`; `ui_session.rs:611-695`; tests above |
+| SESSION-11 | 04-15 | line 36 `[x]`, table line 151 `Complete` | ✓ SATISFIED (mid-turn immutability is now proved by the follow-up test) | `protocol/api.rs:74`; `storage/lib.rs:509`; `routes/sessions.rs:67-96`; `agent_support.rs:43-52`; `agent/run.rs:374-382/962-970`; `ui_session.rs:611-695`; `bins/server/tests/api.rs` mid-turn test; tests above |
 
 **Orphaned requirements:** none. Every phase-4 ID declared in REQUIREMENTS.md (SESSION-04, -05, -08, -09, -11) is claimed by at least one plan, and no plan declares a phase-4 ID the roadmap does not list. FOUND-01 is Phase 2's, claimed by 04-10/04-14 as a routing cross-reference.
 
@@ -262,11 +260,11 @@ Not applicable — the phase declares no `scripts/**/tests/probe-*.sh` and no pr
 | `bins/client/src/ui_main.rs` tests | SESSION-08 | 20 | 0 | none | behavioural (clamp + click, drag, per-class flags) | PASS |
 | `crates/protocol/src/api.rs` tests | SESSION-11 | 4 | 0 | none | value (three-body round trip) | PASS |
 | `crates/storage/tests/postgres.rs` | SESSION-05/11 | workspace gate | 0 | none | value (row contents + `updated_at`) | PASS (not re-run here) |
-| `bins/server/tests/api.rs` | SESSION-05/11 | workspace gate | 0 | none | behavioural (hub event, event log, ownership, next-turn reload) | PASS (not re-run here) |
+| `bins/server/tests/api.rs` | SESSION-05/11 | 19 | 0 | none | behavioural (hub event, event log, ownership, next-turn reload, mid-turn model immutability) | PASS (named test re-run here; full suite from the follow-up record) |
 
 **Disabled tests on requirements:** 1 ignored test exists — `report_screen_text_counts` (`screen_tests.rs:196`), a reporting helper that asserts nothing and is not linked to a requirement. Not a disabled proof.
 **Circular patterns detected:** 0 (no expected-value generation from the system under test).
-**Insufficient assertions:** 0. The one coverage hole is 04-15 truth 2 (no test at all), recorded as `behavior_unverified_items`, not as an insufficient assertion.
+**Insufficient assertions:** 0. The 04-15 mid-turn invariant, which was the only coverage hole in the first re-verification, is now pinned by `a_model_changed_mid_turn_applies_to_the_next_turn_not_the_running_one` (`bins/server/tests/api.rs`, commit `248791e`): two recorded calls on `alpha`, a persisted and announced `beta`, and a second turn on `beta`.
 
 ### Anti-patterns found
 
@@ -298,11 +296,11 @@ No gap remains. The four failures of the previous pass are closed in code and ea
 3. **Permission POST/event race.** The POST-success arm records nothing; `PermissionResolved` is the only writer into `resolved`; the prompt survives to title the card; the optimistic map is pruned by the event. The test drives the production poll order.
 4. **Queue grace.** The `Queue` branch arms `awaiting_turn_until` on the first enqueue, so the double-Enter-before-the-POST-resolves interleaving no longer reaches the idle fallback. The existing one-per-turn, no-wedge and re-arm tests still pass.
 
-What remains is evidence a machine cannot produce here: a browser pass (no bundle, no toolchain), visual legibility, a genuinely cross-device permission resolution, drag feel, and the mid-turn model invariant (code-correct, untested). The gate is 5 of 6 — `mbx deny check` could not run because `cargo-deny` is not installed; that is recorded as unavailable, not as a pass, and no dependency or manifest changed in this closure.
+What remains is evidence a machine cannot produce here: a browser pass (no bundle, no toolchain), visual legibility, a genuinely cross-device permission resolution, and drag feel. The follow-up test commit `248791e` closed the last behaviour-unverified truth — a mid-turn model change is now proved inert for the running turn and effective for the next — so no `behavior_unverified_items` remain and the score is 66/66. The gate is 5 of 6 — `mbx deny check` could not run because `cargo-deny` is not installed; that is recorded as unavailable, not as a pass, and no dependency or manifest changed in this closure.
 
 One unevidenced, pre-existing observation is recorded as advisory: a failed permission-answer POST leaves the optimistic answer in place, so the card shows the user's pick with no buttons until the event or a reload. It is not a regression from this closure and no test demonstrates it.
 
 ---
 
-_Verified: 2026-11-25T22:00:34Z_
+_Verified: 2026-11-25T22:34:35Z_
 _Verifier: gsd-verifier (deepseek-v4.1-flash)_
