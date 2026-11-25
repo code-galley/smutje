@@ -132,6 +132,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-11-20T20:39:35.051Z
-Stopped at: Completed 04-15-PLAN.md — the session model switch; gate 6 of 6 green; four verification gaps remain
+Last session: 2026-11-25
+Stopped at: Resumed after the phase-04 gap-closure wave — all four gaps closed, re-verified 66/66 (0 behaviour-unverified), gate green except `deny` (cargo-deny not installed). `human_needed`: the four manual passes (both-theme legibility, cross-device permission, drag feel, browser blocked without `trunk`) are still open; bookkeeping (REQUIREMENTS SESSION-04/08/09, ROADMAP Phase 4) waits on them.
 Resume file: None
