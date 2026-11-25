@@ -13,13 +13,14 @@ use axum::{
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
 use smutje_protocol::{
-    DeviceCapabilities, EventPayload, Platform, SessionId, SessionStatus, UserId,
+    DeviceCapabilities, Event, EventPayload, Platform, SessionId, SessionStatus, UserId,
 };
 use smutje_server::{Settings, build_app, state::AppState, turn};
 use smutje_storage::{
     DeviceRepository, NewDevice, NewProject, NewSession, PgStore, ProjectRepository,
     SessionRepository, UserRepository,
 };
+use std::time::Duration;
 use testcontainers::ContainerAsync;
 use testcontainers::runners::AsyncRunner;
 use testcontainers_modules::postgres::Postgres;
@@ -702,6 +703,274 @@ async fn updating_a_session_model_sets_clears_and_announces_it() {
     let (status, reloaded) = call(app, Method::GET, &uri, Some(TOKEN), None).await;
     assert_eq!(status, StatusCode::OK, "{reloaded}");
     assert_eq!(reloaded["model"], Value::Null);
+}
+
+/// Waits for the next hub event that satisfies `matches`, ignoring the rest.
+///
+/// This blocks on the broadcast stream rather than polling the database; the
+/// timeout is only a liveness bound for a test that would otherwise hang.
+async fn next_event(
+    events: &mut tokio::sync::broadcast::Receiver<Event>,
+    waiting_for: &str,
+    mut matches: impl FnMut(&Event) -> bool,
+) -> Event {
+    loop {
+        let event = tokio::time::timeout(Duration::from_secs(60), events.recv())
+            .await
+            .unwrap_or_else(|_| panic!("timed out waiting for {waiting_for}"))
+            .unwrap_or_else(|error| {
+                panic!("event stream closed while waiting for {waiting_for}: {error}")
+            });
+        if matches(&event) {
+            return event;
+        }
+    }
+}
+
+/// ROADMAP phase 04 success criterion 6 (plan 04-15): a model chosen for an
+/// existing session applies to the next turn, never to a turn already running.
+///
+/// The first turn is suspended at a permission prompt *between* its two model
+/// calls — the prompt is the deterministic rendezvous, not a sleep. While it
+/// waits, the session's model is changed from `mock/alpha` to `mock/beta` and
+/// the change is persisted and announced. The running turn must finish both
+/// calls on `alpha`; a second turn must resolve `beta`.
+#[tokio::test]
+async fn a_model_changed_mid_turn_applies_to_the_next_turn_not_the_running_one() {
+    // Call 1 asks for a tool; the permission prompt before the tool suspends
+    // the turn after one model call. Call 2 answers with text.
+    let dir = tempfile::tempdir().unwrap();
+    let script = dir.path().join("mid-turn-model.json");
+    std::fs::write(
+        &script,
+        r#"{
+            "models": [{"id": "alpha"}, {"id": "beta"}],
+            "turns": [
+                [{"type": "tool_call", "id": "call-1", "name": "read", "input": {"path": "notes.txt"}}],
+                [{"type": "text", "text": "first turn done"}],
+                [{"type": "text", "text": "second turn done"}]
+            ]
+        }"#,
+    )
+    .unwrap();
+
+    let Some(harness) = harness_with_settings(None, |settings| {
+        settings.mock_script = Some(script.clone());
+        // The prompt must wait for this test to answer it; nobody auto-approves.
+        settings.auto_approve = false;
+        settings.permission_timeout = Duration::ZERO;
+    })
+    .await
+    else {
+        return;
+    };
+    let app = &harness.app;
+
+    let (status, project) = call(
+        app,
+        Method::POST,
+        "/api/v1/projects",
+        Some(TOKEN),
+        Some(json!({ "name": "mid-turn-model" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{project}");
+    let project_id = project["id"].as_str().unwrap().to_string();
+
+    let (status, created) = call(
+        app,
+        Method::POST,
+        "/api/v1/sessions",
+        Some(TOKEN),
+        Some(json!({ "project_id": project_id, "title": "mid-turn model" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let session_id: SessionId = created["id"].as_str().unwrap().parse().unwrap();
+    let uri = format!("/api/v1/sessions/{session_id}");
+
+    let (status, chosen) = call(
+        app,
+        Method::PATCH,
+        &uri,
+        Some(TOKEN),
+        Some(json!({ "model": "mock/alpha" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{chosen}");
+    assert_eq!(chosen["model"], "mock/alpha");
+
+    let mock = harness
+        .state
+        .mock
+        .clone()
+        .expect("the scripted mock provider is configured");
+    let mut events = harness.state.hub.subscribe();
+
+    let messages_uri = format!("/api/v1/sessions/{session_id}/messages");
+    let (status, posted) = call(
+        app,
+        Method::POST,
+        &messages_uri,
+        Some(TOKEN),
+        Some(json!({ "text": "start the first turn" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{posted}");
+
+    // The turn is now parked after its first model call, waiting for a human.
+    let prompted = next_event(&mut events, "the first turn's permission prompt", |event| {
+        matches!(&event.payload, EventPayload::PermissionAsked { .. })
+    })
+    .await;
+    let EventPayload::PermissionAsked { prompt } = prompted.payload else {
+        unreachable!("the predicate only accepts permission prompts")
+    };
+
+    let in_flight = mock.requests();
+    assert_eq!(
+        in_flight.len(),
+        1,
+        "the turn must be suspended between its two model calls"
+    );
+    assert_eq!(
+        in_flight[0].model, "alpha",
+        "a turn that started on the session's model must use it from the first call"
+    );
+
+    // Change the session's model while the turn is in flight.
+    let (status, changed) = call(
+        app,
+        Method::PATCH,
+        &uri,
+        Some(TOKEN),
+        Some(json!({ "model": "mock/beta" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{changed}");
+    assert_eq!(changed["model"], "mock/beta", "the choice must persist");
+
+    let announced = next_event(&mut events, "the mid-turn model announcement", |event| {
+        matches!(
+            &event.payload,
+            EventPayload::SessionUpdated { session }
+                if session.id == session_id && session.model.as_deref() == Some("mock/beta")
+        )
+    })
+    .await;
+    match announced.payload {
+        EventPayload::SessionUpdated { session } => {
+            assert_eq!(session.model.as_deref(), Some("mock/beta"));
+        }
+        other => panic!("expected session_updated, got {other:?}"),
+    }
+
+    // Let the parked turn continue; it must finish its second call on alpha.
+    let permission_uri = format!(
+        "/api/v1/sessions/{session_id}/permissions/{}",
+        prompt.request_id
+    );
+    let (status, _) = call(
+        app,
+        Method::POST,
+        &permission_uri,
+        Some(TOKEN),
+        Some(json!({ "decision": "allow_once" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    next_event(&mut events, "the first turn to return to idle", |event| {
+        matches!(
+            &event.payload,
+            EventPayload::SessionUpdated { session }
+                if session.id == session_id && session.status == SessionStatus::Idle
+        )
+    })
+    .await;
+
+    // The idle event is published from the spawned turn; on the current-thread
+    // runtime its cleanup (removing the session from `active_sessions`) runs
+    // synchronously right after. A single yield hands the scheduler back so the
+    // second turn's acceptance check cannot see a stale marker.
+    tokio::task::yield_now().await;
+    assert!(
+        !harness
+            .state
+            .active_sessions
+            .lock()
+            .unwrap()
+            .contains(&session_id),
+        "the first turn must have released the session before the next one starts"
+    );
+
+    let first_turn_calls = mock.requests();
+    assert_eq!(
+        first_turn_calls.len(),
+        2,
+        "the first turn makes exactly two model calls"
+    );
+    assert_eq!(
+        first_turn_calls[0].model, "alpha",
+        "the first call of the running turn used the model it started with"
+    );
+    assert_eq!(
+        first_turn_calls[1].model, "alpha",
+        "changing the session mid-turn must never reach the running turn's later calls"
+    );
+
+    // The next turn resolves the model that was chosen mid-flight.
+    let (status, posted) = call(
+        app,
+        Method::POST,
+        &messages_uri,
+        Some(TOKEN),
+        Some(json!({ "text": "start the second turn" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{posted}");
+
+    next_event(&mut events, "the second turn to return to idle", |event| {
+        matches!(
+            &event.payload,
+            EventPayload::SessionUpdated { session }
+                if session.id == session_id && session.status == SessionStatus::Idle
+        )
+    })
+    .await;
+
+    let all_calls = mock.requests();
+    assert_eq!(
+        all_calls.len(),
+        3,
+        "the second turn must make one model call"
+    );
+    assert_eq!(
+        all_calls[2].model, "beta",
+        "the next turn must resolve the model chosen while the previous turn ran"
+    );
+
+    let (status, messages) = call(app, Method::GET, &messages_uri, Some(TOKEN), None).await;
+    assert_eq!(status, StatusCode::OK, "{messages}");
+    assert!(
+        messages["items"].as_array().unwrap().iter().any(|message| {
+            message["parts"].as_array().is_some_and(|parts| {
+                parts.iter().any(|part| {
+                    part["text"]
+                        .as_str()
+                        .is_some_and(|text| text.contains("second turn done"))
+                })
+            })
+        }),
+        "the second turn must actually answer: {messages}"
+    );
+
+    let (status, reloaded) = call(app, Method::GET, &uri, Some(TOKEN), None).await;
+    assert_eq!(status, StatusCode::OK, "{reloaded}");
+    assert_eq!(
+        reloaded["model"], "mock/beta",
+        "the mid-turn choice stays persisted after the turn ends"
+    );
 }
 
 #[tokio::test]
