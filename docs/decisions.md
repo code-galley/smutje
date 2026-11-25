@@ -1581,11 +1581,14 @@ last time, and making a collapse survive a restart.
   apply on a machine that had ever dragged a panel (research Pitfall 9). The
   eviction runs once, for every class and both roles, keyed by the same salt
   helpers the panels mount with.
-- **The write-back is gated on `pointer.any_down()` and a >0.5 pt difference.**
-  A clamped frame — a window too small for the panel, a panel mid-animation — is
-  not something the user chose, and persisting it would silently shrink the saved
-  layout (T-04-21). `dirty_persist` is set on every write, because
-  `persist_if_dirty` is the only path to disk.
+- **The write-back is gated on this panel's own resize handle and a >0.5 pt
+  difference.** A clamped frame — a window too small for the panel, a panel
+  mid-animation — is not something the user chose, and persisting it would
+  silently shrink the saved layout (T-04-21). `write_back_panel_size` reads the
+  handle's `dragged()`/`drag_stopped()` response, not any pointer press in the
+  window, so a click elsewhere can never store the clamp.
+  `dirty_persist` is set on every write, because `persist_if_dirty` is the only
+  path to disk.
 - **A panel's frame shrinks to its content, so the body must fill it.** `Frame::show`
   returns the content's rect, not the `max_rect`, so a short body collapsed the
   terminal panel to `size_range.min` (measured: 120 px) no matter what
@@ -1734,11 +1737,13 @@ missing data was the booleans.
   the eviction the new field would look dead on any machine that had ever
   dragged a panel (research Pitfall 9). `ui_main.rs`'s `evict_panel_states` runs
   once, keyed by the same salt helpers the panels mount with.
-- **A write-back happens only while the pointer is down.** A clamped frame — a
-  window too small for the panel, a panel mid-animation — is not a size the user
-  chose, so `write_back_panel_size` gates on `pointer.any_down()` and a >0.5 pt
-  difference, and `dirty_persist` is what makes `persist_if_dirty` reach disk
-  (T-04-21; `ui::screen_tests::a_dragged_size_is_persisted_and_reopened`).
+- **A write-back happens only while this panel's resize handle is dragged.** A
+  clamped frame — a window too small for the panel, a panel mid-animation — is
+  not a size the user chose, so `write_back_panel_size` reads the handle's
+  `dragged()`/`drag_stopped()` response and a >0.5 pt difference, and
+  `dirty_persist` is what makes `persist_if_dirty` reach disk
+  (T-04-21; `ui::screen_tests::a_dragged_size_is_persisted_and_reopened`,
+  `ui_main::tests::a_click_does_not_persist_a_clamped_panel_width`).
 - **The collapse booleans are ours and are now persisted per class.** They were
   not persisted at all before; `PanelPrefs` carries `right_open` and
   `terminal_open`, and `ui::screen_tests::a_collapsed_panel_is_not_mounted`
