@@ -714,14 +714,22 @@ impl ClientApp {
             SendPlan::Queue => {
                 let message = self.queued_message(text);
                 let checkpoints = self.session.checkpoints;
+                let now = self.now;
                 let entry = self.composers.entry(session_id).or_default();
                 // Only the first enqueue arms the queue: a later message must
                 // not move the baseline the flush is measured from.
                 if entry.queue.is_empty() {
                     entry.armed_at = checkpoints;
+                    // The message is not posted yet, but the post it queues
+                    // behind may resolve before `live.poll` sees the new turn
+                    // (CR-03). Mark that a turn is expected, or the idle
+                    // fallback posts this message into the turn the earlier one
+                    // just started. `observe_session` clears it once the turn is
+                    // live or the deadline is spent, and the failure arm clears
+                    // it because a failed post starts no turn.
+                    entry.awaiting_turn_until = Some(now + TURN_START_GRACE_SECS);
                 }
                 entry.queue.push(message);
-                // Arming is not flushing: the deadline is left alone here.
                 self.composer.clear();
             }
         }
@@ -1273,6 +1281,8 @@ impl ClientApp {
 
 #[cfg(test)]
 mod tests {
+    use smutje_protocol::{Event, EventId, EventPayload};
+
     use super::*;
     use crate::{
         router::Screen,
@@ -1337,6 +1347,79 @@ mod tests {
         assert!(
             app.composers[&session_id].awaiting_turn_until.is_some(),
             "the queued message must wait out the grace window"
+        );
+    }
+
+    /// CR-03: the Queue branch itself must arm the grace deadline.
+    ///
+    /// The repro is a double Enter inside one round trip: the first POST is in
+    /// flight (idle status, no event yet), the second Enter is queued by the
+    /// send-pending branch, and the POST resolves before `live.poll` sees the
+    /// turn. `poll_session` then reaches `flush_queue` with `Idle`, no new
+    /// checkpoint, and — before this fix — no `awaiting_turn`, so the idle
+    /// fallback posts the queued message into the turn the first one started.
+    #[test]
+    fn a_message_queued_behind_a_post_waits_for_the_turn() {
+        let mut app = offline_app(fixtures::mid_stream());
+        set_status(&mut app, SessionStatus::Idle);
+        app.session.streaming = false;
+        app.now = 100.0;
+        let session_id = app.selected_session.expect("a session is open");
+        let session = app
+            .session
+            .session
+            .clone()
+            .expect("mid_stream carries session metadata");
+        let message = app.session.messages[0].clone();
+
+        // The first message's POST is in flight and ready to resolve.
+        app.send_pending = Some(Promise::from_ready((
+            session_id,
+            Ok(PostMessageResponse {
+                message: message.clone(),
+                event: Event {
+                    id: EventId::new(1),
+                    session_id,
+                    created_at: message.created_at,
+                    payload: EventPayload::SessionUpdated { session },
+                },
+            }),
+        )));
+
+        // The second Enter while that POST is outstanding takes the Queue
+        // branch. The assertion on the deadline is the fix itself.
+        app.composer = "second".to_owned();
+        app.submit_composer();
+        assert_eq!(
+            app.composers[&session_id].queue.len(),
+            1,
+            "the second message must be queued behind the in-flight post"
+        );
+        assert!(
+            app.composers[&session_id].awaiting_turn_until.is_some(),
+            "the Queue branch must arm the grace, or the idle fallback fires into the turn"
+        );
+
+        // The POST resolves before any turn event: `poll_session` runs before
+        // `live.poll`, so status is still Idle here.
+        app.poll_session(&egui::Context::default());
+        assert!(app.send_pending.is_none(), "the ready post was consumed");
+        assert_eq!(
+            app.session.status(),
+            SessionStatus::Idle,
+            "no turn event has been folded yet"
+        );
+
+        // The following Idle frame: nothing may be posted.
+        app.flush_queue();
+        assert_eq!(
+            app.composers[&session_id].queue.len(),
+            1,
+            "the queued message must not flush into the turn the post just started"
+        );
+        assert!(
+            app.send_pending.is_none(),
+            "flush_queue posted nothing (a post would have taken the queue)"
         );
     }
 
