@@ -135,7 +135,21 @@ impl ClientApp {
                     // showing the user's pick until then.
                 }
                 Ok((_, Err(error))) => {
-                    self.toast_error(format!("Permission answer failed: {error}"));
+                    if error.status == Some(404) {
+                        // The broker holds prompts in memory, so the server
+                        // answering 404 means this request is not pending in
+                        // the process that received the answer — a restart, or
+                        // a prompt that timed out. No `PermissionResolved` is
+                        // coming for it, so drop the stale card here instead of
+                        // leaving a prompt the user can never settle.
+                        self.session
+                            .permissions
+                            .retain(|prompt| prompt.request_id != request);
+                        self.permission_answers.remove(&request);
+                        self.toast_info("That permission prompt is no longer pending.");
+                    } else {
+                        self.toast_error(format!("Permission answer failed: {error}"));
+                    }
                 }
                 Err(pending) => {
                     self.permission_pending.insert(request, pending);
@@ -1148,6 +1162,7 @@ mod tests {
 
     use super::*;
     use crate::{
+        api::ApiError,
         router::Screen,
         theme::ThemeChoice,
         ui::{
@@ -2034,6 +2049,53 @@ mod tests {
             app.permission_answers.is_empty(),
             "the optimistic answer is dropped once the event settles the prompt: {:?}",
             app.permission_answers
+        );
+    }
+
+    /// A 404 on the answer route means the prompt is not pending in the process
+    /// that received the answer: a restart emptied the broker, or the prompt
+    /// timed out. No `PermissionResolved` is coming, so the stale card and its
+    /// optimistic answer must go, with a toast that says why.
+    ///
+    /// What this catches: treating the 404 as a generic failure — the prompt
+    /// stays painted and every retry answers 404 again, which is the stuck-card
+    /// half of the restart bug.
+    #[test]
+    fn a_404_answer_drops_the_stale_prompt() {
+        let mut app = fixtures::permission_pending().app();
+        let ctx = egui::Context::default();
+
+        app.permission_answers
+            .insert("perm-1".to_owned(), PermissionDecision::AllowOnce);
+        app.permission_pending.insert(
+            "perm-1".to_owned(),
+            poll_promise::Promise::from_ready((
+                "perm-1".to_owned(),
+                Err(ApiError {
+                    message: "permission request not found".to_owned(),
+                    status: Some(404),
+                }),
+            )),
+        );
+
+        app.poll_session(&ctx);
+
+        assert!(
+            app.session.permissions.is_empty(),
+            "a 404 must drop the stale prompt: {:?}",
+            app.session.permissions
+        );
+        assert!(
+            app.permission_answers.is_empty(),
+            "the optimistic answer must go with the prompt: {:?}",
+            app.permission_answers
+        );
+        assert!(
+            app.toasts
+                .iter()
+                .any(|toast| toast.text == "That permission prompt is no longer pending."),
+            "the 404 must be explained, not reported as a generic answer failure: {:?}",
+            app.toasts
         );
     }
 }

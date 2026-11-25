@@ -66,3 +66,11 @@ Out-of-scope findings noticed while executing this phase's plans. Not fixed here
   `pick_model` did before this plan. The `PATCH` body is shaped so `agent` is an
   additive field; it is deliberately not shipped here.
 
+
+## 2026-11-26
+
+- **A permission prompt cannot survive a restart, by design.** The broker is
+  memory-only, so boot healing closes every open prompt with `DenyOnce`: the
+  answer the user was about to give is lost and the call is denied. Making a
+  prompt durable would need a reattachable executor, which the restart rule
+  forbids; this is recorded as the accepted residual, not a bug.

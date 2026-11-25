@@ -13,12 +13,13 @@ use axum::{
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
 use smutje_protocol::{
-    DeviceCapabilities, Event, EventPayload, Platform, SessionId, SessionStatus, UserId,
+    DeviceCapabilities, Event, EventPayload, PermissionDecision, PermissionPrompt, Platform,
+    SessionId, SessionStatus, UserId,
 };
 use smutje_server::{Settings, build_app, state::AppState, turn};
 use smutje_storage::{
-    DeviceRepository, NewDevice, NewProject, NewSession, PgStore, ProjectRepository,
-    SessionRepository, UserRepository,
+    DeviceRepository, EventRepository, NewDevice, NewProject, NewSession, PgStore,
+    ProjectRepository, SessionRepository, UserRepository,
 };
 use std::time::Duration;
 use testcontainers::ContainerAsync;
@@ -567,6 +568,134 @@ async fn a_restart_does_not_leave_a_server_session_busy() {
         device_session.status,
         SessionStatus::Active,
         "a device owns its session's status; the server must not rewrite it"
+    );
+}
+
+/// A boot that heals a session must also close the permission prompts the dead
+/// process left open. The broker's pending map is memory-only, so a client that
+/// replays the `PermissionAsked` paints a card that can never be answered — the
+/// new process 404s it. The `DenyOnce` resolution is the only event that can
+/// settle that card.
+#[tokio::test]
+async fn a_restart_resolves_permission_prompts_left_open() {
+    let Some(harness) = harness().await else {
+        return;
+    };
+
+    let (status, project) = call(
+        &harness.app,
+        Method::POST,
+        "/api/v1/projects",
+        Some(TOKEN),
+        Some(json!({ "name": "restart-permissions" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{project}");
+    let project_id = project["id"].as_str().unwrap().to_string();
+
+    let (status, created) = call(
+        &harness.app,
+        Method::POST,
+        "/api/v1/sessions",
+        Some(TOKEN),
+        Some(json!({ "project_id": project_id, "title": "waiting" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let session_id = created["id"]
+        .as_str()
+        .unwrap()
+        .parse::<SessionId>()
+        .unwrap();
+
+    // Seed what the real ask path leaves behind: the status row, its
+    // `SessionUpdated`, then the prompt. No resolution is appended.
+    harness
+        .store
+        .set_session_status(session_id, SessionStatus::WaitingForPermission)
+        .await
+        .unwrap();
+    let session = harness
+        .store
+        .get_session(session_id)
+        .await
+        .unwrap()
+        .unwrap();
+    harness
+        .store
+        .append_event(
+            session_id,
+            EventPayload::SessionUpdated {
+                session: session.clone(),
+            },
+        )
+        .await
+        .unwrap();
+    harness
+        .store
+        .append_event(
+            session_id,
+            EventPayload::PermissionAsked {
+                prompt: PermissionPrompt {
+                    request_id: "perm-open".to_owned(),
+                    tool: "bash".to_owned(),
+                    description: "Run the test suite?".to_owned(),
+                    choices: vec![PermissionDecision::AllowOnce, PermissionDecision::DenyOnce],
+                    any_editor: true,
+                },
+            },
+        )
+        .await
+        .unwrap();
+
+    let settings = Settings::for_tests(harness.database_url.clone(), TOKEN);
+    let _restarted = AppState::from_store(harness.store.clone(), settings)
+        .await
+        .expect("the second boot must build state");
+
+    let session = harness
+        .store
+        .get_session(session_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        session.status,
+        SessionStatus::Idle,
+        "the status reset stays exactly as it was"
+    );
+
+    let events = harness
+        .store
+        .list_events(session_id, None, Some(500))
+        .await
+        .unwrap();
+    let last = events.last().expect("the log keeps the boot resolution");
+    assert_eq!(
+        last.payload,
+        EventPayload::PermissionResolved {
+            request_id: "perm-open".to_owned(),
+            decision: PermissionDecision::DenyOnce,
+            decided_by: None,
+        },
+        "the boot must append a DenyOnce resolution for the open prompt"
+    );
+
+    // A second boot must not append a second resolution.
+    let settings = Settings::for_tests(harness.database_url.clone(), TOKEN);
+    let _again = AppState::from_store(harness.store.clone(), settings)
+        .await
+        .expect("the third boot must build state");
+    let after_second_boot = harness
+        .store
+        .list_events(session_id, None, Some(500))
+        .await
+        .unwrap();
+    assert_eq!(
+        after_second_boot.len(),
+        events.len(),
+        "a second boot must append nothing: {:?}",
+        after_second_boot
     );
 }
 

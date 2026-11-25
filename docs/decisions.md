@@ -2117,3 +2117,35 @@ Known limitation, recorded in
 04-15: `maybe_start`'s guard is narrower than the resolution chain, so clearing
 to “server default” on a server with no `SMUTJE_MODEL` stores the message and
 starts nothing — the deliberate rule from 2026-11-18, unchanged here.
+
+## 2026-11-26 — A boot that heals a session also closes its open permission prompts
+
+The permission broker holds pending prompts in memory only. `assemble` already
+resets sessions a previous process left `active`, `waiting_for_permission` or
+`migrating` to `idle`, deliberately silently (no `SessionUpdated` at boot), but
+that reset alone leaves the event log with a `PermissionAsked` and no
+`PermissionResolved`. A client replaying the log therefore paints a prompt card
+whose answer the new process cannot find, so `POST …/permissions/{id}` returns
+404 and the card sticks.
+
+- **Boot healing now appends a `DenyOnce` resolution for every unresolved
+  prompt** in a session it is about to reset. The turn is dead and the broker
+  starts empty, so nothing can answer it; the resolution event is the only
+  thing that can settle a replayed card. `DenyOnce` is the safe choice and what
+  the broker itself falls back to when an answer is lost.
+- **The scan runs before the reset, over the same predicate.** The new
+  `PgStore::orphaned_session_ids` reads the still-mid-turn ids before
+  `reset_orphaned_sessions` flips them to `idle`. Both predicates, and the
+  one-shot migration, must change together.
+- **No hub publish from the repair.** `assemble` runs before any controller can
+  subscribe, and the database event log is what a replay reads. The status
+  reset itself still publishes nothing; that decision is unchanged.
+- **A 404 on the answer route is the client's "no longer pending".** The card
+  and its optimistic answer are dropped and an info toast says so, instead of
+  the generic answer-failure toast that leaves the user retrying a prompt no
+  process is holding. This also covers a prompt that timed out on the server
+  before any restart.
+
+The residual is by design: a prompt cannot survive a restart, so the answer the
+user was about to give is lost and the tool call is denied. Recorded in
+`.planning/phases/04-session-interaction-and-shell/deferred-items.md`.

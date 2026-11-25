@@ -292,6 +292,32 @@ impl PgStore {
         Ok(())
     }
 
+    /// Lists the sessions a previous process left mid-turn, oldest id first.
+    ///
+    /// This is `reset_orphaned_sessions`'s predicate, exposed so the boot path
+    /// can inspect the event logs *before* the reset flips the rows to `idle`.
+    /// The permission broker keeps its pending prompts in memory only, so a
+    /// session left `waiting_for_permission` may still carry an unanswered
+    /// `PermissionAsked` that a replayed log would paint.
+    ///
+    /// Change this predicate together with `reset_orphaned_sessions` and
+    /// `migrations/0005_session_status_default_idle.sql`.
+    pub async fn orphaned_session_ids(&self) -> Result<Vec<SessionId>> {
+        let rows = sqlx::query(
+            "SELECT id FROM sessions \
+             WHERE status IN ($1, $2, $3) AND executor_device_id IS NULL \
+             ORDER BY id",
+        )
+        .bind(status_to_str(SessionStatus::Active))
+        .bind(status_to_str(SessionStatus::WaitingForPermission))
+        .bind(status_to_str(SessionStatus::Migrating))
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter()
+            .map(|row| Ok(SessionId::from_uuid(row.try_get("id")?)))
+            .collect()
+    }
+
     /// Resets sessions a previous process left mid-turn, returning how many.
     ///
     /// A turn cannot survive a restart: `active_sessions` and the permission
