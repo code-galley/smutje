@@ -127,10 +127,12 @@ impl ClientApp {
                 continue;
             };
             match promise.try_take() {
-                Ok((request_id, Ok(()))) => {
-                    self.session
-                        .permissions
-                        .retain(|prompt| prompt.request_id != request_id);
+                Ok((_, Ok(()))) => {
+                    // The POST only records the answer. The prompt stays open
+                    // until `PermissionResolved` arrives: it is the only thing
+                    // that can title the settled card, and the event is the
+                    // authority on who won. The optimistic answer below keeps
+                    // showing the user's pick until then.
                 }
                 Ok((_, Err(error))) => {
                     self.toast_error(format!("Permission answer failed: {error}"));
@@ -142,8 +144,8 @@ impl ClientApp {
         }
 
         // Keep the optimistic map no larger than the open prompts: an answer is
-        // dropped as soon as its prompt leaves `permissions` (the event, or the
-        // POST response, is the authority), so a long session cannot grow it.
+        // dropped once its prompt leaves `permissions`, which only the
+        // `PermissionResolved` event does.
         self.permission_answers.retain(|request, _| {
             self.session
                 .permissions
@@ -1139,7 +1141,9 @@ fn truncate_text(text: &str, max_chars: usize) -> String {
 mod tests {
     use egui::vec2;
     use serde_json::json;
-    use smutje_protocol::{Message, Part, PartId, Session, SessionId};
+    use smutje_protocol::{
+        EventPayload, Message, Part, PartId, PermissionDecision, Session, SessionId,
+    };
     use uuid::Uuid;
 
     use super::*;
@@ -1953,6 +1957,83 @@ mod tests {
                 .get(&app.selected_session.expect("a session is open"))
                 .is_none_or(|queued| queued.queue.is_empty()),
             "an unknown slash command must be posted as text, not queued"
+        );
+    }
+
+    /// T-04-05: the POST resolving before the event must not delete the prompt.
+    ///
+    /// `poll_session` polls the answer POST before `live.poll` folds the event
+    /// (`app.rs:977` then `:986`), so this drives that exact order: a ready
+    /// successful POST first, then `PermissionResolved` on the following poll.
+    /// The prompt is the only thing that can title the settled card, so the
+    /// POST-success arm records nothing; the event moves it, and until then the
+    /// optimistic answer stays on the open card.
+    #[test]
+    fn a_resolved_post_keeps_the_prompt_until_the_event() {
+        let mut app = fixtures::permission_pending().app();
+        let ctx = egui::Context::default();
+        let session_id = app.selected_session.expect("the fixture selects a session");
+
+        app.permission_answers
+            .insert("perm-1".to_owned(), PermissionDecision::AllowOnce);
+        app.permission_pending.insert(
+            "perm-1".to_owned(),
+            poll_promise::Promise::from_ready(("perm-1".to_owned(), Ok(()))),
+        );
+
+        // The frame where `poll_session` sees the successful POST. The event
+        // has not been folded yet: `live.poll` runs after this.
+        app.poll_session(&ctx);
+
+        assert_eq!(
+            app.session.permissions.len(),
+            1,
+            "the POST success must not remove the prompt the event needs: {:?}",
+            app.session.permissions
+        );
+        assert!(
+            app.session.resolved.is_empty(),
+            "no settled card exists before PermissionResolved: {:?}",
+            app.session.resolved
+        );
+        assert_eq!(
+            app.permission_answers.get("perm-1"),
+            Some(&PermissionDecision::AllowOnce),
+            "the optimistic answer must stay visible until the event"
+        );
+        assert_eq!(
+            app.session.session.as_ref().map(|session| session.id),
+            Some(session_id)
+        );
+
+        // The following live poll folds the event, then the next poll prunes
+        // the optimistic map now that the prompt is gone.
+        app.session.apply(EventPayload::PermissionResolved {
+            request_id: "perm-1".to_owned(),
+            decision: PermissionDecision::AllowOnce,
+            decided_by: None,
+        });
+        app.poll_session(&ctx);
+
+        assert!(
+            app.session.permissions.is_empty(),
+            "the event must move the prompt out of the open list: {:?}",
+            app.session.permissions
+        );
+        assert_eq!(
+            app.session.resolved.len(),
+            1,
+            "exactly one settled card: {:?}",
+            app.session.resolved
+        );
+        assert_eq!(
+            app.session.resolved[0].prompt.description, "Run the test suite?",
+            "the settled card keeps the prompt's title, which the POST must not delete"
+        );
+        assert!(
+            app.permission_answers.is_empty(),
+            "the optimistic answer is dropped once the event settles the prompt: {:?}",
+            app.permission_answers
         );
     }
 }
