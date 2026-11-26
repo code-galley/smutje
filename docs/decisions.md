@@ -2425,3 +2425,19 @@ batch.
   copy rule existed because no route backed the key; the route exists now, so
   the agent-chat key hints advertise `esc interrupt` again. The placeholder's
   `! for shell` removal is unrelated and stays.
+
+## 2026-11-26 — The boot heal records the status of every session it resets
+
+The heal already appended a `SessionUpdated` for sessions whose permission
+prompt it closed, because a replay would otherwise stop at the stale
+`waiting_for_permission`. The same is true of every session the status reset
+touches: a dead turn's `active`/`migrating` row is healed to `idle`, but a
+controller replays events, not the row, so it kept the dead turn's status and
+queued every new message — Stop then honestly reported "already ended" over a
+status that still said running.
+
+So the boot now appends the post-reset row for the union of the status-reset
+ids and the prompt-healed ids. Still log-only (no hub publish: no controller
+can be subscribed during `assemble`), still idempotent (a healed row is no
+longer orphaned on the next boot), and the 2026-11-18 "silent reset" rule is
+superseded for exactly this reason: silence is invisible to a replay.

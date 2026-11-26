@@ -570,6 +570,25 @@ async fn a_restart_does_not_leave_a_server_session_busy() {
         SessionStatus::Active,
         "a device owns its session's status; the server must not rewrite it"
     );
+
+    // The client replays events, not the row: the heal must be in the log, or a
+    // controller stays on the dead turn's status and queues every message.
+    let events = harness
+        .store
+        .list_events(active, None, Some(500))
+        .await
+        .unwrap();
+    let last = events
+        .last()
+        .expect("the boot must record the healed status");
+    match &last.payload {
+        EventPayload::SessionUpdated { session } => assert_eq!(
+            session.status,
+            SessionStatus::Idle,
+            "the boot's last word on a healed session must be idle"
+        ),
+        other => panic!("expected the healed session_updated, got {other:?}"),
+    }
 }
 
 /// A boot that heals a session must also close the permission prompts the dead

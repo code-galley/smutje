@@ -174,7 +174,8 @@ impl AppState {
         // permission event is an ask (legacy state, or any path that idled a
         // session without resolving its prompt). The second query is a cheap
         // candidate filter; the per-session scan below is the authority.
-        let mut candidates = store.orphaned_session_ids().await?;
+        let orphaned = store.orphaned_session_ids().await?;
+        let mut candidates = orphaned.clone();
         for id in store.dangling_permission_ask_session_ids().await? {
             if !candidates.contains(&id) {
                 candidates.push(id);
@@ -197,11 +198,19 @@ impl AppState {
         }
         // A client replays `SessionUpdated`, not the session row, so a repaired
         // log must end at the true status. Append the post-reset row for every
-        // session whose prompt was closed: without this the replay stops at the
-        // stale `waiting_for_permission` status and the client queues forever.
+        // session this boot healed — the status-reset rows and the ones whose
+        // prompt was closed: without this the replay stops at the stale
+        // `active`/`waiting_for_permission` status and the client queues
+        // forever, even though the turn died with the previous process.
         // Still a log-only boot repair — no hub publish, because no controller
         // can be subscribed yet.
-        for session_id in healed {
+        let mut announced = orphaned;
+        for id in healed {
+            if !announced.contains(&id) {
+                announced.push(id);
+            }
+        }
+        for session_id in announced {
             let Some(session) = store.get_session(session_id).await? else {
                 continue;
             };
