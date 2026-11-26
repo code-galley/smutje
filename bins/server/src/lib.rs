@@ -24,6 +24,7 @@ pub mod sync_service;
 pub mod terminals;
 pub mod tooling;
 pub mod turn;
+pub mod web;
 
 pub use app::build_app;
 pub use config::Settings;

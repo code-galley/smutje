@@ -1908,6 +1908,135 @@ async fn static_web_assets_are_served_with_spa_fallback() {
     assert!(String::from_utf8_lossy(&bytes).contains("smutje web"));
 }
 
+/// Fetches a response without trying to parse its body as JSON.
+async fn raw(app: &Router, uri: &str) -> (StatusCode, axum::http::HeaderMap, Vec<u8>) {
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::GET)
+                .uri(uri)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status = response.status();
+    let headers = response.headers().clone();
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    (status, headers, bytes.to_vec())
+}
+
+/// The embedded bundle always has an index; `GET /` must render it as HTML, not
+/// fall through to a 404 or an API error.
+#[tokio::test]
+async fn embedded_web_serves_the_client_shell_at_root() {
+    let Some(harness) = harness().await else {
+        return;
+    };
+    let (status, headers, body) = raw(&harness.app, "/").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        headers[header::CONTENT_TYPE].to_str().unwrap(),
+        "text/html; charset=utf-8",
+        "the shell must be served as HTML"
+    );
+    let html = String::from_utf8_lossy(&body);
+    assert!(
+        html.contains("<canvas") || html.contains("<title>Smutje</title>"),
+        "the embedded index must be the client shell: {html}"
+    );
+    assert_eq!(
+        headers[header::CACHE_CONTROL].to_str().unwrap(),
+        "no-cache",
+        "the shell names the unhashed bundle and must be revalidated"
+    );
+}
+
+/// An extension-less route belongs to the client router, so the server answers
+/// with the shell and lets the client resolve it.
+#[tokio::test]
+async fn embedded_web_falls_back_to_the_shell_for_spa_routes() {
+    let Some(harness) = harness().await else {
+        return;
+    };
+    let (_, root_headers, root) = raw(&harness.app, "/").await;
+    let (status, headers, body) = raw(&harness.app, "/some/spa/path").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        headers[header::CONTENT_TYPE],
+        root_headers[header::CONTENT_TYPE],
+        "an SPA route must be served as HTML"
+    );
+    assert_eq!(
+        body, root,
+        "an SPA route must return the exact index document"
+    );
+}
+
+/// The wasm is the largest and most fragile asset: it must be served with the
+/// type the browser needs for `WebAssembly.instantiateStreaming` and its
+/// leading magic bytes intact, not as opaque bytes.
+#[tokio::test]
+async fn embedded_web_serves_the_wasm_bundle() {
+    let Some(harness) = harness().await else {
+        return;
+    };
+    let (status, headers, body) = raw(&harness.app, "/smutje-client_bg.wasm").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        headers[header::CONTENT_TYPE].to_str().unwrap(),
+        "application/wasm"
+    );
+    assert_eq!(
+        &body[..4],
+        b"\0asm",
+        "the served wasm must start with the wasm magic bytes"
+    );
+    assert_eq!(
+        headers[header::CACHE_CONTROL].to_str().unwrap(),
+        "public, max-age=300"
+    );
+}
+
+/// A missing path *with* an extension is a missing asset, never the shell: a
+/// JS response that is really HTML fails as a syntax error instead of a clean
+/// 404.
+#[tokio::test]
+async fn embedded_web_does_not_turn_a_missing_asset_into_html() {
+    let Some(harness) = harness().await else {
+        return;
+    };
+    let (status, headers, body) = raw(&harness.app, "/missing-asset.js").await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert!(
+        headers
+            .get(header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            .is_none_or(|content_type| !content_type.starts_with("text/html")),
+        "a missing asset must not be served as HTML"
+    );
+    assert!(
+        !String::from_utf8_lossy(&body).contains("<canvas"),
+        "a missing asset must not contain the shell"
+    );
+}
+
+/// The fallback only runs when no route matched; an API route must still reach
+/// its handler instead of being answered with the shell.
+#[tokio::test]
+async fn embedded_web_fallback_does_not_shadow_api_routes() {
+    let Some(harness) = harness().await else {
+        return;
+    };
+    let (status, body) = call(&harness.app, Method::GET, "/api/v1/meta", None, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        body["protocol_version"], 1,
+        "the API route must still answer JSON, not the web shell: {body}"
+    );
+}
+
 #[tokio::test]
 async fn provider_credentials_accept_an_empty_api_key() {
     let Some(harness) = harness().await else {

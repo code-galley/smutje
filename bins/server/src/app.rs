@@ -12,7 +12,7 @@ use tower_http::{
     trace::TraceLayer,
 };
 
-use crate::{auth, routes, state::AppState};
+use crate::{auth, routes, state::AppState, web};
 
 /// Builds the complete HTTP application.
 ///
@@ -237,11 +237,14 @@ pub fn build_app(state: AppState) -> Router {
     };
 
     match &static_state.settings.web_dir {
-        Some(web) if web.join("index.html").exists() => {
-            let index = web.join("index.html");
-            app.fallback_service(ServeDir::new(web).fallback(ServeFile::new(index)))
+        // Development override: serve a bundle from disk so `trunk serve`-style
+        // edits show up without recompiling the server.
+        Some(dir) if dir.join("index.html").exists() => {
+            let index = dir.join("index.html");
+            app.fallback_service(ServeDir::new(dir).fallback(ServeFile::new(index)))
         }
-        _ => app,
+        // Otherwise serve the bundle embedded at build time.
+        _ => app.fallback(web::serve),
     }
 }
 

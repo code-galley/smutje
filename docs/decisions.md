@@ -3000,3 +3000,39 @@ tone, even when the MCP rows beside it carry live dots.
   the single `not reported` line it already asserted. Must-fail probes: hiding
   the failed server from `panel_body` fails the panel test on `search`; making
   the LSP row `Row::live(..)` fails the sidebar test with 4 circles against 3.
+
+## 2026-11-26 — The web client is embedded in the server binary at build time
+
+`smutje-server` embeds `bins/client/dist` with `rust-embed` and serves it as the
+router's fallback on the same listener and port as the API. Nothing has to ship
+`dist/` next to the binary, and the server cannot start with an empty or
+unrelated frontend.
+
+- **The build is the freshness gate.** `bins/server/build.rs` fails the build
+  when `dist/index.html` is missing, or when any input newer than it exists:
+  `bins/client/src/**`, `bins/client/index.html`, `bins/client/Trunk.toml`,
+  `bins/client/Cargo.toml`, `crates/protocol/**`, `crates/editor/**`,
+  `crates/terminal/**`, and `Cargo.lock` (the client's path dependencies; a new
+  path dependency must be added to that list). The failure names the newest
+  offending file, both mtimes, and the fix: `cd bins/client && trunk build
+  --release`. This is deliberately a build failure, not a runtime warning: an
+  embedded bundle is only useful if it is the one the sources describe.
+- **`SMUTJE_WEB_DIR` remains the development override.** When it points at a
+  directory containing `index.html`, the server serves that directory from disk
+  exactly as before, so iterating on the frontend needs no server rebuild.
+  Otherwise the embedded fallback is mounted.
+- **Serving rules.** `/` maps to `index.html`; an existing embedded path is
+  served; an extension-less miss falls back to `index.html` because it is an SPA
+  route; a miss with a file extension is a 404, so a broken asset reference
+  cannot silently become HTML. `index.html` is `cache-control: no-cache`; other
+  assets are `public, max-age=300`. Trunk runs with `filehash = false`, so asset
+  names do not identify a build and long immutable caching would serve a stale
+  bundle.
+- **Cost.** Build machines and CI need `trunk` (and the wasm target) to produce
+  the bundle before the server compiles; the server binary grows by the bundle
+  (roughly 11 MB today, embedded uncompressed). Compression is not enabled:
+  the size is acceptable and avoids decompressing the wasm per request.
+- **Tests.** `bins/server/tests/api.rs` covers the embedded shell at `/`, SPA
+  fallback for an extension-less route, the wasm served as `application/wasm`
+  with its magic bytes, a 404 for a missing `.js`, and `/api/v1/meta` still
+  returning JSON so the fallback cannot shadow a route.

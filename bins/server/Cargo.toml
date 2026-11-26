@@ -25,6 +25,10 @@ flate2 = { workspace = true }
 futures-util = { workspace = true }
 serde = { workspace = true }
 rand = { workspace = true }
+# The web client is embedded into the binary at compile time. No `compression`
+# feature: the raw bundle is ~11 MB, which is acceptable, and decompressing the
+# wasm on every request is not.
+rust-embed = "8"
 serde_json = { workspace = true }
 sha2 = { workspace = true }
 smutje-agent = { workspace = true }
