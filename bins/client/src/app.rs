@@ -12,7 +12,7 @@ use smutje_protocol::{
 };
 
 use crate::{
-    api::{Api, ApiError, ApiResult, is_valid_base, normalize_base},
+    api::{Api, ApiError, ApiResult, CancelOutcome, is_valid_base, normalize_base},
     live::Live,
     platform,
     router::{Router, Screen},
@@ -272,7 +272,7 @@ pub struct ClientApp {
     /// Message send request in flight.
     pub send_pending: Option<Promise<(SessionId, ApiResult<PostMessageResponse>)>>,
     /// Session cancel request in flight.
-    pub cancel_pending: Option<Promise<(SessionId, ApiResult<()>)>>,
+    pub cancel_pending: Option<Promise<(SessionId, ApiResult<CancelOutcome>)>>,
     /// A session model change in flight (04-15).
     ///
     /// The reply is the updated [`Session`], not an event: the caller applies
@@ -819,7 +819,14 @@ impl ClientApp {
         }
     }
 
-    /// Signals the server to stop the open session's running turn.
+    /// Signals the running turn for the open session to stop.
+    ///
+    /// A session this device is executing lives in the local `ExecutorHandle`
+    /// and never reaches the server's `active_turns`, so it must be cancelled
+    /// in-process first: the server route only knows server-executed turns and
+    /// would answer `409` while the local turn kept running. Only when this
+    /// device has no token do we fall back to the HTTP route, whose outcome
+    /// (`Stopped` vs `AlreadyEnded`) decides the toast.
     ///
     /// The status is not flipped locally: the turn's own `SessionUpdated`
     /// (`Idle`) is the authority, and a second Stop click while the request is
@@ -829,6 +836,17 @@ impl ClientApp {
             return;
         };
         if self.cancel_pending.is_some() {
+            return;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if self
+            .executor
+            .as_ref()
+            .is_some_and(|handle| handle.cancel(session_id))
+        {
+            // The token is local and was signalled: the turn writes `Idle` and
+            // no server request is needed (or would help).
+            self.toast_info("Stopping…");
             return;
         }
         let api = self.api.clone();
@@ -1424,6 +1442,8 @@ impl ClientApp {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use smutje_protocol::{Event, EventId, EventPayload};
 
     use super::*;
@@ -1748,7 +1768,10 @@ mod tests {
     fn a_cancel_success_toasts_and_leaves_the_status_to_the_server() {
         let mut app = offline_app(fixtures::mid_stream());
         let session_id = app.selected_session.expect("a session is open");
-        app.cancel_pending = Some(Promise::from_ready((session_id, Ok(()))));
+        app.cancel_pending = Some(Promise::from_ready((
+            session_id,
+            Ok(CancelOutcome::Stopped),
+        )));
         app.now = 0.0;
 
         app.poll_session(&egui::Context::default());
@@ -1762,6 +1785,60 @@ mod tests {
             app.session.status(),
             SessionStatus::Active,
             "the client must not flip the status itself; the server's event does"
+        );
+    }
+
+    /// A 409 means nothing was signalled; the toast must not claim a stop.
+    #[test]
+    fn a_cancel_that_found_no_turn_says_it_had_already_ended() {
+        let mut app = offline_app(fixtures::mid_stream());
+        let session_id = app.selected_session.expect("a session is open");
+        app.cancel_pending = Some(Promise::from_ready((
+            session_id,
+            Ok(CancelOutcome::AlreadyEnded),
+        )));
+        app.now = 0.0;
+
+        app.poll_session(&egui::Context::default());
+
+        assert!(
+            app.toasts
+                .iter()
+                .any(|toast| toast.text == "That turn had already ended."),
+            "a 409 must say the turn was already over: {:?}",
+            app.toasts
+        );
+        assert!(
+            !app.toasts.iter().any(|toast| toast.text == "Stopping…"),
+            "a 409 must not claim something was stopped"
+        );
+    }
+
+    /// A device-executed turn is stopped in-process: the token is signalled and
+    /// no server POST is made (the server would answer 409 for it).
+    #[test]
+    fn cancel_turn_signals_the_local_executor_without_posting() {
+        let _ = crate::task::init();
+        let mut app = offline_app(fixtures::mid_stream());
+        let session_id = app.selected_session.expect("a session is open");
+        let registry = crate::executor::runtime::CancellationRegistry::default();
+        let token = Arc::new(smutje_agent::Cancellation::new());
+        registry
+            .lock()
+            .expect("a fresh registry is not poisoned")
+            .insert(session_id, Arc::clone(&token));
+        app.executor = Some(crate::executor::ExecutorHandle::for_test(registry));
+
+        app.cancel_turn();
+
+        assert!(token.is_cancelled(), "the local turn must be signalled");
+        assert!(
+            app.cancel_pending.is_none(),
+            "a local token must not post the server cancel route"
+        );
+        assert!(
+            app.toasts.iter().any(|toast| toast.text == "Stopping…"),
+            "the local stop still confirms"
         );
     }
 

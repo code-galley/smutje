@@ -92,6 +92,20 @@ impl std::fmt::Display for ApiError {
 /// Result of an API call.
 pub type ApiResult<T> = Result<T, ApiError>;
 
+/// What `POST /api/v1/sessions/{id}/cancel` achieved.
+///
+/// The route returns `204` when it signalled a server-executed turn and `409`
+/// when there was none. Both are success for the caller's desired end state,
+/// but only the first actually stopped something, so the distinction stays
+/// visible instead of collapsing into `()`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CancelOutcome {
+    /// The server signalled its running turn.
+    Stopped,
+    /// No turn was running on the server (or it is device-executed).
+    AlreadyEnded,
+}
+
 /// HTTP API client.
 #[derive(Debug, Clone)]
 pub struct Api {
@@ -272,10 +286,12 @@ impl Api {
 
     /// `POST /api/v1/sessions/{id}/cancel`
     ///
-    /// Stops a running turn cooperatively. `409 Conflict` means no turn was
-    /// running, which is the caller's desired end state already; anything else
-    /// is an ordinary error.
-    pub async fn cancel_session(&self, session: SessionId) -> ApiResult<()> {
+    /// Stops a server-executed turn cooperatively. `409 Conflict` means no turn
+    /// was running, which is the caller's desired end state already; anything
+    /// else is an ordinary error. A device-executed turn lives in the client's
+    /// executor, not in the server's `active_turns`, so it also answers `409`
+    /// here — the caller must cancel that one locally instead.
+    pub async fn cancel_session(&self, session: SessionId) -> ApiResult<CancelOutcome> {
         let response = self
             .auth(
                 self.http
@@ -285,10 +301,10 @@ impl Api {
             .await
             .map_err(network)?;
         if response.status() == StatusCode::CONFLICT {
-            return Ok(());
+            return Ok(CancelOutcome::AlreadyEnded);
         }
         let _ = check(response).await?;
-        Ok(())
+        Ok(CancelOutcome::Stopped)
     }
 
     /// `PATCH /api/v1/sessions/{id}`
@@ -850,7 +866,9 @@ mod tests {
         SessionId::from_uuid(uuid::Uuid::from_u128(1))
     }
 
-    fn block_on(future: impl std::future::Future<Output = ApiResult<()>>) -> ApiResult<()> {
+    fn block_on(
+        future: impl std::future::Future<Output = ApiResult<CancelOutcome>>,
+    ) -> ApiResult<CancelOutcome> {
         tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -863,7 +881,11 @@ mod tests {
         let (base, server) = serve_once("204 No Content", "");
         let result = block_on(Api::new(&base, "token").cancel_session(session()));
         server.join().expect("the test server thread panicked");
-        assert!(result.is_ok(), "204 must be success: {result:?}");
+        assert_eq!(
+            result,
+            Ok(CancelOutcome::Stopped),
+            "204 must report a stopped turn: {result:?}"
+        );
     }
 
     #[test]
@@ -874,9 +896,10 @@ mod tests {
         );
         let result = block_on(Api::new(&base, "token").cancel_session(session()));
         server.join().expect("the test server thread panicked");
-        assert!(
-            result.is_ok(),
-            "409 means the turn is already stopped and must not surface as an error: {result:?}"
+        assert_eq!(
+            result,
+            Ok(CancelOutcome::AlreadyEnded),
+            "409 means nothing was signalled and the caller must say so: {result:?}"
         );
     }
 }

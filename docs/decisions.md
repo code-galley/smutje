@@ -2384,10 +2384,26 @@ batch.
 - **Client.** The composer shows a danger `Stop` beside `Send` only while the
   session is `Active` (or streaming), and Esc stops the running turn when
   nothing else owns the key: no dialog, palette, focused editor, or
-  mention/slash popup. The API maps `409` to success because the desired end
-  state already holds. The status is never flipped locally; the server's
-  `SessionUpdated` is the authority, and a completed request only shows a brief
-  "Stopping…" toast.
+  mention/slash popup. The status is never flipped locally; the server's
+  `SessionUpdated` is the authority. `cancel_session` now returns
+  `CancelOutcome::{Stopped, AlreadyEnded}` rather than `()`: `204` means the
+  server signalled a turn ("Stopping…"), `409` means it signalled nothing
+  ("That turn had already ended."). Collapsing both to success and always
+  toasting "Stopping…" was the false confirmation.
+- **Device-executed turns cancel in-process.** When `act_as_executor` is on,
+  the server assigns the session to this device; the turn runs in the client's
+  executor and the server's `maybe_start` skips it, so it is never in the
+  server's `active_turns` and its cancel route answers `409 no_turn`. The
+  executor runtime therefore keeps a per-session registry of
+  `smutje_agent::Cancellation` tokens (`ExecutorHandle::cancel`), and
+  `cancel_turn` asks that handle first: a local token is signalled and no HTTP
+  request is made, so Stop actually reaches the turn. The token is removed
+  when its task ends (success, error, or cancel), so a later Stop on a finished
+  session falls back to the server route instead of claiming a stop. Cancelled
+  turns write `Idle` and append no error line, like the server's own path. The
+  server route remains authoritative only for server-executed turns; a
+  controller on another device still cannot stop a device-executed turn yet
+  (backlog: a server-relayed executor cancel).
 - **Tests.** Agent: `a_cancelled_turn_stops_before_the_first_model_call` and
   `cancelling_mid_stream_stops_and_keeps_the_partial_message` (a provider that
   yields one event then parks). Server:
@@ -2400,7 +2416,10 @@ batch.
   `escape_is_not_taken_from_the_composer_popup`,
   `escape_does_not_cancel_an_idle_session`,
   `the_stop_control_posts_the_cancel_route`,
-  `a_cancel_success_toasts_and_leaves_the_status_to_the_server`, and
+  `a_cancel_success_toasts_and_leaves_the_status_to_the_server`,
+  `a_cancel_that_found_no_turn_says_it_had_already_ended`,
+  `cancel_turn_signals_the_local_executor_without_posting`,
+  `a_registered_turn_can_be_cancelled_and_a_finished_one_cannot`, and
   `cancel_session_treats_conflict_as_already_stopped`.
 - **This supersedes the 2026-11-17 "`esc interrupt` is gone" decision.** The
   copy rule existed because no route backed the key; the route exists now, so

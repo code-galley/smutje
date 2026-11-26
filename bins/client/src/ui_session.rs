@@ -7,6 +7,7 @@ use egui::{CollapsingHeader, Frame, Label, Panel, RichText, ScrollArea, Ui};
 use smutje_protocol::{MessageId, MessageRole, SessionStatus};
 
 use crate::{
+    api::CancelOutcome,
     app::{ClientApp, FocusTarget},
     chat_stream::{MessageRef, Presentation, StreamItem, ToolRef, ToolResultRef},
     reducer::short_time,
@@ -112,11 +113,19 @@ impl ClientApp {
 
         if let Some((session_id, result)) = task::take_ready(&mut self.cancel_pending) {
             match result {
-                Ok(()) => {
+                Ok(CancelOutcome::Stopped) => {
                     if self.selected_session == Some(session_id) {
                         // The status is left to the server's `SessionUpdated`;
                         // the toast only confirms the request left.
                         self.toast_info("Stopping…");
+                    }
+                }
+                Ok(CancelOutcome::AlreadyEnded) => {
+                    if self.selected_session == Some(session_id) {
+                        // Nothing was signalled: the server had no turn, and
+                        // this device had no local token either. Claiming
+                        // "Stopping…" here was the false confirmation.
+                        self.toast_info("That turn had already ended.");
                     }
                 }
                 Err(error) => {
