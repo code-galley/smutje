@@ -101,8 +101,10 @@ RUN set -eux; \
     esac; \
     curl -fsSL -o /tmp/jj.tar.gz \
         "https://github.com/jj-vcs/jj/releases/download/${JJ_VERSION}/jj-${JJ_VERSION}-${jj_arch}.tar.gz"; \
-    tar -xzf /tmp/jj.tar.gz -C /usr/local/bin jj; \
-    rm /tmp/jj.tar.gz; \
+    mkdir -p /tmp/jj; \
+    tar -xzf /tmp/jj.tar.gz -C /tmp/jj; \
+    install -m 0755 /tmp/jj/jj /usr/local/bin/jj; \
+    rm -rf /tmp/jj /tmp/jj.tar.gz; \
     jj --version
 
 # Fixed, non-root uid/gid so bind mounts can be prepared on the host.
