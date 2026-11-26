@@ -21,7 +21,7 @@ WORKDIR /src
 # ring (via rustls) and some build scripts need a C toolchain and perl; the
 # slim Rust image does not ship them.
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends build-essential perl \
+    && apt-get install -y --no-install-recommends build-essential perl curl ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 
 # Copy the whole workspace: path dependencies between crates need to be present.
@@ -32,9 +32,24 @@ COPY . .
 # compiles. `trunk` assembles index.html + the wasm-bindgen glue; it downloads
 # wasm-bindgen and wasm-opt on first use, hence the trunk cache mount.
 RUN rustup target add wasm32-unknown-unknown
-RUN --mount=type=cache,target=/usr/local/cargo/registry \
-    --mount=type=cache,target=/usr/local/cargo/git \
-    cargo install trunk --locked --version 0.22.2
+# Trunk's prebuilt release, not `cargo install`: 0.22.2 needs rustc 1.96 while the
+# workspace (and this builder) pin 1.95, and compiling the bundler per build is
+# minutes thrown away. `TARGETARCH` is provided by buildx for the build platform.
+ARG TRUNK_VERSION=v0.22.2
+ARG TARGETARCH
+RUN set -eux; \
+    # The musl release, not gnu: the prebuilt gnu binary is linked against a
+    # newer glibc than bookworm ships, and musl is static.
+    case "$TARGETARCH" in \
+        amd64) trunk_arch=x86_64-unknown-linux-musl ;; \
+        arm64) trunk_arch=aarch64-unknown-linux-musl ;; \
+        *) echo "no trunk release for $TARGETARCH" >&2; exit 1 ;; \
+    esac; \
+    curl -fsSL -o /tmp/trunk.tar.gz \
+        "https://github.com/trunk-rs/trunk/releases/download/${TRUNK_VERSION}/trunk-${trunk_arch}.tar.gz"; \
+    tar -xzf /tmp/trunk.tar.gz -C /usr/local/bin trunk; \
+    rm /tmp/trunk.tar.gz; \
+    trunk --version
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/usr/local/cargo/git \
     --mount=type=cache,target=/root/.cache/trunk \

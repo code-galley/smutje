@@ -1,0 +1,72 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# Smutje on piai, behind the host's existing Traefik.
+#
+# piai already runs Traefik on :80/:443 with the `traefik_default` network and
+# per-service labels (photos.sys-tem.org uses exactly this shape), so this file
+# joins that network instead of starting a second proxy.
+#
+#   ssh piai
+#   mkdir -p ~/workspace/smutje && cd ~/workspace/smutje
+#   # compose.yaml, auth.toml and .env are placed here
+#   docker compose up -d
+#
+# The image is built off-host for linux/arm64 and loaded with docker load.
+
+name: smutje
+
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: smutje
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: smutje
+    volumes:
+      - db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U smutje -d smutje"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+
+  server:
+    image: smutje-server:prod
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgres://smutje:${POSTGRES_PASSWORD}@db:5432/smutje
+      SMUTJE_LISTEN: 0.0.0.0:8080
+      SMUTJE_PUBLIC_URL: https://smutje.sys-tem.org
+      SMUTJE_AUTH_CONFIG: /config/auth.toml
+      SMUTJE_DATA_DIR: /data
+      # The static development bearer. Kept non-empty and random so no known
+      # token opens the API; humans sign in through the providers below.
+      SMUTJE_DEV_TOKEN: ${SMUTJE_DEV_TOKEN:?set SMUTJE_DEV_TOKEN in .env}
+      SMUTJE_ENCRYPTION_KEY: ${SMUTJE_ENCRYPTION_KEY:?set SMUTJE_ENCRYPTION_KEY in .env}
+      RUST_LOG: ${RUST_LOG:-info}
+    volumes:
+      - data:/data
+      - ./auth.toml:/config/auth.toml:ro
+    labels:
+      traefik.enable: "true"
+      traefik.http.routers.smutje.rule: Host(`smutje.sys-tem.org`)
+      traefik.http.routers.smutje.entrypoints: websecure
+      traefik.http.routers.smutje.tls.certresolver: default
+      traefik.http.services.smutje.loadbalancer.server.port: "8080"
+    networks:
+      - default
+      - traefik
+
+volumes:
+  db:
+  data:
+
+networks:
+  traefik:
+    external: true
+    name: traefik_default
