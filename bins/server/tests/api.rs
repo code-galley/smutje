@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 use smutje_agent::{Cancellation, PermissionBroker, PermissionRequest};
 use smutje_protocol::{
     DeviceCapabilities, Event, EventPayload, PermissionDecision, PermissionPrompt, Platform,
-    SessionId, SessionStatus, UserId,
+    ProjectId, SessionId, SessionStatus, UserId,
 };
 use smutje_server::{Settings, build_app, state::AppState, turn};
 use smutje_storage::{
@@ -1954,4 +1954,169 @@ async fn provider_credentials_accept_an_empty_api_key() {
         None,
     )
     .await;
+}
+
+/// Creates a project through the API and, when given, writes its
+/// `opencode.json` into the workspace the server will read.
+async fn create_project_with_config(
+    harness: &Harness,
+    name: &str,
+    config: Option<Value>,
+) -> ProjectId {
+    let (status, project) = call(
+        &harness.app,
+        Method::POST,
+        "/api/v1/projects",
+        Some(TOKEN),
+        Some(json!({ "name": name })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{project}");
+    let project_id: ProjectId = project["id"].as_str().unwrap().parse().unwrap();
+    if let Some(config) = config {
+        let workspace = harness
+            .state
+            .ensure_workspace(project_id)
+            .expect("project workspace");
+        std::fs::write(
+            workspace.join("opencode.json"),
+            serde_json::to_vec_pretty(&config).unwrap(),
+        )
+        .expect("write opencode.json");
+    }
+    project_id
+}
+
+#[tokio::test]
+async fn mcp_endpoint_without_config_returns_an_empty_list() {
+    let Some(harness) = harness().await else {
+        return;
+    };
+    let project_id = create_project_with_config(&harness, "mcp-empty", None).await;
+
+    let (status, body) = call(
+        &harness.app,
+        Method::GET,
+        &format!("/api/v1/projects/{project_id}/mcp"),
+        Some(TOKEN),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body, json!({ "items": [] }));
+}
+
+#[tokio::test]
+async fn mcp_endpoint_reports_a_disabled_server() {
+    let Some(harness) = harness().await else {
+        return;
+    };
+    let project_id = create_project_with_config(
+        &harness,
+        "mcp-disabled",
+        Some(json!({
+            "mcp": {
+                "off": {
+                    "type": "local",
+                    "command": ["echo"],
+                    "enabled": false
+                }
+            }
+        })),
+    )
+    .await;
+
+    let (status, body) = call(
+        &harness.app,
+        Method::GET,
+        &format!("/api/v1/projects/{project_id}/mcp"),
+        Some(TOKEN),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let items = body["items"].as_array().expect("items array");
+    assert_eq!(items.len(), 1, "{body}");
+    assert_eq!(items[0]["name"], "off");
+    assert_eq!(items[0]["transport"], "stdio");
+    assert_eq!(items[0]["enabled"], false);
+    assert_eq!(items[0]["state"], "disabled");
+    assert_eq!(items[0]["tools"], 0);
+    assert!(
+        items[0].get("error").is_none(),
+        "a disabled server has no failure: {body}"
+    );
+}
+
+#[tokio::test]
+async fn mcp_endpoint_reports_a_failed_connection() {
+    let Some(harness) = harness().await else {
+        return;
+    };
+    let project_id = create_project_with_config(
+        &harness,
+        "mcp-failed",
+        Some(json!({
+            "mcp": {
+                "doomed": {
+                    "type": "local",
+                    "command": ["/nonexistent-mcp-binary"]
+                }
+            }
+        })),
+    )
+    .await;
+
+    let (status, body) = call(
+        &harness.app,
+        Method::GET,
+        &format!("/api/v1/projects/{project_id}/mcp"),
+        Some(TOKEN),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let items = body["items"].as_array().expect("items array");
+    assert_eq!(items.len(), 1, "{body}");
+    assert_eq!(items[0]["name"], "doomed");
+    assert_eq!(items[0]["enabled"], true);
+    assert_eq!(items[0]["state"], "failed");
+    assert_eq!(items[0]["tools"], 0);
+    let error = items[0]["error"].as_str().expect("failure message");
+    assert!(!error.is_empty(), "the failure must say why: {body}");
+}
+
+#[tokio::test]
+async fn mcp_endpoint_for_another_users_project_is_not_found() {
+    let Some(harness) = harness().await else {
+        return;
+    };
+    let other_user = harness
+        .store
+        .upsert_user(UserId::from_uuid(uuid::Uuid::new_v4()), "other-mcp-user")
+        .await
+        .unwrap();
+    let project = harness
+        .store
+        .create_project(
+            other_user.id,
+            NewProject {
+                name: "theirs-mcp".into(),
+                description: None,
+                sandbox_image: None,
+            },
+        )
+        .await
+        .unwrap();
+
+    let (status, body) = call(
+        &harness.app,
+        Method::GET,
+        &format!("/api/v1/projects/{}/mcp", project.id),
+        Some(TOKEN),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    assert_eq!(body["code"], "not_found");
 }

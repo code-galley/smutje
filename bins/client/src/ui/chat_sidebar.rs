@@ -10,12 +10,13 @@
 //! honest absence (D-52).
 
 use egui::{RichText, Ui};
-use smutje_protocol::{ExecutorState, ModelInfo, TokenUsage};
+use smutje_protocol::{ExecutorState, McpServerState, McpServerSummary, ModelInfo, TokenUsage};
 
 use crate::{
     reducer::LiveDiff,
     theme::{Colors, space},
     ui::{
+        mcp::{self, NO_MCP_SERVERS},
         primitives::{self, StatusTone},
         text,
     },
@@ -260,6 +261,54 @@ pub(crate) fn modified_rows(diffs: &[&LiveDiff]) -> Vec<Row> {
         .collect()
 }
 
+/// The `LSP and MCP` section's rows: the reported MCP half, then the blind LSP
+/// half.
+///
+/// MCP is **reported**: [`crate::api::Api::mcp_servers`] answers, and the same
+/// list feeds the session screen's `MCP` tab. `None` means nothing has answered
+/// yet, so the section keeps D-52's one plain line — and keeps the eight-pass
+/// focus matrix's sparse signature unchanged, because a fixture that loads no
+/// MCP looks exactly like the pre-MCP app did.
+///
+/// A loaded list paints one row per configured server: the design's
+/// `name (mcp)` shape, the state word that keeps the dot from being colour
+/// alone, and the tool count only when connected. A disabled server is listed
+/// with the idle tone: the user configured it and the state is the reason it
+/// did nothing. An **empty** list is a different fact and says
+/// [`NO_MCP_SERVERS`].
+///
+/// LSP has no endpoint, so its half is always exactly one [`Row::not_reported`]
+/// with **no tone** — even when the MCP rows beside it carry live dots.
+#[must_use]
+pub(crate) fn lsp_mcp_rows(servers: Option<&[McpServerSummary]>) -> Vec<Row> {
+    let Some(servers) = servers else {
+        return vec![Row::not_reported()];
+    };
+
+    let mut rows: Vec<Row> = servers
+        .iter()
+        .map(|server| {
+            let text = match server.state {
+                McpServerState::Connected => format!(
+                    "{} (mcp) · connected · {}",
+                    server.name,
+                    mcp::tool_count_label(server.tools)
+                ),
+                McpServerState::Failed => format!("{} (mcp) · failed", server.name),
+                McpServerState::Disabled => format!("{} (mcp) · disabled", server.name),
+            };
+            Row::live(text, mcp::tone(server.state))
+        })
+        .collect();
+
+    if rows.is_empty() {
+        rows.push(Row::fact(NO_MCP_SERVERS));
+    }
+    // The LSP half: never a dot, because no endpoint reports a state to claim.
+    rows.push(Row::not_reported());
+    rows
+}
+
 /// The money half of the header figure and of the Context section.
 ///
 /// Takes the **cumulative** cost (`SessionState::usage.cost_usd`), never the
@@ -284,15 +333,21 @@ pub(crate) struct ChatSidebar {
 }
 
 impl ChatSidebar {
-    /// Assembles the five sections from the three that can be answered.
+    /// Assembles the five sections from the four that can be answered.
     #[must_use]
-    pub(crate) fn new(context: Vec<Row>, running: Vec<Row>, modified: Vec<Row>) -> Self {
+    pub(crate) fn new(
+        context: Vec<Row>,
+        running: Vec<Row>,
+        lsp_mcp: Vec<Row>,
+        modified: Vec<Row>,
+    ) -> Self {
         Self {
             sections: vec![
                 Self::section(HEADINGS[0], context),
                 Self::section(HEADINGS[1], running),
-                // No endpoint reports LSP or MCP state: words, no dot (D-51).
-                Self::section(HEADINGS[2], vec![Row::not_reported()]),
+                // MCP is reported by the server; LSP is not. The builder keeps
+                // the LSP half words-only even when the MCP rows carry dots.
+                Self::section(HEADINGS[2], lsp_mcp),
                 Self::section(HEADINGS[3], modified),
                 // No presence channel exists (CHAT-06): the current device is
                 // not the room, so naming it would be a fabricated participant.
@@ -688,13 +743,15 @@ mod tests {
         );
     }
 
-    /// A sidebar whose three answerable sections were all given: two of them
-    /// real, one absent.
+    /// A sidebar whose four answerable sections were all given: three real,
+    /// and MCP loaded so the section is no longer wholly blind.
     fn mixed_sidebar() -> ChatSidebar {
         let live = diff("crates/sync/src/push.rs", 4, 1);
+        let servers = crate::ui::mcp::sample_servers();
         ChatSidebar::new(
             context_rows(84_000, Some(0.21), Some(200_000)),
             running_rows(Some("desktop-jonas"), Some(ExecutorState::Online)),
+            lsp_mcp_rows(Some(&servers)),
             modified_rows(&[&live]),
         )
     }
@@ -708,7 +765,7 @@ mod tests {
     /// plain line rather than a bare heading.
     #[test]
     fn the_five_sections_ship_in_this_order() {
-        let sidebar = ChatSidebar::new(vec![], vec![], vec![]);
+        let sidebar = ChatSidebar::new(vec![], vec![], vec![], vec![]);
         let headings: Vec<&str> = sidebar
             .sections()
             .iter()
@@ -727,38 +784,123 @@ mod tests {
         }
     }
 
-    /// D-51: the two sections with no backend never wear a dot.
+    /// D-51, amended: presence is still blind, and the LSP half stays words
+    /// even when MCP is reported beside it.
     ///
-    /// A dot is a live claim, and neither LSP/MCP nor presence has a channel to
-    /// claim it from. The second half is what keeps this from being vacuous: a
-    /// real sidebar *does* carry a tone in Running on, so "no tone in sections 2
-    /// and 4" is a property of those sections, not of the whole component.
+    /// A dot is a live claim. Presence has no channel to claim one from, and
+    /// LSP has no endpoint; MCP does, so section 2 may now carry tones — the
+    /// last row is the LSP half and must not. The control cases (Running on and
+    /// the MCP rows) keep the no-tone assertions from being vacuous.
     #[test]
-    fn the_blind_sections_carry_no_status_tone() {
-        let blind = ChatSidebar::new(vec![], vec![], vec![]);
+    fn the_presence_section_and_the_lsp_half_carry_no_status_tone() {
+        let blind = ChatSidebar::new(vec![], vec![], vec![], vec![]);
         let real = mixed_sidebar();
 
         for sidebar in [&blind, &real] {
-            for index in [2, 4] {
-                let section = &sidebar.sections()[index];
-                assert_eq!(section.heading, HEADINGS[index]);
-                assert_eq!(
-                    section.rows,
-                    vec![Row::not_reported()],
-                    "{} must be words only",
-                    section.heading
-                );
-                assert_eq!(
-                    section.rows[0].tone, None,
-                    "{} must carry no tone, so no dot can reach it",
-                    section.heading
-                );
-            }
+            let presence = &sidebar.sections()[4];
+            assert_eq!(presence.heading, HEADINGS[4]);
+            assert_eq!(
+                presence.rows,
+                vec![Row::not_reported()],
+                "presence must be words only"
+            );
+            assert_eq!(presence.rows[0].tone, None);
+
+            let lsp_mcp = &sidebar.sections()[2];
+            assert_eq!(lsp_mcp.heading, HEADINGS[2]);
+            assert_eq!(
+                lsp_mcp.rows.last(),
+                Some(&Row::not_reported()),
+                "the LSP half is always the section's last row"
+            );
+            assert_eq!(
+                lsp_mcp.rows.last().and_then(|row| row.tone),
+                None,
+                "the LSP half must carry no tone, so no dot can reach it"
+            );
         }
 
+        // The section is no longer wholly blind: its MCP rows carry tones.
+        let mcp_rows = &real.sections()[2].rows;
+        assert!(
+            mcp_rows[..mcp_rows.len() - 1]
+                .iter()
+                .any(|row| row.tone.is_some()),
+            "the loaded MCP rows must carry tones, or the LSP no-tone assertion \
+             proves nothing about the half that is reported"
+        );
         assert!(
             real.sections()[1].rows.iter().any(|row| row.tone.is_some()),
-            "the control case must carry a tone, or the blind assertion proves nothing"
+            "the control case must carry a tone in Running on"
+        );
+    }
+
+    /// MCP is reported; LSP is not. One builder, both halves.
+    ///
+    /// What this catches: hiding a loaded server (including the disabled one),
+    /// dropping the tool count from a connected row, letting the failed row
+    /// masquerade as another state, and — the honesty rule — painting
+    /// `not reported` instead of the LSP absence's plain line, or conflating a
+    /// list nobody reported with one the server said is empty.
+    #[test]
+    fn lsp_mcp_rows_report_mcp_and_leave_lsp_unreported() {
+        let servers = crate::ui::mcp::sample_servers();
+        let rows = lsp_mcp_rows(Some(&servers));
+
+        assert_eq!(rows.len(), 4, "three servers plus the LSP line");
+        assert_eq!(
+            rows[0],
+            Row::live("github (mcp) · connected · 7 tools", StatusTone::Good)
+        );
+        assert_eq!(rows[1], Row::live("search (mcp) · failed", StatusTone::Bad));
+        assert_eq!(
+            rows[2],
+            Row::live("postgres (mcp) · disabled", StatusTone::Idle)
+        );
+        assert_eq!(rows[3], Row::not_reported());
+        assert_eq!(rows[3].tone, None, "LSP has no endpoint, so no dot");
+
+        // Not loaded: the section is D-52's single plain line, which is also
+        // why the eight-pass focus matrix's sparse fixture is unchanged.
+        assert_eq!(lsp_mcp_rows(None), vec![Row::not_reported()]);
+
+        // Loaded and empty: a different fact, with its own sentence.
+        assert_eq!(
+            lsp_mcp_rows(Some(&[])),
+            vec![Row::fact(NO_MCP_SERVERS), Row::not_reported()]
+        );
+    }
+
+    /// A loaded MCP list paints its rows **and** the LSP absence in one frame.
+    ///
+    /// The shape count is the honesty rule measured: a dot is a circle, so
+    /// three MCP rows with tones paint exactly three circles. Painting one on
+    /// the LSP half would make it four and fail here — which is the must-fail
+    /// for this rule.
+    #[test]
+    fn the_sidebar_paints_mcp_rows_and_still_says_lsp_is_not_reported() {
+        let servers = crate::ui::mcp::sample_servers();
+        let capture = Harness::render_with(egui::vec2(320.0, 420.0), ThemeChoice::Dark, |ui| {
+            let colors = crate::theme::colors(ui.ctx());
+            ChatSidebar::new(vec![], vec![], lsp_mcp_rows(Some(&servers)), vec![])
+                .show(ui, &colors);
+        });
+
+        capture.assert_drew(
+            "ChatSidebar with MCP loaded",
+            6,
+            &[
+                "github (mcp) · connected · 7 tools",
+                "search (mcp) · failed",
+                "postgres (mcp) · disabled",
+                "not reported",
+            ],
+        );
+        assert_eq!(
+            capture.shapes - capture.text_shapes,
+            3,
+            "exactly the three MCP rows carry a dot; a fourth circle would be a \
+             dot on the LSP half"
         );
     }
 
@@ -775,13 +917,14 @@ mod tests {
         let size = egui::vec2(320.0, 260.0);
         let blind = Harness::render_with(size, ThemeChoice::Dark, |ui| {
             let colors = crate::theme::colors(ui.ctx());
-            ChatSidebar::new(vec![], vec![], vec![]).show(ui, &colors);
+            ChatSidebar::new(vec![], vec![], vec![], vec![]).show(ui, &colors);
         });
         let toned = Harness::render_with(size, ThemeChoice::Dark, |ui| {
             let colors = crate::theme::colors(ui.ctx());
             ChatSidebar::new(
                 context_rows(0, None, None),
                 running_rows(Some("desktop-jonas"), Some(ExecutorState::Online)),
+                vec![],
                 modified_rows(&[]),
             )
             .show(ui, &colors);

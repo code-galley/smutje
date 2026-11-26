@@ -12,13 +12,15 @@ use crate::{
     task, theme,
     theme::{Colors, space},
     ui::{
+        chat_sidebar::NOT_REPORTED,
+        mcp::{self, McpPanelBody},
         primitives::{self, danger_button, error_banner, hint, primary_button, secondary_button},
         text,
     },
 };
 
 impl ClientApp {
-    /// The five tab buttons every version of the context panel draws (D-29).
+    /// The six tab buttons every version of the context panel draws (D-29).
     ///
     /// At Compact this strip is the only part of the panel still mounted, so it
     /// is a function the expanded panel and the compact shell both call — the
@@ -38,6 +40,7 @@ impl ClientApp {
                 ContextTab::Diff,
                 ContextTab::Sync,
                 ContextTab::Todo,
+                ContextTab::Mcp,
             ] {
                 let active = self.right_tab == tab;
                 let button = egui::Button::new(
@@ -90,6 +93,9 @@ impl ClientApp {
             // inventing a route for it would make the panel depend on one that
             // does not exist.
             ContextTab::Todo => {}
+            // One shared source for the panel and focus mode's sheet; loaded
+            // once per project, or again from the panel's refresh control.
+            ContextTab::Mcp => self.ensure_mcp_loaded(),
         }
     }
 
@@ -144,6 +150,7 @@ impl ClientApp {
             ContextTab::Diff => self.diff_panel(ui),
             ContextTab::Sync => self.sync_panel(ui),
             ContextTab::Todo => self.todo_panel(ui),
+            ContextTab::Mcp => self.mcp_panel(ui),
         }
     }
 
@@ -261,6 +268,120 @@ impl ClientApp {
             let result = api.sync_diff(project).await;
             (project, result)
         });
+    }
+
+    /// Fetches the project's MCP server status.
+    ///
+    /// One request per call: a project change clears the previous list, and the
+    /// caller decides when to call (first tab open, focus route, refresh).
+    pub fn load_mcp(&mut self, project: ProjectId) {
+        if self.mcp.project != Some(project) {
+            self.mcp.servers = None;
+            self.mcp.error = None;
+            self.mcp.attempted = false;
+        }
+        self.mcp.project = Some(project);
+        self.mcp.attempted = true;
+        self.mcp.error = None;
+        let api = self.api.clone();
+        self.mcp.pending = task::spawn(async move {
+            let result = api.mcp_servers(project).await;
+            (project, result)
+        });
+    }
+
+    /// Loads MCP status once per project, for a surface that has not asked yet.
+    ///
+    /// `attempted` is what makes this safe to call from a draw pass: the first
+    /// frame that needs the list spawns one promise, and every later frame is a
+    /// no-op. A failed request is not retried per frame — the panel's refresh
+    /// control is the explicit retry.
+    pub(crate) fn ensure_mcp_loaded(&mut self) {
+        if self.mcp.attempted {
+            return;
+        }
+        if let Some(project) = self.selected_project {
+            self.load_mcp(project);
+        }
+    }
+
+    /// The project's configured MCP servers, from the one list focus mode's
+    /// sheet also reads.
+    ///
+    /// Before the list has loaded the panel says [`NOT_REPORTED`]; an empty
+    /// list is a different answer and says [`mcp::NO_MCP_SERVERS`]. Both are
+    /// painted as words, never as an empty box.
+    fn mcp_panel(&mut self, ui: &mut Ui) {
+        let ctx = ui.ctx().clone();
+        let colors = theme::colors(&ctx);
+        let Some(project) = self.selected_project else {
+            hint(ui, "Select a project to see its MCP servers.", &colors);
+            return;
+        };
+
+        // The tab route (`select_context_tab`) normally gets here first; this
+        // covers a panel drawn without a tab switch and is a no-op afterwards.
+        self.ensure_mcp_loaded();
+
+        let mut refresh = false;
+        ui.horizontal(|ui| {
+            primitives::section_label(ui, "MCP servers", &colors);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                // SESSION-09: the small class gives no minimum; the reload
+                // control is raised to the phone's touch floor where it is
+                // drawn, and named by the word rather than the glyph.
+                let reload = ui
+                    .add(
+                        egui::Button::new("↻")
+                            .small()
+                            .min_size(primitives::touch_min_size(ui)),
+                    )
+                    .on_hover_text("Reload MCP servers");
+                reload.widget_info(|| {
+                    egui::WidgetInfo::labeled(egui::Role::Button, true, "Reload MCP servers")
+                });
+                if reload.clicked() {
+                    refresh = true;
+                }
+            });
+        });
+        ui.add_space(space::P4);
+
+        if refresh {
+            // The same reload convention as the jj panel: drop the old answer
+            // so a stale list cannot sit beside a fresher one, and let the
+            // spinner say the request is in flight.
+            self.mcp.servers = None;
+            self.mcp.error = None;
+            self.load_mcp(project);
+        }
+
+        if let Some(error) = &self.mcp.error {
+            error_banner(ui, &colors, error);
+            ui.add_space(space::P4);
+        }
+
+        ScrollArea::vertical()
+            .id_salt("context-mcp")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                if self.mcp.pending.is_some() && self.mcp.servers.is_none() {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        hint(ui, NOT_REPORTED, &colors);
+                    });
+                    return;
+                }
+                match mcp::panel_body(self.mcp.servers.as_deref()) {
+                    McpPanelBody::NotReported => hint(ui, NOT_REPORTED, &colors),
+                    McpPanelBody::Empty => hint(ui, mcp::NO_MCP_SERVERS, &colors),
+                    McpPanelBody::Servers(rows) => {
+                        for row in &rows {
+                            mcp::show_row(ui, row, &colors);
+                        }
+                    }
+                }
+            });
     }
 
     fn run_checkpoint(&mut self, project: ProjectId) {
@@ -402,6 +523,27 @@ impl ClientApp {
                     self.sync.error = Some(error.to_string());
                     self.note_error(&error);
                     self.toast_error(format!("{} failed: {error}", kind.label()));
+                }
+            }
+        }
+    }
+
+    /// Polls the MCP listing promise.
+    ///
+    /// Kept apart from [`ClientApp::poll_context`] because the list is read by
+    /// two surfaces, one of which (focus mode) mounts no context panel.
+    pub fn poll_mcp(&mut self, _ctx: &egui::Context) {
+        if let Some((project, result)) = task::take_ready(&mut self.mcp.pending)
+            && self.selected_project == Some(project)
+        {
+            match result {
+                Ok(servers) => {
+                    self.mcp.servers = Some(servers);
+                    self.mcp.error = None;
+                }
+                Err(error) => {
+                    self.mcp.error = Some(error.to_string());
+                    self.note_error(&error);
                 }
             }
         }
@@ -1180,5 +1322,108 @@ mod tests {
                 capture.texts
             );
         }
+    }
+
+    /// The MCP tab is in the type and on the strip, beside the five that
+    /// already ship.
+    #[test]
+    fn the_mcp_tab_is_on_the_strip() {
+        let mut app = fixtures::mid_stream().app();
+        let capture = session_frame(&mut app);
+        assert!(
+            capture.label_center("MCP").is_some(),
+            "the MCP tab is missing from the strip: {:?}",
+            capture.texts
+        );
+    }
+
+    /// The MCP panel lists every configured server in both themes at the two
+    /// reference sizes, and the refresh control takes the phone floor.
+    ///
+    /// `context_panel` is rendered directly because the phone shell has no
+    /// right panel or context-panel tab bar; the panel component itself must
+    /// still hold up at 390×844, which is where `touch_min_size` is non-zero.
+    /// The connected row shows its tool count, the failed row shows the
+    /// server's own failure, and the disabled row is present rather than
+    /// hidden.
+    #[test]
+    fn the_mcp_tab_lists_every_server_at_both_widths_in_both_themes() {
+        for (width, height) in [(1440.0, 900.0), (390.0, 844.0)] {
+            for theme in [ThemeChoice::Dark, ThemeChoice::Light] {
+                let case = format!("MCP panel {width}×{height} {theme:?}");
+                let mut app = fixtures::mid_stream().app();
+                app.right_tab = ContextTab::Mcp;
+                app.mcp.servers = Some(crate::ui::mcp::sample_servers());
+                app.mcp.attempted = true;
+                app.mcp.project = app.selected_project;
+
+                let capture = Harness::new(vec2(width, height), theme)
+                    .settle(|ui| app.context_panel(ui, false));
+
+                capture.assert_drew(
+                    &case,
+                    8,
+                    &[
+                        "MCP",
+                        "MCP SERVERS",
+                        "github",
+                        "stdio",
+                        "connected",
+                        "7 tools",
+                        "search",
+                        "http",
+                        "failed",
+                        "connection refused",
+                        "postgres",
+                        "disabled",
+                    ],
+                );
+
+                let reload = capture
+                    .rect_of("Reload MCP servers")
+                    .unwrap_or_else(|| panic!("{case}: the refresh control has no AccessKit name"));
+                if width < 600.0 {
+                    assert!(
+                        reload.height() >= 43.5,
+                        "{case}: the refresh control must meet the phone touch floor, \
+                         measured {:?}",
+                        reload.height()
+                    );
+                }
+            }
+        }
+    }
+
+    /// "Not loaded" and "loaded and empty" are two sentences, never one box.
+    #[test]
+    fn the_mcp_panel_speaks_its_absent_and_empty_states() {
+        let mut app = fixtures::mid_stream().app();
+        app.right_tab = ContextTab::Mcp;
+        app.mcp.attempted = true;
+        app.mcp.servers = None;
+        let absent = Harness::new(vec2(340.0, 600.0), ThemeChoice::Dark)
+            .settle(|ui| app.context_panel(ui, false));
+        assert!(
+            absent.texts.iter().any(|text| text == "not reported"),
+            "an unloaded list must say `not reported`: {:?}",
+            absent.texts
+        );
+
+        app.mcp.servers = Some(Vec::new());
+        let empty = Harness::new(vec2(340.0, 600.0), ThemeChoice::Dark)
+            .settle(|ui| app.context_panel(ui, false));
+        assert!(
+            empty
+                .texts
+                .iter()
+                .any(|text| text.contains("No MCP servers are configured.")),
+            "an empty list must say the project configures none: {:?}",
+            empty.texts
+        );
+        assert!(
+            !empty.texts.iter().any(|text| text == "not reported"),
+            "an empty list is a fact, not an absence: {:?}",
+            empty.texts
+        );
     }
 }

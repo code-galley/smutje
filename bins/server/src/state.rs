@@ -9,6 +9,7 @@ use std::{
 use anyhow::Context as _;
 use smutje_agent::Cancellation;
 use smutje_auth::{AuthClient, AuthConfig};
+use smutje_config::ConfigLoader;
 use smutje_protocol::{Event, EventId, EventPayload, PermissionDecision, SessionId, User};
 use smutje_providers::MockProvider;
 use smutje_storage::{EventRepository, PgStore, SecretCipher, SessionRepository, UserRepository};
@@ -317,6 +318,20 @@ impl AppState {
         let path = self.workspace_for(project_id);
         std::fs::create_dir_all(&path)?;
         Ok(path)
+    }
+
+    /// A loader for a project's OpenCode configuration.
+    ///
+    /// Both a turn and the MCP status route build it here so they see exactly
+    /// the same merged config. `config_home` is only set by tests, which keep
+    /// the developer's global config out of the result.
+    #[must_use]
+    pub fn config_loader(&self, workspace: impl Into<std::path::PathBuf>) -> ConfigLoader {
+        let loader = ConfigLoader::new(workspace);
+        match &self.settings.config_home {
+            Some(home) => loader.with_home(home.clone()),
+            None => loader,
+        }
     }
 }
 

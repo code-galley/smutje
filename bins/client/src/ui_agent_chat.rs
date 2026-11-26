@@ -52,6 +52,11 @@ impl ClientApp {
             return;
         }
 
+        // The one reported half of `LSP and MCP`: the server answers for MCP, so
+        // this route needs the list on first paint. `ensure_mcp_loaded` is a
+        // no-op after the first request, so the frame loop never re-fetches.
+        self.ensure_mcp_loaded();
+
         // One computation of the denominator (D-45): the header figure and the
         // Context section read the same window, resolved from the **last call's**
         // tokens (`last_usage`), so the two can never disagree about the same
@@ -104,6 +109,9 @@ impl ClientApp {
                 device_label.as_deref(),
                 self.session.executor.as_ref().map(|status| status.state),
             ),
+            // MCP comes from the same list the session's `MCP` tab reads; LSP
+            // has no endpoint and the builder keeps its half words-only.
+            chat_sidebar::lsp_mcp_rows(self.mcp.servers.as_deref()),
             chat_sidebar::modified_rows(&diffs),
         );
 

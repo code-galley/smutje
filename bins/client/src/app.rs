@@ -17,9 +17,9 @@ use crate::{
     platform,
     router::{Router, Screen},
     state::{
-        BottomTab, ConnectionState, ContextTab, Dialog, FilesState, LoginState, MobileTab,
-        NewProjectForm, NewSessionForm, PaletteState, Persisted, QueuedMessage, STORAGE_KEY,
-        SessionComposer, SettingsState, SyncState, Toast, ToastKind,
+        BottomTab, ConnectionState, ContextTab, Dialog, FilesState, LoginState, McpState,
+        MobileTab, NewProjectForm, NewSessionForm, PaletteState, Persisted, QueuedMessage,
+        STORAGE_KEY, SessionComposer, SettingsState, SyncState, Toast, ToastKind,
     },
     task, theme,
 };
@@ -328,6 +328,8 @@ pub struct ClientApp {
     pub files: FilesState,
     /// jj state.
     pub sync: SyncState,
+    /// MCP server status for the selected project.
+    pub mcp: McpState,
     /// Settings state.
     pub settings_data: SettingsState,
 
@@ -470,6 +472,7 @@ impl ClientApp {
             session_cache: HashMap::new(),
             files: FilesState::default(),
             sync: SyncState::default(),
+            mcp: McpState::default(),
             settings_data: SettingsState::default(),
             dialog: Dialog::None,
             router: Router::default(),
@@ -633,6 +636,7 @@ impl ClientApp {
         self.close_session();
         self.files.reset();
         self.sync.reset();
+        self.mcp.reset();
         self.editor.reset();
         self.terminal.reset();
         self.sessions.clear();
@@ -1167,6 +1171,7 @@ impl ClientApp {
         self.poll_projects(ctx);
         self.poll_session(ctx);
         self.poll_context(ctx);
+        self.poll_mcp(ctx);
         self.poll_settings(ctx);
         self.poll_executors(ctx);
         #[cfg(not(target_arch = "wasm32"))]
@@ -1253,6 +1258,7 @@ impl ClientApp {
             || self.sync.status_pending.is_some()
             || self.sync.diff_pending.is_some()
             || self.sync.action.is_some()
+            || self.mcp.pending.is_some()
             || self.settings_data.providers_pending.is_some()
             || self.settings_data.models_pending.is_some()
             || self.settings_data.devices_pending.is_some()

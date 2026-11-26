@@ -8,6 +8,7 @@ pub mod executors;
 pub mod files;
 pub mod git;
 pub mod health;
+pub mod mcp;
 pub mod messages;
 pub mod meta;
 pub mod permissions;

@@ -37,6 +37,11 @@ pub struct Settings {
     pub event_buffer: usize,
     /// Directory holding project working copies and caches.
     pub data_dir: PathBuf,
+    /// Overrides the home directory used to find the global OpenCode config
+    /// (`<config_home>/.config/opencode`). Production leaves this `None` so the
+    /// real user configuration applies; tests point it at an empty directory so
+    /// a developer's global `mcp` servers never leak into the project view.
+    pub config_home: Option<PathBuf>,
     /// Model used when a session names none, in `provider/model` form.
     pub default_model: Option<String>,
     /// Optional JSON script that registers a scripted mock provider.
@@ -127,6 +132,9 @@ impl Settings {
             .filter(|value| !value.trim().is_empty())
             .map(PathBuf::from)
             .unwrap_or_else(default_data_dir);
+        let config_home = env_or("SMUTJE_CONFIG_HOME", file.config_home)
+            .filter(|value| !value.trim().is_empty())
+            .map(PathBuf::from);
         let default_model = env_or("SMUTJE_MODEL", file.default_model).filter(|m| !m.is_empty());
         let mock_script = env_or("SMUTJE_MOCK_SCRIPT", file.mock_script)
             .filter(|value| !value.is_empty())
@@ -193,6 +201,7 @@ impl Settings {
             dev_user,
             event_buffer,
             data_dir,
+            config_home,
             default_model,
             mock_script,
             sandbox_image,
@@ -232,6 +241,9 @@ impl Settings {
             dev_user: "dev".to_string(),
             event_buffer: 64,
             data_dir: std::env::temp_dir().join("smutje-test-data"),
+            // An empty home so the developer's real `~/.config/opencode` cannot
+            // add MCP servers (or any other global config) to these tests.
+            config_home: Some(std::env::temp_dir().join("smutje-test-home")),
             default_model: None,
             mock_script: None,
             sandbox_image: None,
@@ -302,6 +314,7 @@ struct FileSettings {
     dev_user: Option<String>,
     event_buffer: Option<usize>,
     data_dir: Option<String>,
+    config_home: Option<String>,
     default_model: Option<String>,
     mock_script: Option<String>,
     sandbox_image: Option<String>,

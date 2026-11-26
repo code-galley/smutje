@@ -8,7 +8,6 @@ use smutje_agent::{
     AgentError, AgentLoop, AgentRuntime, AgentStore, Cancellation, LoopSettings, NewAgentMessage,
     PermissionEngine,
 };
-use smutje_config::ConfigLoader;
 use smutje_protocol::{EventPayload, Part, PartId, Session, SessionId, SessionStatus};
 use uuid::Uuid;
 
@@ -113,11 +112,11 @@ async fn run_turn(
         .context("creating project workspace")?;
 
     let workspace_for_config = workspace.clone();
-    let config =
-        tokio::task::spawn_blocking(move || ConfigLoader::new(workspace_for_config).load())
-            .await
-            .context("config loader task")?
-            .context("loading OpenCode configuration")?;
+    let loader = state.config_loader(workspace_for_config);
+    let config = tokio::task::spawn_blocking(move || loader.load())
+        .await
+        .context("config loader task")?
+        .context("loading OpenCode configuration")?;
     let config = Arc::new(config);
 
     let registry = providers_setup::build_registry(

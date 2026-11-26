@@ -10,8 +10,8 @@ use serde::{Deserialize, Serialize};
 use smutje_editor::{EditorStore, LineHighlights, VimEditor};
 use smutje_protocol::{
     AuthSessionResponse, CodeLocation, CompletionItem, Device, DeviceId, EditorDiagnostic,
-    FileTree, LoginProviderInfo, LoginStartResponse, ModelInfo, Project, ProjectId,
-    ProviderCredentialStatus, ProviderSummary, ReadFileResponse, Session, SessionId,
+    FileTree, LoginProviderInfo, LoginStartResponse, McpServerSummary, ModelInfo, Project,
+    ProjectId, ProviderCredentialStatus, ProviderSummary, ReadFileResponse, Session, SessionId,
     SyncCheckpointResponse, SyncDiffResponse, SyncStatus, TerminalId, TerminalInfo,
 };
 use smutje_terminal::TerminalScreen;
@@ -290,6 +290,10 @@ pub enum ContextTab {
     /// The agent's todo list as a state snapshot rather than a stream row
     /// (`docs/ui-design.md` §4.1, D-41).
     Todo,
+    /// The project's configured MCP servers and what the server reports about
+    /// them. The same list backs focus mode's `LSP and MCP` section; nothing
+    /// reports LSP, so that half stays `not reported`.
+    Mcp,
 }
 
 impl ContextTab {
@@ -302,6 +306,7 @@ impl ContextTab {
             Self::Diff => "DIFF",
             Self::Sync => "JJ",
             Self::Todo => "TODO",
+            Self::Mcp => "MCP",
         }
     }
 }
@@ -551,6 +556,39 @@ pub struct SyncState {
 
 impl SyncState {
     /// Clears all sync state.
+    pub fn reset(&mut self) {
+        *self = Self::default();
+    }
+}
+
+/// MCP server status for the selected project — one source for two surfaces.
+///
+/// The context panel's `MCP` tab and focus mode's `LSP and MCP` section both
+/// read `servers`, so the two can never disagree about which servers exist or
+/// what state they are in.
+///
+/// `attempted` is the "not loaded" vs "loaded and empty" seam: `servers` is
+/// `None` until the first answer arrives (or when a request failed), while an
+/// empty `Some(vec![])` means the server reported that the project configures
+/// no MCP servers. The first is `not reported`; the second has its own
+/// sentence. `attempted` also keeps the panel from spawning a request on every
+/// frame.
+#[derive(Default)]
+pub struct McpState {
+    /// Servers the server reported. `None` before the first answer.
+    pub servers: Option<Vec<McpServerSummary>>,
+    /// Listing request in flight, tagged with its project.
+    pub pending: Option<Promise<(ProjectId, ApiResult<Vec<McpServerSummary>>)>>,
+    /// Last transport error from the MCP route (not a server's own `failed`).
+    pub error: Option<String>,
+    /// Project this state belongs to.
+    pub project: Option<ProjectId>,
+    /// Whether a request was already issued for this project.
+    pub attempted: bool,
+}
+
+impl McpState {
+    /// Clears the list, any in-flight request and the project tag.
     pub fn reset(&mut self) {
         *self = Self::default();
     }

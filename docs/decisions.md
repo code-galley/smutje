@@ -2913,3 +2913,90 @@ unchanged; everything around them is.
   after the jump, control gone, cook's bottom at the viewport's bottom minus the
   `P12` tail). Must-fail: painting the cook after the scroll area again fails
   the wheel test; restoring the badge rect fails the no-rectangle test.
+
+## 2026-11-26 — MCP status is a per-server report in configuration order
+
+- **`McpConnections` carries structured failures.** `crates/mcp` now records
+  `failures: Vec<(server, message)>` beside the formatted `errors` strings, so
+  the server can answer per server without parsing `"{name}: {error}"`. The old
+  field is untouched for existing callers.
+- **Every configured server appears.** `ProjectTooling::mcp_report` maps the
+  configured list, in `McpServerConfig::from_loaded_config` order, to
+  `Disabled` / `Connected` (with the client's tool count) / `Failed` (with the
+  recorded message verbatim). An enabled server with neither a client nor a
+  recorded failure is reported as `Failed` with `"did not connect"` rather than
+  being dropped: a silently missing server is the exact failure this report
+  exists to prevent. `Local` maps to `Stdio`, `Remote` to `Http`.
+- **The route reuses the turn's cache and config loader.** `GET
+  /api/v1/projects/{id}/mcp` loads the project config through the same
+  `AppState::config_loader` a turn uses and then `ToolingCache::get_or_init`,
+  so the first call connects servers exactly as a turn would and later calls
+  read the shared outcome.
+- **Tests isolate the global config with `Settings::config_home`.** The
+  developer's real `~/.config/opencode/opencode.json` may name enabled MCP
+  servers, which would leak into the project report (and spawn processes)
+  during API tests. `Settings` gained an inert `config_home` override (also
+  settable via `SMUTJE_CONFIG_HOME`); production leaves it `None`, while
+  `for_tests` points it at an empty directory. Turns and the route both build
+  their loader through `AppState::config_loader`, so the override applies
+  identically to both. A connected row is not covered end to end: the mapping
+  and the connection path are each tested, but the join needs the
+  `bins/mock-mcp` binary, which the server test target does not build.
+
+## 2026-11-26 — MCP is one reported list on two surfaces; LSP stays `not reported`
+
+The session's right context panel gains an `MCP` tab and focus mode's
+`LSP AND MCP` section stops being wholly blind. Both read one
+`ClientApp::mcp` (`McpState`) fed by `GET /api/v1/projects/{id}/mcp`
+(`Api::mcp_servers`), so the panel and the sheet cannot disagree about which
+servers exist or what state they are in. There is still no LSP endpoint, and
+the section's LSP half remains exactly one plain `not reported` line with no
+tone, even when the MCP rows beside it carry live dots.
+
+- **One request, not one per frame.** `McpState::attempted` is the seam. The
+  `MCP` tab's selection, the panel's own draw (for a panel mounted without a
+  tab switch) and focus mode's first paint each call `ensure_mcp_loaded`, which
+  is a no-op after the first request for the project. A failed request is not
+  retried per frame; the panel's `Reload MCP servers` control (a small `↻`
+  raised to `touch_min_size`, named by the word) is the explicit retry and
+  clears the old list first, the jj panel's reload convention. `select_project`
+  resets the whole state.
+- **Not loaded is not empty.** `servers: None` paints `not reported`; a loaded
+  empty list paints `No MCP servers are configured.` The first is the absence
+  D-52 already governs, the second is a fact the server reported. `attempted`
+  records only that a request was made, never that it succeeded.
+- **Tone is the state.** `connected` → `StatusTone::Good`, `failed` →
+  `Bad`, `disabled` → `Idle` (`text.faint`, per §2.1: a server turned off in
+  configuration has not failed). The dot always travels with the state word.
+  The disabled server is listed, not hidden: its state is the reason it did
+  nothing.
+- **Panel facts; sheet shape.**
+  `ui::mcp::McpServerRow` owns the panel's facts — name, transport word
+  (`stdio`/`http` from `McpTransport::label`), state word, tone, the tool count
+  **only** when connected (`N tools`/`1 tool`), and the failure **verbatim**
+  **only** when failed. A failed row deliberately paints no tool count: the
+  contract's `0` means "advertised none", not a zero worth showing. Focus mode
+  keeps the design's compact `name (mcp) · state [· N tools]` row and leaves the
+  failure sentence to the panel; it does not paraphrase it anywhere.
+- **The panel is not on the phone shell.** `MobileTab` (like the existing
+  `Todo` tab) has no context-panel entry, and the phone shell mounts no right
+  panel. The 390×844 frame test therefore renders `context_panel` directly to
+  prove the rows and the refresh control's 44 px floor at that size; the
+  integration path for phone MCP data is the focus sheet, which is reachable
+  there. Adding an MCP mobile tab would be a second navigation vocabulary and
+  is not part of this change.
+- **Tests.** `ui::mcp`'s unit tests cover connected (transport + tool count),
+  failed (verbatim error, no tool count), disabled (listed, idle, no count),
+  and not-loaded vs empty. `ui_context::tests` adds
+  `the_mcp_tab_is_on_the_strip`,
+  `the_mcp_tab_lists_every_server_at_both_widths_in_both_themes` (both themes,
+  1440×900 and 390×844, refresh measured at the phone floor), and
+  `the_mcp_panel_speaks_its_absent_and_empty_states`. `ui::chat_sidebar` adds
+  `lsp_mcp_rows_report_mcp_and_leave_lsp_unreported` and
+  `the_sidebar_paints_mcp_rows_and_still_says_lsp_is_not_reported` (one frame
+  asserts the MCP rows and `not reported` together; the three tone circles are
+  counted, so a dot on the LSP half fails). The eight-pass CHAT-05 matrix is
+  unchanged because its fixtures load no MCP: `servers` stays `None`, which is
+  the single `not reported` line it already asserted. Must-fail probes: hiding
+  the failed server from `panel_body` fails the panel test on `search`; making
+  the LSP row `Row::live(..)` fails the sidebar test with 4 circles against 3.

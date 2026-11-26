@@ -57,6 +57,7 @@ pub fn build_app(state: AppState) -> Router {
             "/api/v1/projects/{project_id}/files",
             get(routes::files::read).put(routes::files::write),
         )
+        .route("/api/v1/projects/{project_id}/mcp", get(routes::mcp::list))
         .route(
             "/api/v1/projects/{project_id}/tree",
             get(routes::files::tree),

@@ -161,6 +161,10 @@ pub struct McpConnections {
     pub clients: Vec<Arc<McpClient>>,
     /// One human-readable message per server that failed to connect.
     pub errors: Vec<String>,
+    /// Structured failures as `(server name, message)`, populated beside
+    /// [`Self::errors`] so callers can report per server without parsing the
+    /// formatted strings.
+    pub failures: Vec<(String, String)>,
 }
 
 /// Connects to every enabled server, collecting failures instead of aborting.
@@ -185,6 +189,7 @@ pub async fn connect_all(configs: Vec<McpServerConfig>) -> McpConnections {
             Err(error) => {
                 tracing::warn!(server = %name, %error, "failed to connect MCP server");
                 connections.errors.push(format!("{name}: {error}"));
+                connections.failures.push((name, error.to_string()));
             }
         }
     }

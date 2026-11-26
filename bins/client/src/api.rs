@@ -13,13 +13,14 @@ use smutje_protocol::{
     CreateProjectRequest, CreateSessionRequest, CreateTerminalRequest, DeviceId, DeviceList,
     DiagnosticsRequest, DiagnosticsResponse, ErrorResponse, FileTree, FormatRequest,
     FormatResponse, HealthResponse, HoverResponse, ListMessagesQuery, ListSessionsQuery,
-    LocationsResponse, LoginProviderList, LoginStartResponse, LspPositionRequest, MeResponse,
-    Message, MessageList, ModelList, OidcLoginStartRequest, PermissionDecision,
-    PermissionResponseRequest, PostMessageRequest, PostMessageResponse, Project, ProjectId,
-    ProjectList, ProviderCredentialStatus, ProviderList, ProviderSummary, ReadFileResponse,
-    RenameRequest, Session, SessionId, SessionList, SyncCheckpointRequest, SyncCheckpointResponse,
-    SyncDiffResponse, SyncStatus, TerminalId, TerminalInfo, UpdateProviderCredentialRequest,
-    UpdateSessionRequest, WorkspaceEditResponse, WriteFileRequest, WriteFileResponse,
+    LocationsResponse, LoginProviderList, LoginStartResponse, LspPositionRequest, McpServerList,
+    McpServerSummary, MeResponse, Message, MessageList, ModelList, OidcLoginStartRequest,
+    PermissionDecision, PermissionResponseRequest, PostMessageRequest, PostMessageResponse,
+    Project, ProjectId, ProjectList, ProviderCredentialStatus, ProviderList, ProviderSummary,
+    ReadFileResponse, RenameRequest, Session, SessionId, SessionList, SyncCheckpointRequest,
+    SyncCheckpointResponse, SyncDiffResponse, SyncStatus, TerminalId, TerminalInfo,
+    UpdateProviderCredentialRequest, UpdateSessionRequest, WorkspaceEditResponse, WriteFileRequest,
+    WriteFileResponse,
 };
 
 /// Base URL used when the user has not configured one.
@@ -684,6 +685,14 @@ impl Api {
     /// `GET /api/v1/models`
     pub async fn models(&self) -> ApiResult<Vec<smutje_protocol::ModelInfo>> {
         let list: ModelList = self.get_json("/api/v1/models").await?;
+        Ok(list.items)
+    }
+
+    /// `GET /api/v1/projects/{id}/mcp`
+    pub async fn mcp_servers(&self, project: ProjectId) -> ApiResult<Vec<McpServerSummary>> {
+        let list: McpServerList = self
+            .get_json(&format!("/api/v1/projects/{project}/mcp"))
+            .await?;
         Ok(list.items)
     }
 
