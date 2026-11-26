@@ -1190,6 +1190,9 @@ impl ClientApp {
             match result {
                 Ok(sessions) => {
                     self.sessions = sessions;
+                    // The list is the freshest row we hold; adopt its status
+                    // before a replay can paint a dead turn as still running.
+                    self.reconcile_open_session_status();
                     self.reconcile_session(ctx);
                 }
                 Err(error) => {

@@ -856,6 +856,28 @@ impl ClientApp {
         });
     }
 
+    /// Adopts the session row when it is newer than the state the transcript
+    /// replayed.
+    ///
+    /// Status changes can reach the row without an event in the log — a
+    /// device-executed turn's status write before the executor route announced
+    /// events, or a boot heal — so a replay can end at a dead turn's `active`
+    /// status. The row carries `updated_at`, the replayed session does too; the
+    /// newer one is the truth. Events still win whenever they are newer, which
+    /// is the common case.
+    pub(crate) fn reconcile_open_session_status(&mut self) {
+        let Some(session_id) = self.selected_session else {
+            return;
+        };
+        let Some(row) = self.sessions.iter().find(|row| row.id == session_id) else {
+            return;
+        };
+        match &self.session.session {
+            Some(current) if current.updated_at >= row.updated_at => {}
+            _ => self.session.session = Some(row.clone()),
+        }
+    }
+
     /// A queued message authored by this client.
     ///
     /// The two author facts the client owns are the signed-in display name and
@@ -1170,9 +1192,14 @@ impl ClientApp {
                 .sessions
                 .iter_mut()
                 .find(|session| session.id == updated.id)
+            && updated.updated_at >= existing.updated_at
         {
             *existing = updated;
         }
+        // The row fetched with the session list can be newer than the state a
+        // replay left behind (a device-executed turn's status write, a boot
+        // heal); adopt it here so a dead turn's `active` cannot keep queueing.
+        self.reconcile_open_session_status();
         if let Some(checkpoint) = &self.session.last_checkpoint
             && self.seen_checkpoint.as_deref() != Some(checkpoint.change.change_id.as_str())
         {
@@ -1656,6 +1683,58 @@ mod tests {
 
     /// Esc stops a running turn when no modal, popup, or focused editor owns
     /// the key.
+    /// A newer session row beats a status a replay left behind.
+    ///
+    /// What this catches: the reported "already ended but still queues" state.
+    /// A device-executed turn's status write reached the row without an event
+    /// in the log, so the replayed state said `active` while the server knew
+    /// `idle`; without this reconcile the composer queues forever.
+    #[test]
+    fn a_newer_session_row_beats_a_stale_replayed_status() {
+        let mut app = offline_app(fixtures::mid_stream());
+        let session_id = app.selected_session.expect("mid_stream selects a session");
+        let mut row = app
+            .session
+            .session
+            .clone()
+            .expect("mid_stream carries session metadata");
+        assert_eq!(row.status, SessionStatus::Active);
+        row.status = SessionStatus::Idle;
+        row.updated_at = row.updated_at + chrono::Duration::seconds(5);
+        app.sessions = vec![row];
+
+        app.reconcile_open_session_status();
+
+        assert_eq!(app.selected_session, Some(session_id));
+        assert_eq!(
+            app.session.status(),
+            SessionStatus::Idle,
+            "the fresher row must win over the replayed active status"
+        );
+    }
+
+    /// An older row never overwrites a newer turn.
+    #[test]
+    fn an_older_row_never_overwrites_a_newer_turn() {
+        let mut app = offline_app(fixtures::mid_stream());
+        let mut row = app
+            .session
+            .session
+            .clone()
+            .expect("mid_stream carries session metadata");
+        row.status = SessionStatus::Idle;
+        row.updated_at = row.updated_at - chrono::Duration::seconds(5);
+        app.sessions = vec![row];
+
+        app.reconcile_open_session_status();
+
+        assert_eq!(
+            app.session.status(),
+            SessionStatus::Active,
+            "a stale list row must not stop a live turn's status"
+        );
+    }
+
     #[test]
     fn escape_cancels_a_running_turn_when_nothing_else_is_open() {
         let _ = crate::task::init();
