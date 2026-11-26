@@ -259,6 +259,12 @@ pub struct ClientApp {
     /// the end under a stale target; an instant target recomputed with the
     /// live viewport is the only thing a streaming turn cannot outrun.
     pub transcript_reveal_pending: bool,
+    /// The request id whose row a pending reveal is riding to.
+    ///
+    /// The row is not the transcript's end any more: an anchored ask sits where
+    /// it interrupted the stream, so the reveal targets that card's own rect.
+    /// Cleared with the pending flag and on a session switch.
+    pub transcript_reveal_target: Option<String>,
     /// Live event socket.
     pub live: Live,
     /// Message history request in flight.
@@ -441,6 +447,7 @@ impl ClientApp {
             transcript: crate::ui_session::TranscriptView::default(),
             transcript_prompts_seen: None,
             transcript_reveal_pending: false,
+            transcript_reveal_target: None,
             live: Live::default(),
             messages_pending: None,
             send_pending: None,
@@ -576,6 +583,9 @@ impl ClientApp {
         self.pending_send_from_queue = false;
         self.permission_pending.clear();
         self.permission_answers.clear();
+        self.transcript_prompts_seen = None;
+        self.transcript_reveal_pending = false;
+        self.transcript_reveal_target = None;
         self.composer.clear();
     }
 

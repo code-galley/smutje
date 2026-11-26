@@ -2294,3 +2294,59 @@ the viewport simply never went to it.
   placement is unchanged.
 
 
+### 2026-11-26 — A prompt anchors where it was asked, and an idle turn clears it
+
+Same-day follow-up from a screenshot of the running client: an **idle** session
+whose transcript ended with the assistant's final message, with three settled
+cards ("use tool `list`", "run `ls -la`", "write index.html") stacked *below*
+that message. Two independent defects produced it, and the screenshot is the
+evidence for both.
+
+- **The settled pile never cleared on a non-jj project.** The reducer cleared
+  `SessionState::resolved` only in the `SyncCheckpoint` arm, but the server
+  emits `SyncCheckpoint` only when the session is synced and the project is a
+  jj repo. This repository emits none, so the cards survived every turn. The
+  `SessionUpdated` arm now clears `resolved` (and the anchor map) when the
+  incoming status is `Idle`: an idle session cannot be showing "what you just
+  answered", and an answer belongs to the turn that asked it. `SyncCheckpoint`
+  keeps its clear and `MAX_SETTLED_PERMISSIONS` keeps its cap; both remain as
+  belt and braces. `Active` and `WaitingForPermission` deliberately keep the
+  cards — the turn is still live there, and `the_permission_answer_settles_the_card`
+  depends on reading the settled card before the session idles.
+- **The card was painted after every stream item.** `permission_rows_ui` ran
+  once after `chat_items_ui`, so *all* prompts — open and settled — floated at
+  the transcript's end. The row now belongs to the derived stream:
+  `PermissionAsked` stamps the last part of the last message at that moment
+  (`PermissionAnchor { message, part, seq }`, keyed by request id in
+  `permission_anchors`); `PermissionResolved` moves the anchor onto
+  `ResolvedPermission::anchor` and drops the map entry, and `chat_stream::items`
+  emits `StreamItem::Permission` immediately after that part's row, in `seq`
+  (ask) order. A prompt with no anchor keeps the old placement at the end.
+  Applying events in order makes this deterministic under replay, so a cold
+  open and a live turn compute the same position.
+- **No protocol change.** The ask still carries no position, exactly like the
+  compaction marker; the client infers it from the transcript it has already
+  folded. `ItemKey::Permission` hashes the request id so the row keeps one egui
+  id across the open → settled move without making `ItemKey` own a `String`.
+- **The reveal follows the card, not the end.** `reveal_arm` now returns the
+  request id it armed (`transcript_reveal_target`), `chat_items_ui` captures
+  that card's rect while painting, and the scroll area targets it with
+  `Align::BOTTOM` until the card is inside the recorded viewport. When the card
+  is the transcript's final item the target is the end (card plus its 12 pt
+  tail), so a reader already at the bottom stays stuck instead of flashing the
+  jump control; the once-per-id, cancel-on-scroll, reset-on-switch rules are
+  unchanged. Ordinary rows never arm it.
+- **Tests.** `an_anchored_prompt_paints_right_after_its_part`,
+  `settled_prompts_on_one_part_keep_their_ask_order`,
+  `a_settled_card_keeps_the_anchor_it_was_asked_at`, and
+  `settled_cards_survive_a_live_turn_but_not_an_idle_session` pin the state.
+  The frame test that would have caught the screenshot is
+  `a_permission_card_paints_between_the_part_it_interrupted_and_later_messages`:
+  a tool call P, an ask after it, an assistant message M created after the ask;
+  the card must paint below P's row and above M's. The mixed settled/open frame
+  test is now `settled_permissions_paint_as_rows_in_ask_order` (the settled asks
+  happened first, so they sit above the later open ask).
+- **The fixture moved with the behaviour.** `seed_permission_resolved` anchors
+  its two cards to the last part of `mid_stream` (message 12's `FileDiff`,
+  seq 0 and 1) instead of leaving them unanchored, so the representative state
+  exercises the anchored path rather than the legacy end placement.

@@ -374,15 +374,18 @@ impl ClientApp {
         let mut answers = Vec::new();
         // A new ask is the one arrival allowed to move the view (2026-11-26):
         // a request id not seen in this session's transcript arms a reveal to
-        // the transcript's end, so the question the user must answer is at the
-        // bottom of the chat even when they were reading further up. The arm
-        // is once per id; the flight is pending — re-targeted, instantly, with
-        // the live viewport until the view reports the bottom — because the
-        // arm frame's viewport can shrink on the next one and streamed rows
-        // extend the end under any stale target. Streamed rows never arm it:
-        // SESSION-07's stick-only rule and the jump control keep governing
-        // them.
-        let reveal_pending = self.reveal_arm(ui);
+        // *its own row*, so the question the user must answer is visible even
+        // when they were reading further up and even though the card sits where
+        // it interrupted the stream rather than at the end. The arm is once per
+        // id; the flight stays pending — re-targeted, instantly, with the live
+        // viewport until the card is inside it — because the arm frame's
+        // viewport can shrink on the next one and streamed rows move under any
+        // stale target. Streamed rows never arm it: SESSION-07's stick-only
+        // rule and the jump control keep governing them.
+        let reveal_target = self.reveal_arm(ui);
+        let reveal_pending = self.transcript_reveal_pending;
+        let mut reveal_rect = None;
+        let mut reveal_is_last = false;
         let out = ScrollArea::vertical()
             .id_salt(("transcript", session_id))
             .stick_to_bottom(true)
@@ -397,15 +400,22 @@ impl ClientApp {
             .animated(false)
             .auto_shrink([false, false])
             .show(ui, |ui| {
+                // The prompts are transcript items now (D-41 superseded,
+                // 2026-11-26): each card is emitted by `chat_stream::items`
+                // immediately after the part it interrupted, so it scrolls with
+                // the history instead of floating at the end. `reveal_rect`
+                // captures the armed prompt's own row for the reveal below.
                 let items = crate::chat_stream::items(&self.session);
-                self.chat_items_ui(ui, &items, &colors, &mut last_rect);
-                // The prompts are the transcript's final rows, not chrome
-                // (D-41 superseded, 2026-11-26): the pending ask paints with
-                // the tool call it interrupts and the settled cards follow it,
-                // so they scroll with the history. They update `last_rect`, so
-                // the tail below and the jump target both end at the prompts
-                // and sticking still holds them in view.
-                self.permission_rows_ui(ui, &colors, &mut last_rect, &mut answers);
+                self.chat_items_ui(
+                    ui,
+                    &items,
+                    &colors,
+                    &mut last_rect,
+                    &mut answers,
+                    reveal_target.as_deref(),
+                    &mut reveal_rect,
+                    &mut reveal_is_last,
+                );
                 // Keep the last row clear of the composer edge. The gap is part
                 // of the jump target below: a rect that stopped at the last row
                 // would land the view 12 pt short of the end, where the offset
@@ -423,14 +433,27 @@ impl ClientApp {
                     // instant area above, in the same pass.
                     ui.scroll_to_rect(rect, Some(egui::Align::BOTTOM));
                     jump = false;
-                } else if reveal_pending && let Some(rect) = last_rect {
-                    // The arrival's ride to the end. Instant via the area
-                    // flag: a pending animated target is stale the moment it
-                    // is computed (the viewport can shrink on the next frame;
-                    // a streaming turn grows the end), so a pending reveal
-                    // re-aims every frame it is alive until the view lands
-                    // and the arm expires.
-                    ui.scroll_to_rect(rect, Some(egui::Align::BOTTOM));
+                } else if reveal_pending {
+                    // The arrival's ride to the armed prompt's own row. Instant
+                    // via the area flag: a pending animated target is stale the
+                    // moment it is computed (the viewport can shrink on the
+                    // next frame; a streaming turn moves the rows), so a
+                    // pending reveal re-aims every frame it is alive until the
+                    // card is inside the viewport.
+                    //
+                    // When the card is the transcript's final row, aim at the
+                    // end instead (the row plus its 12 pt tail): the row still
+                    // lands in view, and the view is genuinely at the bottom,
+                    // so a reader who was already there stays stuck and no
+                    // jump control flashes up for a prompt they can see.
+                    let target = if reveal_is_last {
+                        last_rect.or(reveal_rect)
+                    } else {
+                        reveal_rect.or(last_rect)
+                    };
+                    if let Some(rect) = target {
+                        ui.scroll_to_rect(rect, Some(egui::Align::BOTTOM));
+                    }
                 }
             });
         // `State::offset`/`max_offset` are private and there is no
@@ -444,9 +467,17 @@ impl ClientApp {
         self.transcript.offset = out.state.clamped_offset().y;
         self.transcript.jump_to_latest = jump;
         self.transcript.viewport = Some(out.inner_rect);
-        // The flight ends the frame the view is at the bottom again; a user
-        // scroll already cancelled it on the way in.
-        self.transcript_reveal_pending = reveal_pending && !at_bottom;
+        // The flight ends the frame the armed card is inside the viewport — not
+        // the frame the transcript is at its end, because an anchored ask is no
+        // longer the last row. A user scroll already cancelled it on the way
+        // in.
+        let revealed_in_view = reveal_rect.is_some_and(|rect| {
+            rect.min.y >= out.inner_rect.min.y - 1.0 && rect.max.y <= out.inner_rect.max.y + 1.0
+        });
+        self.transcript_reveal_pending = reveal_pending && !revealed_in_view;
+        if !self.transcript_reveal_pending {
+            self.transcript_reveal_target = None;
+        }
         if !at_bottom {
             // An overlay, not a row: it must not scroll away with the content
             // it offers to leave. A real `Button`, so AccessKit carries a role
@@ -491,28 +522,29 @@ impl ClientApp {
         }
     }
 
-    /// Decides whether this pass is riding a prompt arrival to the
-    /// transcript's end, updating the pending flag.
+    /// Decides whether this pass is riding a prompt arrival to that prompt's
+    /// own row, returning the request id to reveal.
     ///
     /// The one arrival allowed to move the view (2026-11-26): the user
-    /// directed that a new ask appears at the bottom of the chat, so a request
-    /// id not seen in this session's transcript arms the reveal. The arm is
-    /// once per id — it is marked seen the moment it arms, so a reader who
-    /// scrolls away after the reveal is never dragged back — and every other
-    /// arrival keeps SESSION-07's stick-only contract. The flight stays
-    /// pending until the view reports the bottom (the caller clears it) or
-    /// the user scrolls themselves: the frame's own scroll delta is the
+    /// directed that a new ask appears inline and is brought into view, so a
+    /// request id not seen in this session's transcript arms the reveal. The
+    /// arm is once per id — it is marked seen the moment it arms, so a reader
+    /// who scrolls away after the reveal is never dragged back — and every
+    /// other arrival keeps SESSION-07's stick-only contract. The flight stays
+    /// pending until the caller finds the card inside the viewport (it clears
+    /// it) or the user scrolls themselves: the frame's own scroll delta is the
     /// escape hatch, so starting to read elsewhere cancels the ride before it
-    /// moves anything. Switching sessions clears both the seen bookkeeping and
-    /// the flight, so returning to a session with a pending ask reveals it
-    /// once more. Volatile; never persisted.
-    fn reveal_arm(&mut self, ui: &Ui) -> bool {
+    /// moves anything. Switching sessions clears the seen bookkeeping, the
+    /// flight and its target, so returning to a session with a pending ask
+    /// reveals it once more. Volatile; never persisted.
+    fn reveal_arm(&mut self, ui: &Ui) -> Option<String> {
         // The frame's own scroll delta: a wheel, trackpad or touch drag the
         // user made this frame, before any widget consumed it.
         let user_scrolled = ui.input(|input| input.smooth_scroll_delta != egui::Vec2::ZERO);
         if user_scrolled {
             self.transcript_reveal_pending = false;
-            return false;
+            self.transcript_reveal_target = None;
+            return None;
         }
         let Some(session_id) = self.selected_session else {
             // No open session: nothing to reveal, and the bookkeeping of
@@ -520,7 +552,8 @@ impl ClientApp {
             // leave as well.
             self.transcript_prompts_seen = None;
             self.transcript_reveal_pending = false;
-            return false;
+            self.transcript_reveal_target = None;
+            return None;
         };
         let open: HashSet<String> = self
             .session
@@ -530,91 +563,29 @@ impl ClientApp {
             .collect();
         match &mut self.transcript_prompts_seen {
             Some((seen_for, seen)) if *seen_for == session_id => {
-                let arrival = open.iter().any(|id| !seen.contains(id));
+                let arrival = open.iter().find(|id| !seen.contains(*id)).cloned();
                 seen.extend(open);
-                if arrival {
+                if let Some(id) = arrival {
+                    self.transcript_reveal_target = Some(id);
                     self.transcript_reveal_pending = true;
                 }
             }
             _ => {
-                let arrival = !open.is_empty();
+                let arrival = self
+                    .session
+                    .permissions
+                    .first()
+                    .map(|prompt| prompt.request_id.clone());
                 self.transcript_prompts_seen = Some((session_id, open));
-                self.transcript_reveal_pending = arrival;
+                self.transcript_reveal_target = arrival;
+                self.transcript_reveal_pending = self.transcript_reveal_target.is_some();
             }
         }
-        self.transcript_reveal_pending
-    }
-
-    /// Open prompts, then the ones answered this turn (SESSION-04), as the
-    /// transcript's final rows.
-    ///
-    /// The user has overridden D-41 ("open state is chrome", 2026-11-26): a
-    /// pending prompt belongs to the turn it interrupts, so it paints with the
-    /// pending tool call instead of pinned above the composer, and the settled
-    /// cards follow it as rows. Both scroll with the history. Reachability no
-    /// longer comes from pinning: `stick_to_bottom` keeps the newest rows on
-    /// screen while the user is at the bottom, the jump control is the way
-    /// back when they are not, and a first-seen ask arms its own one-shot
-    /// reveal to the end (`reveal_arm`) — the jump flag stays the user's
-    /// control.
-    ///
-    /// Picks are collected into `answers` rather than posted here so this
-    /// painter can take `&self` mid-layout; `session_view` dispatches them once
-    /// the scroll area has returned. `last_rect` moves to the painted rows, so
-    /// the caller's tail gap and jump target include them; an empty transcript
-    /// paints its rows alone and still arms both.
-    fn permission_rows_ui(
-        &self,
-        ui: &mut Ui,
-        colors: &Colors,
-        last_rect: &mut Option<egui::Rect>,
-        answers: &mut Vec<(String, smutje_protocol::PermissionDecision)>,
-    ) {
-        let prompts = self.session.permissions.clone();
-        let resolved = self.session.resolved.clone();
-        if prompts.is_empty() && resolved.is_empty() {
-            return;
+        if self.transcript_reveal_pending {
+            self.transcript_reveal_target.clone()
+        } else {
+            None
         }
-
-        for prompt in prompts {
-            if let Some(decision) = self.permission_answers.get(&prompt.request_id).copied() {
-                // The click is recorded; show it until the event lands. The
-                // event always wins: once `PermissionResolved` arrives the
-                // prompt leaves `permissions` and the settled card takes over.
-                PermissionPrompt::new(&prompt.description, "")
-                    .tool(&prompt.tool)
-                    .answered(Some("you"), decision)
-                    .show(ui, colors);
-            } else {
-                let picked = PermissionPrompt::new(&prompt.description, "")
-                    .tool(&prompt.tool)
-                    .choices(&prompt.choices)
-                    .show(ui, colors);
-                if let Some(decision) = picked {
-                    answers.push((prompt.request_id.clone(), decision));
-                }
-            }
-            ui.add_space(space::P8);
-        }
-
-        for settled in resolved {
-            // An event-carried name wins; a present-but-nameless author and an
-            // absent author both read as "who is not reported".
-            let who = settled
-                .decided_by
-                .as_ref()
-                .and_then(|author| author.display_name.as_deref());
-            PermissionPrompt::new(&settled.prompt.description, "")
-                .tool(&settled.prompt.tool)
-                .answered(who, settled.decision)
-                .show(ui, colors);
-            ui.add_space(space::P8);
-        }
-
-        // The rows just painted are the transcript's end: hand the bottom to
-        // the caller's jump target so a jump lands on the prompts and the
-        // 12 pt tail below is measured from them.
-        *last_rect = Some(ui.min_rect());
     }
 
     /// Draws the composer through [`crate::ui::composer`] (SESSION-05).
@@ -840,17 +811,27 @@ impl ClientApp {
 
     /// Paints the transcript as the derived item list (D-38).
     ///
-    /// `chat_stream::items` is the only place a protocol part becomes a row;
-    /// this painter walks its result once and never scans `messages` itself.
-    /// `last_rect` is set after the final row so the caller's jump target is
-    /// the bottom of what was painted; the permission rows painted after this
-    /// overwrite it when they exist. An empty transcript leaves it `None`.
+    /// `chat_stream::items` is the only place a protocol part — or a permission
+    /// prompt — becomes a row; this painter walks its result once and never
+    /// scans `messages` itself. `last_rect` is set after the final row so the
+    /// caller's jump target is the bottom of what was painted. `reveal` names
+    /// the request id a pending reveal is riding to; when that card paints,
+    /// `revealed` receives its own rect so the caller scrolls to it rather than
+    /// to the transcript's end. An empty transcript leaves `last_rect` `None`.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the painter threads the reveal, answers, and last-row bookkeeping"
+    )]
     fn chat_items_ui(
         &self,
         ui: &mut Ui,
         items: &[StreamItem<'_>],
         colors: &Colors,
         last_rect: &mut Option<egui::Rect>,
+        answers: &mut Vec<(String, smutje_protocol::PermissionDecision)>,
+        reveal: Option<&str>,
+        revealed: &mut Option<egui::Rect>,
+        revealed_is_last: &mut bool,
     ) {
         if items.is_empty() {
             ui.add_space(space::P24);
@@ -874,7 +855,13 @@ impl ClientApp {
             // make every reasoning block share one collapsed state (Pitfall 2),
             // and D-39 needs the key stable across a commit.
             ui.push_id(item.key(), |ui| {
-                self.paint_item(ui, item, &mut last_message, is_last_item, colors);
+                self.paint_item(ui, item, &mut last_message, is_last_item, colors, answers);
+                if let StreamItem::Permission { prompt, .. } = item
+                    && reveal == Some(prompt.request_id.as_str())
+                {
+                    *revealed = Some(ui.min_rect());
+                    *revealed_is_last = is_last_item;
+                }
             });
             ui.add_space(space::P8);
         }
@@ -882,6 +869,10 @@ impl ClientApp {
     }
 
     /// Paints one item, drawing its message header once per message.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the painter threads the reveal and answer collectors"
+    )]
     fn paint_item(
         &self,
         ui: &mut Ui,
@@ -889,6 +880,7 @@ impl ClientApp {
         last_message: &mut Option<MessageId>,
         is_last_item: bool,
         colors: &Colors,
+        answers: &mut Vec<(String, smutje_protocol::PermissionDecision)>,
     ) {
         let key = item.key();
         let starts_message = match item.message() {
@@ -1027,6 +1019,41 @@ impl ClientApp {
                 ..
             } => {
                 self.compaction_marker_ui(ui, summary, *removed_messages, colors);
+            }
+            StreamItem::Permission { prompt, answer, .. } => {
+                // One card per request id, at the position `chat_stream`
+                // anchored it to. The optimistic answer a click posted is the
+                // app's, not the reducer's, so it is layered on here: it stays
+                // until the event settles the prompt (the event always wins).
+                if let Some(answer) = answer {
+                    // The settled card reads the event, always. A stale
+                    // optimistic entry must not shadow it (the reducer is the
+                    // authority on who won); `poll_session` prunes the entry,
+                    // but a frame can land before the prune.
+                    // An event-carried name wins; a present-but-nameless
+                    // author and an absent author both read as "who is not
+                    // reported".
+                    PermissionPrompt::new(&prompt.description, "")
+                        .tool(&prompt.tool)
+                        .answered(answer.decided_by, answer.decision)
+                        .show(ui, colors);
+                } else if let Some(decision) =
+                    self.permission_answers.get(&prompt.request_id).copied()
+                {
+                    // The click is recorded; show it until the event lands.
+                    PermissionPrompt::new(&prompt.description, "")
+                        .tool(&prompt.tool)
+                        .answered(Some("you"), decision)
+                        .show(ui, colors);
+                } else {
+                    let picked = PermissionPrompt::new(&prompt.description, "")
+                        .tool(&prompt.tool)
+                        .choices(&prompt.choices)
+                        .show(ui, colors);
+                    if let Some(decision) = picked {
+                        answers.push((prompt.request_id.clone(), decision));
+                    }
+                }
             }
         }
     }
@@ -1737,17 +1764,18 @@ mod tests {
         }
     }
 
-    /// Settled prompts paint as rows too, and an open ask leads them.
+    /// Settled prompts paint as rows too, in the order they were asked.
     ///
-    /// The 2026-11-26 decision moves the whole slot into the transcript: the
-    /// settled cards the user just answered follow the open rows. What this
-    /// catches: settled cards re-pinned to chrome, or their order flipped so
-    /// the card a user is deciding on trails the ones already answered. The
-    /// state is real (two asks in one turn, one already answered by another
-    /// editor); desktop width only, because three cards exceed the phone
-    /// transcript's window and the matrix covers the settled card there.
+    /// The 2026-11-26 decision moves the whole slot into the transcript, and
+    /// the same-day anchor keeps every card at the position it interrupted. The
+    /// two settled cards were asked before the still-open one, so ask order puts
+    /// them above it. What this catches: settled cards re-pinned to chrome, or
+    /// reordered against the ask sequence. The state is real (three asks in one
+    /// turn, two already answered by another editor); desktop width only,
+    /// because three cards exceed the phone transcript's window and the matrix
+    /// covers the settled card there.
     #[test]
-    fn a_settled_permission_paints_as_a_row_behind_the_open_one() {
+    fn settled_permissions_paint_as_rows_in_ask_order() {
         for theme in [ThemeChoice::Dark, ThemeChoice::Light] {
             let size = vec2(1440.0, 900.0);
             let case = format!("permission_mixed Session 1440×900 {theme:?} inline");
@@ -1770,16 +1798,35 @@ mod tests {
             let _mount = harness.settle(|ui| app.frame_ui(ui));
             let capture = harness.settle(|ui| app.frame_ui(ui));
 
-            capture.assert_drew(&case, 1, &["Push to origin/?", "For this session by Ana"]);
+            capture.assert_drew(
+                &case,
+                1,
+                &[
+                    "Push to origin/?",
+                    "For this session by Ana",
+                    "Deny once · who is not reported",
+                ],
+            );
 
+            let first = capture
+                .label_center("For this session by Ana")
+                .unwrap_or_else(|| {
+                    panic!(
+                        "{case}: the first settled card is missing: {:?}",
+                        capture.texts
+                    )
+                });
+            let second = capture
+                .label_center("Deny once · who is not reported")
+                .unwrap_or_else(|| {
+                    panic!(
+                        "{case}: the second settled card is missing: {:?}",
+                        capture.texts
+                    )
+                });
             let open = capture.label_center("Push to origin/?").unwrap_or_else(|| {
                 panic!("{case}: the open prompt is missing: {:?}", capture.texts)
             });
-            let settled = capture
-                .label_center("For this session by Ana")
-                .unwrap_or_else(|| {
-                    panic!("{case}: the settled card is missing: {:?}", capture.texts)
-                });
             let composer = capture.label_center("MESSAGE").unwrap_or_else(|| {
                 panic!(
                     "{case}: the composer heading is missing: {:?}",
@@ -1797,11 +1844,97 @@ mod tests {
             .unwrap_or_else(|| panic!("{case}: no stream row painted: {:?}", capture.texts));
 
             assert!(
-                last_stream_row.y < open.y && open.y < settled.y && settled.y < composer.y,
-                "{case}: the rows must run stream → open prompt → settled card → composer \
-                 ({last_stream_row:?} then {open:?} then {settled:?} then {composer:?})"
+                last_stream_row.y < first.y
+                    && first.y < second.y
+                    && second.y < open.y
+                    && open.y < composer.y,
+                "{case}: the rows must run stream → settled (ask order) → open ask → composer \
+                 ({last_stream_row:?} then {first:?} then {second:?} then {open:?} then {composer:?})"
             );
         }
+    }
+
+    /// The card paints where the ask interrupted the stream, not at its end.
+    ///
+    /// The screenshot: an idle session whose transcript ended with the final
+    /// assistant message but whose three settled cards floated below it. The
+    /// prompt is stamped with the part it followed when `PermissionAsked`
+    /// arrives, so the row sits below that part and above every message created
+    /// afterwards. What this catches: `chat_stream::items` appending prompts
+    /// after the whole walk again.
+    #[test]
+    fn a_permission_card_paints_between_the_part_it_interrupted_and_later_messages() {
+        let mut app = fixtures::mid_stream().app();
+        let session_id = app
+            .selected_session
+            .expect("mid_stream selects its session");
+        app.session.messages.clear();
+        app.session.permissions.clear();
+        app.session.resolved.clear();
+        app.session.permission_anchors.clear();
+        app.session.permission_seq = 0;
+
+        let at = chrono::Utc::now();
+        app.session.apply(EventPayload::MessageCreated {
+            message: Message {
+                id: MessageId::from_uuid(Uuid::from_u128(501)),
+                session_id,
+                role: MessageRole::Assistant,
+                parts: vec![Part::ToolCall {
+                    id: PartId::from_uuid(Uuid::from_u128(502)),
+                    call_id: "call-1".into(),
+                    tool: "bash".into(),
+                    input: json!({ "command": "ls -la" }),
+                }],
+                author: None,
+                created_at: at,
+            },
+        });
+        app.session.apply(EventPayload::PermissionAsked {
+            prompt: PermissionPrompt {
+                request_id: "perm-anchored".into(),
+                tool: "bash".into(),
+                description: "run `ls -la`".into(),
+                choices: vec![PermissionDecision::AllowOnce, PermissionDecision::DenyOnce],
+                any_editor: true,
+            },
+        });
+        app.session.apply(EventPayload::MessageCreated {
+            message: Message {
+                id: MessageId::from_uuid(Uuid::from_u128(503)),
+                session_id,
+                role: MessageRole::Assistant,
+                parts: vec![Part::Text {
+                    id: PartId::from_uuid(Uuid::from_u128(504)),
+                    text: "The directory listing is done.".into(),
+                }],
+                author: None,
+                created_at: at + chrono::Duration::seconds(1),
+            },
+        });
+        if let Some(session) = app.session.session.as_mut() {
+            session.status = SessionStatus::WaitingForPermission;
+        }
+        app.router.go(Screen::Session);
+
+        let mut harness = Harness::new(vec2(1440.0, 900.0), ThemeChoice::Dark);
+        let _mount = harness.settle(|ui| app.frame_ui(ui));
+        let capture = harness.settle(|ui| app.frame_ui(ui));
+
+        let tool = capture
+            .label_center("ls -la")
+            .unwrap_or_else(|| panic!("the tool row is missing: {:?}", capture.texts));
+        let card = capture
+            .label_center("run `ls -la`")
+            .unwrap_or_else(|| panic!("the permission card is missing: {:?}", capture.texts));
+        let after = capture
+            .label_center("The directory listing is done.")
+            .unwrap_or_else(|| panic!("the later message is missing: {:?}", capture.texts));
+        assert!(
+            tool.y < card.y && card.y < after.y,
+            "the card must paint below the part it interrupted and above the message that \
+             streamed after it ({tool:?} then {card:?} then {after:?})"
+        );
     }
 
     /// A prompt arriving while the user is scrolled up brings the view to it:

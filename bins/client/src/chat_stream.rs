@@ -24,7 +24,7 @@
 use std::collections::{HashMap, HashSet};
 
 use chrono::{DateTime, Utc};
-use smutje_protocol::{MessageId, MessageRole, Part, PartId};
+use smutje_protocol::{MessageId, MessageRole, Part, PartId, PermissionDecision, PermissionPrompt};
 
 use crate::reducer::SessionState;
 
@@ -40,6 +40,12 @@ pub enum ItemKey {
     Part(PartId),
     /// A row derived from the compaction marker at this index.
     Compaction(usize),
+    /// A permission prompt, keyed by a stable hash of its request id.
+    ///
+    /// The request id is the prompt's identity on the wire and survives the
+    /// open → settled move; a hash keeps [`ItemKey`] `Copy` without adding a
+    /// string to every item.
+    Permission(u64),
 }
 
 /// The header facts of the message an item belongs to.
@@ -81,11 +87,28 @@ pub struct ToolResultRef<'a> {
     pub is_error: bool,
 }
 
+/// The answer a settled permission row carries.
+///
+/// `None` on [`StreamItem::Permission`] means the prompt is still open; the
+/// optimistic answer a click posts lives in the app, not in the reducer, so it
+/// is layered on by the painter without duplicating the prompt.
+#[derive(Debug, Clone, Copy)]
+pub struct PermissionAnswer<'a> {
+    /// The decision that won.
+    pub decision: PermissionDecision,
+    /// Display name of the decider, when the event named one.
+    pub decided_by: Option<&'a str>,
+}
+
 /// One row of the transcript.
 ///
 /// D-41's sixth variant, the compaction-marker row, is a history item: its
 /// position is the one [`SessionState::compacted`]'s anchor names, never a
 /// painter-side guess.
+///
+/// A permission prompt is a row too (2026-11-26): it is emitted immediately
+/// after the part it interrupted, so a settled card stays where the user
+/// answered it rather than floating at the transcript's end.
 #[derive(Debug, Clone)]
 pub enum StreamItem<'a> {
     /// A message's prose; `message.role` decides the ground it paints on.
@@ -159,6 +182,18 @@ pub enum StreamItem<'a> {
         /// How many older messages the summary stands in for.
         removed_messages: u32,
     },
+    /// A permission prompt (open while `answer` is `None`).
+    ///
+    /// The prompt is borrowed from [`SessionState::permissions`] or
+    /// [`SessionState::resolved`]; the row itself carries no copy of it.
+    Permission {
+        /// Row identity.
+        key: ItemKey,
+        /// The prompt to title and, while open, offer choices for.
+        prompt: &'a PermissionPrompt,
+        /// The settled answer, or `None` while the prompt is open.
+        answer: Option<PermissionAnswer<'a>>,
+    },
 }
 
 impl<'a> StreamItem<'a> {
@@ -171,7 +206,8 @@ impl<'a> StreamItem<'a> {
             | Self::ToolRun { key, .. }
             | Self::OrphanResult { key, .. }
             | Self::FileDiff { key, .. }
-            | Self::CompactionMarker { key, .. } => *key,
+            | Self::CompactionMarker { key, .. }
+            | Self::Permission { key, .. } => *key,
         }
     }
 
@@ -188,9 +224,24 @@ impl<'a> StreamItem<'a> {
             | Self::ToolRun { message, .. }
             | Self::OrphanResult { message, .. }
             | Self::FileDiff { message, .. } => Some(*message),
-            Self::CompactionMarker { .. } => None,
+            // A marker sits between messages; a prompt sits inside one but
+            // never starts it, so neither draws a header.
+            Self::CompactionMarker { .. } | Self::Permission { .. } => None,
         }
     }
+}
+
+/// A stable [`ItemKey`] for a prompt's request id.
+///
+/// `DefaultHasher` uses fixed keys, so the same id yields the same key across
+/// replay and sessions; the row keeps its egui state from the open card to the
+/// settled one, exactly as a part key does across a commit.
+fn permission_key(request_id: &str) -> ItemKey {
+    use std::hash::{Hash, Hasher};
+
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    request_id.hash(&mut hasher);
+    ItemKey::Permission(hasher.finish())
 }
 
 /// Which component a tool call becomes.
@@ -261,6 +312,56 @@ pub fn items(state: &SessionState) -> Vec<StreamItem<'_>> {
         }
     }
 
+    // Prompts split by where they were asked: an anchored one is emitted right
+    // after its part's row, an unanchored one at the end (the pre-anchor
+    // behaviour). `seq` orders several prompts that interrupted the same part;
+    // open prompts and settled cards share one sequence because both stamped it
+    // at ask time.
+    let mut anchored: HashMap<PartId, Vec<(u64, StreamItem<'_>)>> = HashMap::new();
+    let mut unanchored: Vec<StreamItem<'_>> = Vec::new();
+    for prompt in &state.permissions {
+        let item = StreamItem::Permission {
+            key: permission_key(&prompt.request_id),
+            prompt,
+            answer: None,
+        };
+        match state
+            .permission_anchors
+            .get(&prompt.request_id)
+            .copied()
+            .flatten()
+        {
+            Some(anchor) => anchored
+                .entry(anchor.part)
+                .or_default()
+                .push((anchor.seq, item)),
+            None => unanchored.push(item),
+        }
+    }
+    for settled in &state.resolved {
+        let item = StreamItem::Permission {
+            key: permission_key(&settled.prompt.request_id),
+            prompt: &settled.prompt,
+            answer: Some(PermissionAnswer {
+                decision: settled.decision,
+                decided_by: settled
+                    .decided_by
+                    .as_ref()
+                    .and_then(|author| author.display_name.as_deref()),
+            }),
+        };
+        match settled.anchor {
+            Some(anchor) => anchored
+                .entry(anchor.part)
+                .or_default()
+                .push((anchor.seq, item)),
+            None => unanchored.push(item),
+        }
+    }
+    for rows in anchored.values_mut() {
+        rows.sort_by_key(|(seq, _)| *seq);
+    }
+
     let mut items = Vec::new();
     for message in &state.messages {
         let message_ref = MessageRef {
@@ -282,28 +383,31 @@ pub fn items(state: &SessionState) -> Vec<StreamItem<'_>> {
             }
         }
         for part in &message.parts {
-            match part {
+            let part_id = part.id();
+            let item = match part {
                 Part::Text { id, text } => {
                     // A fresh message carries an empty text part; painting it
                     // would be a blank row (kept from the old painter).
                     if text.is_empty() {
-                        continue;
+                        None
+                    } else {
+                        Some(StreamItem::Prose {
+                            key: ItemKey::Part(*id),
+                            message: message_ref,
+                            text,
+                        })
                     }
-                    items.push(StreamItem::Prose {
-                        key: ItemKey::Part(*id),
-                        message: message_ref,
-                        text,
-                    });
                 }
                 Part::Reasoning { id, text } => {
                     if text.trim().is_empty() {
-                        continue;
+                        None
+                    } else {
+                        Some(StreamItem::Thinking {
+                            key: ItemKey::Part(*id),
+                            message: message_ref,
+                            text,
+                        })
                     }
-                    items.push(StreamItem::Thinking {
-                        key: ItemKey::Part(*id),
-                        message: message_ref,
-                        text,
-                    });
                 }
                 Part::ToolCall {
                     id,
@@ -314,31 +418,30 @@ pub fn items(state: &SessionState) -> Vec<StreamItem<'_>> {
                     // D-41 makes the todo list chrome; a row that resolves into
                     // nothing would be noise.
                     if tool == "todowrite" || tool == "todoread" {
-                        continue;
+                        None
+                    } else {
+                        Some(StreamItem::ToolRun {
+                            key: ItemKey::Part(*id),
+                            message: message_ref,
+                            call: ToolRef { tool, input },
+                            result: results
+                                .get(call_id.as_str())
+                                .and_then(|part| tool_result_ref(part)),
+                        })
                     }
-                    items.push(StreamItem::ToolRun {
-                        key: ItemKey::Part(*id),
-                        message: message_ref,
-                        call: ToolRef { tool, input },
-                        result: results
-                            .get(call_id.as_str())
-                            .and_then(|part| tool_result_ref(part)),
-                    });
                 }
                 Part::ToolResult { id, call_id, .. } => {
                     // Attached to its call's row above: that is what makes the
                     // row resolve in place instead of appending a second one.
                     if calls.contains(call_id.as_str()) {
-                        continue;
+                        None
+                    } else {
+                        tool_result_ref(part).map(|result| StreamItem::OrphanResult {
+                            key: ItemKey::Part(*id),
+                            message: message_ref,
+                            result,
+                        })
                     }
-                    let Some(result) = tool_result_ref(part) else {
-                        continue;
-                    };
-                    items.push(StreamItem::OrphanResult {
-                        key: ItemKey::Part(*id),
-                        message: message_ref,
-                        result,
-                    });
                 }
                 Part::FileDiff {
                     id,
@@ -346,16 +449,23 @@ pub fn items(state: &SessionState) -> Vec<StreamItem<'_>> {
                     patch,
                     additions,
                     deletions,
-                } => {
-                    items.push(StreamItem::FileDiff {
-                        key: ItemKey::Part(*id),
-                        message: message_ref,
-                        path,
-                        patch,
-                        additions: *additions,
-                        deletions: *deletions,
-                    });
-                }
+                } => Some(StreamItem::FileDiff {
+                    key: ItemKey::Part(*id),
+                    message: message_ref,
+                    path,
+                    patch,
+                    additions: *additions,
+                    deletions: *deletions,
+                }),
+            };
+            if let Some(item) = item {
+                items.push(item);
+            }
+            // A prompt anchored to this part is emitted immediately after its
+            // row — even when the part painted nothing, so the ask never
+            // disappears; in ask order for several on one part.
+            if let Some(rows) = anchored.remove(&part_id) {
+                items.extend(rows.into_iter().map(|(_, item)| item));
             }
         }
     }
@@ -372,6 +482,18 @@ pub fn items(state: &SessionState) -> Vec<StreamItem<'_>> {
             });
         }
     }
+
+    // A prompt with no anchor (asked before any part existed) keeps the
+    // pre-anchor placement: appended at the end, open prompts then settled
+    // cards, in arrival order.
+    items.extend(unanchored);
+    // An anchored prompt whose part is no longer in the transcript — the
+    // message was compacted away, or a replay trimmed it — must still paint:
+    // an open ask with no card can never be answered. Append the leftovers in
+    // ask order.
+    let mut leftovers: Vec<(u64, StreamItem<'_>)> = anchored.into_values().flatten().collect();
+    leftovers.sort_by_key(|(seq, _)| *seq);
+    items.extend(leftovers.into_iter().map(|(_, item)| item));
     items
 }
 
@@ -400,7 +522,7 @@ mod tests {
     use uuid::Uuid;
 
     use super::*;
-    use crate::reducer::CompactionMarker;
+    use crate::reducer::{CompactionMarker, PermissionAnchor};
 
     fn ts() -> DateTime<Utc> {
         Utc.with_ymd_and_hms(2026, 11, 10, 12, 0, 0)
@@ -710,6 +832,7 @@ mod tests {
                 StreamItem::OrphanResult { .. } => "orphan",
                 StreamItem::FileDiff { .. } => "file-diff",
                 StreamItem::CompactionMarker { .. } => "compaction",
+                StreamItem::Permission { .. } => "permission",
             })
             .collect();
         assert_eq!(
@@ -902,6 +1025,136 @@ mod tests {
         assert!(
             items[1].message().is_some(),
             "the message after it still carries its own header facts: {items:?}"
+        );
+    }
+
+    /// An anchored prompt is emitted immediately after the part it interrupted,
+    /// so a later message's rows stay below it — the screenshot's failure was a
+    /// card painted after every stream item.
+    #[test]
+    fn an_anchored_prompt_paints_right_after_its_part() {
+        let mut state = state(vec![
+            message(
+                1,
+                MessageRole::Assistant,
+                vec![tool_call(10, "call-1", "read")],
+            ),
+            message(2, MessageRole::Assistant, vec![text(11, "after the ask")]),
+        ]);
+        state.permissions.push(PermissionPrompt {
+            request_id: "req-1".into(),
+            tool: "read".into(),
+            description: "read the file".into(),
+            choices: vec![PermissionDecision::AllowOnce],
+            any_editor: true,
+        });
+        state.permission_anchors.insert(
+            "req-1".into(),
+            Some(PermissionAnchor {
+                message: MessageId::from_uuid(Uuid::from_u128(1)),
+                part: part(10),
+                seq: 0,
+            }),
+        );
+
+        let items = items(&state);
+        let keys: Vec<ItemKey> = items.iter().map(StreamItem::key).collect();
+        assert_eq!(
+            keys,
+            vec![
+                ItemKey::Part(part(10)),
+                permission_key("req-1"),
+                ItemKey::Part(part(11)),
+            ],
+            "the ask must sit between the part it interrupted and what streamed after it: {items:?}"
+        );
+        let StreamItem::Permission { answer, .. } = &items[1] else {
+            panic!("the middle row must be the prompt: {items:?}");
+        };
+        assert!(answer.is_none(), "the prompt is still open: {items:?}");
+    }
+
+    /// An anchored ask whose part is gone still paints, at the end.
+    ///
+    /// What this catches: compaction (or a trimmed replay) removing the part
+    /// the ask was anchored to. Dropping the row would leave an open prompt
+    /// with no card on screen — unanswerable — so leftovers fall back to the
+    /// transcript's end in ask order.
+    #[test]
+    fn an_anchored_prompt_whose_part_is_gone_still_paints() {
+        let mut state = state(vec![message(
+            1,
+            MessageRole::Assistant,
+            vec![text(11, "the summary survived")],
+        )]);
+        state.permissions.push(PermissionPrompt {
+            request_id: "req-gone".into(),
+            tool: "bash".into(),
+            description: "run the tests".into(),
+            choices: vec![PermissionDecision::AllowOnce],
+            any_editor: true,
+        });
+        state.permission_anchors.insert(
+            "req-gone".into(),
+            Some(PermissionAnchor {
+                message: MessageId::from_uuid(Uuid::from_u128(9)),
+                part: part(99),
+                seq: 0,
+            }),
+        );
+
+        let items = items(&state);
+        assert_eq!(
+            items.last().map(StreamItem::key),
+            Some(permission_key("req-gone")),
+            "the orphaned anchor must fall back to the end, not vanish: {items:?}"
+        );
+    }
+
+    /// A settled card keeps its anchor and carries the answer; two asks on one
+    /// part keep their ask order.
+    #[test]
+    fn settled_prompts_on_one_part_keep_their_ask_order() {
+        let mut state = state(vec![message(
+            1,
+            MessageRole::Assistant,
+            vec![tool_call(10, "call-1", "read")],
+        )]);
+        for (index, request_id) in ["req-1", "req-2"].into_iter().enumerate() {
+            state.resolved.push(crate::reducer::ResolvedPermission {
+                prompt: PermissionPrompt {
+                    request_id: request_id.into(),
+                    tool: "read".into(),
+                    description: format!("ask {index}"),
+                    choices: vec![PermissionDecision::AllowOnce],
+                    any_editor: true,
+                },
+                decision: PermissionDecision::AllowOnce,
+                decided_by: None,
+                anchor: Some(PermissionAnchor {
+                    message: MessageId::from_uuid(Uuid::from_u128(1)),
+                    part: part(10),
+                    seq: index as u64,
+                }),
+            });
+        }
+
+        let items = items(&state);
+        let order: Vec<String> = items
+            .iter()
+            .filter_map(|item| match item {
+                StreamItem::Permission { prompt, answer, .. } => {
+                    assert!(answer.is_some(), "a settled card carries its answer");
+                    Some(prompt.request_id.clone())
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(order, vec!["req-1", "req-2"]);
+        assert_eq!(
+            items[1].key(),
+            permission_key("req-1"),
+            "the first asked card paints first: {items:?}"
         );
     }
 

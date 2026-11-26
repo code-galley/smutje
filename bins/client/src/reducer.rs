@@ -6,7 +6,7 @@
 //! deliberately free of networking and egui types so it can be unit tested
 //! without a server or a window.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use chrono::{DateTime, Utc};
 use serde_json::Value;
@@ -59,6 +59,22 @@ pub struct CompactionMarker {
     pub before: Option<MessageId>,
 }
 
+/// Where in the transcript a permission ask interrupted the stream.
+///
+/// The protocol's ask carries no position, so the reducer records it when the
+/// event arrives: the last part of the last message in [`SessionState`] at that
+/// moment is where the model stopped to ask. `seq` is the turn's ask counter,
+/// so several prompts anchored to the same part still paint in ask order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PermissionAnchor {
+    /// The message owning the part the ask followed.
+    pub message: MessageId,
+    /// The part the ask interrupted.
+    pub part: PartId,
+    /// Ask order within the turn; lower was asked earlier.
+    pub seq: u64,
+}
+
 /// A permission prompt that was answered during the current turn.
 ///
 /// The prompt is kept on purpose: the settled card still needs its title, tool
@@ -79,6 +95,9 @@ pub struct ResolvedPermission {
     /// absence rather than fabricating a name. A server that fills it needs no
     /// client change.
     pub decided_by: Option<Author>,
+    /// The transcript position the ask interrupted, copied from
+    /// [`SessionState::permission_anchors`] when the prompt settles.
+    pub anchor: Option<PermissionAnchor>,
 }
 
 /// How many settled permission cards may stack above the composer when no
@@ -94,10 +113,22 @@ pub struct SessionState {
     pub messages: Vec<Message>,
     /// Permission prompts that are still unanswered.
     pub permissions: Vec<PermissionPrompt>,
+    /// Where each open prompt was asked, keyed by request id.
+    ///
+    /// The protocol carries no position, so `PermissionAsked` stamps one from
+    /// the transcript as it stood at that moment. `None` means the ask arrived
+    /// before any part existed (or the transcript was empty); such a prompt
+    /// appends at the end, as it did before anchoring. Dropped when the prompt
+    /// settles (its anchor moves to [`ResolvedPermission::anchor`]) and when a
+    /// turn boundary clears the settled cards.
+    pub permission_anchors: HashMap<String, Option<PermissionAnchor>>,
+    /// The turn's next ask sequence, monotonic within the state.
+    pub permission_seq: u64,
     /// Prompts answered during the current turn, in arrival order.
     ///
     /// Populated only by `PermissionResolved`, and only for a prompt that was
-    /// open. Bounded by the turn: cleared in the `SyncCheckpoint` arm.
+    /// open. Bounded by the turn: cleared in the `SyncCheckpoint` arm and by
+    /// an `Idle` `SessionUpdated` (the checkpoint is not universal).
     pub resolved: Vec<ResolvedPermission>,
     /// Accumulated usage for this session.
     pub usage: TokenUsage,
@@ -175,9 +206,36 @@ impl SessionState {
                 self.apply_delta(message_id, part_id, &delta);
             }
             EventPayload::SessionUpdated { session } => {
+                // The turn boundary that exists on every project. The
+                // `SyncCheckpoint` arm is *not* universal — the server emits it
+                // only when the session is synced and the project is a jj repo
+                // — so on a plain project the settled cards would otherwise
+                // outlive every turn and pile up at the transcript's end. An
+                // idle session cannot be showing "what you just answered": an
+                // answer belongs to the turn that asked it.
+                let idle = session.status == SessionStatus::Idle;
                 self.session = Some(session);
+                if idle && !self.resolved.is_empty() {
+                    self.resolved.clear();
+                    self.permission_anchors.clear();
+                }
             }
             EventPayload::PermissionAsked { prompt } => {
+                // The ask has no position on the wire (like a compaction
+                // marker), so stamp it from the transcript at the moment it
+                // arrived: the last part of the last message is the row the
+                // model stopped at. Applying events in order makes this
+                // deterministic under replay.
+                let anchor = self.messages.last().and_then(|message| {
+                    message.parts.last().map(|part| PermissionAnchor {
+                        message: message.id,
+                        part: part.id(),
+                        seq: self.permission_seq,
+                    })
+                });
+                self.permission_seq = self.permission_seq.saturating_add(1);
+                self.permission_anchors
+                    .insert(prompt.request_id.clone(), anchor);
                 self.permissions
                     .retain(|p| p.request_id != prompt.request_id);
                 self.permissions.push(prompt);
@@ -200,10 +258,14 @@ impl SessionState {
                     .position(|prompt| prompt.request_id == request_id)
                 {
                     let prompt = self.permissions.remove(index);
+                    // The anchor was stamped at ask time; it travels with the
+                    // settled card so the row stays where it was asked.
+                    let anchor = self.permission_anchors.remove(&request_id).flatten();
                     self.resolved.push(ResolvedPermission {
                         prompt,
                         decision,
                         decided_by,
+                        anchor,
                     });
                     // The `SyncCheckpoint` arm is the turn boundary, but the
                     // server only emits that event when the session is synced
@@ -281,6 +343,7 @@ impl SessionState {
                 // persisted: another editor may have answered first
                 // (`any_editor: true`), so a local record is not an authority.
                 self.resolved.clear();
+                self.permission_anchors.clear();
                 self.last_checkpoint = Some(SyncCheckpointResponse {
                     change,
                     conflicts,
@@ -982,6 +1045,116 @@ mod tests {
         assert!(
             state.resolved.is_empty(),
             "a settled card outliving the turn would pin the composer"
+        );
+    }
+
+    /// The ask records where it interrupted the stream, and the settled card
+    /// carries that anchor: the row stays where the user answered it instead of
+    /// floating to the transcript's end.
+    #[test]
+    fn a_settled_card_keeps_the_anchor_it_was_asked_at() {
+        let mut state = state();
+        let message_id = msg_id(80);
+        let call = part_id(81);
+        state.apply(EventPayload::MessageCreated {
+            message: Message {
+                id: message_id,
+                session_id: SessionId::from_uuid(Uuid::from_u128(1)),
+                role: MessageRole::Assistant,
+                parts: vec![Part::ToolCall {
+                    id: call,
+                    call_id: "call-1".into(),
+                    tool: "bash".into(),
+                    input: json!({ "command": "ls -la" }),
+                }],
+                author: None,
+                created_at: ts(),
+            },
+        });
+        state.apply(EventPayload::PermissionAsked {
+            prompt: PermissionPrompt {
+                request_id: "req-1".into(),
+                tool: "bash".into(),
+                description: "run `ls -la`".into(),
+                choices: vec![PermissionDecision::AllowOnce, PermissionDecision::DenyOnce],
+                any_editor: true,
+            },
+        });
+        let anchor = PermissionAnchor {
+            message: message_id,
+            part: call,
+            seq: 0,
+        };
+        assert_eq!(
+            state.permission_anchors.get("req-1").copied().flatten(),
+            Some(anchor),
+            "the ask must be stamped with the last part of the last message"
+        );
+
+        state.apply(EventPayload::PermissionResolved {
+            request_id: "req-1".into(),
+            decision: PermissionDecision::AllowOnce,
+            decided_by: None,
+        });
+        assert_eq!(
+            state.resolved[0].anchor,
+            Some(anchor),
+            "the settled card must carry the ask's anchor"
+        );
+        assert!(
+            !state.permission_anchors.contains_key("req-1"),
+            "the map entry is dropped once the anchor moves to the settled card"
+        );
+    }
+
+    /// A settled card belongs to its turn on every project: `Active` and
+    /// `WaitingForPermission` keep it, and an `Idle` `SessionUpdated` — the
+    /// turn boundary the server does emit without jj — clears the pile. This is
+    /// the screenshot: an idle session still showing three answered cards.
+    #[test]
+    fn settled_cards_survive_a_live_turn_but_not_an_idle_session() {
+        let mut state = state();
+        for index in 0..3 {
+            let request_id = format!("req-{index}");
+            state.apply(EventPayload::PermissionAsked {
+                prompt: PermissionPrompt {
+                    request_id: request_id.clone(),
+                    tool: "bash".into(),
+                    description: "run a tool".into(),
+                    choices: vec![PermissionDecision::AllowOnce],
+                    any_editor: true,
+                },
+            });
+            state.apply(EventPayload::PermissionResolved {
+                request_id,
+                decision: PermissionDecision::AllowOnce,
+                decided_by: None,
+            });
+        }
+        assert_eq!(state.resolved.len(), 3);
+
+        for status in [SessionStatus::Active, SessionStatus::WaitingForPermission] {
+            let mut updated = state.session.clone().expect("the state knows its session");
+            updated.status = status;
+            state.apply(EventPayload::SessionUpdated { session: updated });
+            assert_eq!(
+                state.resolved.len(),
+                3,
+                "a {status:?} session is mid-turn and keeps its settled cards"
+            );
+        }
+
+        let mut idle = state.session.clone().expect("the state knows its session");
+        idle.status = SessionStatus::Idle;
+        state.apply(EventPayload::SessionUpdated { session: idle });
+        assert!(
+            state.resolved.is_empty(),
+            "an idle session cannot be showing what the user just answered: {:?}",
+            state.resolved
+        );
+        assert!(
+            state.permission_anchors.is_empty(),
+            "the anchors go with the cleared cards"
         );
     }
 
