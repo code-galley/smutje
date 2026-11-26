@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Application shell: state, lifecycle, polling, persistence, and shortcuts.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use eframe::CreationContext;
 use egui::{Context, Key, Modifiers};
@@ -237,6 +237,28 @@ pub struct ClientApp {
     /// Not persisted: a scroll position belongs to the mounted view, and
     /// `Persisted` is the device's preferences (D-34's precedent).
     pub transcript: crate::ui_session::TranscriptView,
+    /// Open permission prompts the transcript has already revealed once, with
+    /// the session they belong to.
+    ///
+    /// The one arrival allowed to move the view (2026-11-26): when a request
+    /// id not seen in this session's transcript paints as a row, the pass arms
+    /// a reveal that brings the transcript's end — the ask at its bottom —
+    /// into view, even for a scrolled-up reader. Every other arrival keeps
+    /// SESSION-07's contract, and an ask is armed once per id: a reader
+    /// scrolling away afterwards is not dragged back. Switching sessions
+    /// clears the bookkeeping, so returning to a session with a pending ask
+    /// reveals it once more. Volatile; never persisted.
+    pub transcript_prompts_seen: Option<(SessionId, HashSet<String>)>,
+    /// Whether a prompt reveal is still in flight.
+    ///
+    /// Set by [`ClientApp::reveal_arm`] and cleared the frame the
+    /// transcript reports itself at the bottom — or the frame the user scrolls
+    /// themselves, which is the escape hatch. It re-targets every frame it is
+    /// alive because the arm frame's viewport can shrink on the next one (a
+    /// panel's persisted height materializes then) and streamed rows extend
+    /// the end under a stale target; an instant target recomputed with the
+    /// live viewport is the only thing a streaming turn cannot outrun.
+    pub transcript_reveal_pending: bool,
     /// Live event socket.
     pub live: Live,
     /// Message history request in flight.
@@ -417,6 +439,8 @@ impl ClientApp {
             new_session: NewSessionForm::default(),
             session: crate::reducer::SessionState::default(),
             transcript: crate::ui_session::TranscriptView::default(),
+            transcript_prompts_seen: None,
+            transcript_reveal_pending: false,
             live: Live::default(),
             messages_pending: None,
             send_pending: None,

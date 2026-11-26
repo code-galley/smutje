@@ -438,13 +438,22 @@ fn render_session(
     theme: ThemeChoice,
     scroll: bool,
 ) -> Capture {
-    if !scroll {
-        return Harness::render(fixture, Screen::Session, size, theme);
-    }
-
     let mut app = fixture.app();
     app.router.go(Screen::Session);
     let mut harness = Harness::new(size, theme);
+
+    if !scroll {
+        // Two settles: prompt-bearing states ride their reveal to the bottom,
+        // and the painted frame follows the landed scroll state by one pass
+        // (`Harness::render_settled`).
+        harness.settle(|ui| app.frame_ui(ui));
+        return harness.settle(|ui| app.frame_ui(ui));
+    }
+
+    // The settle pass is required before the wheel: a scroll area only
+    // consumes a delta for a rect it has already laid out, so the gesture sent
+    // on a fresh harness's first pass is dropped (`Harness::wheel`'s own
+    // contract).
     harness.settle(|ui| app.frame_ui(ui));
     harness.wheel(
         egui::pos2(size.x * 0.5, size.y * 0.4),
@@ -714,6 +723,10 @@ fn the_permission_answer_settles_the_card() {
     let mut harness = Harness::new(size, theme);
 
     // Before: the open card offers the server's buttons and names the ask.
+    // The mount settle first: the card rides the reveal to the bottom (or the
+    // first pass paints a position the panel preferences then shrink past),
+    // and the click target must be measured on the frame the user sees.
+    let _mount = harness.settle(|ui| app.frame_ui(ui));
     let capture = harness.settle(|ui| app.frame_ui(ui));
     let allow = capture.label_center("Allow once").unwrap_or_else(|| {
         panic!(

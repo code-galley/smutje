@@ -2206,15 +2206,14 @@ consistent with the contract and the visual language is untouched.
   At the bottom, `stick_to_bottom(true)` keeps the newest rows — the prompt
   among them — in view the way streamed tokens always have. Scrolled up, the
   jump control is the way back, and its target now ends at the prompt.
-- **A new prompt never yanks a reading user.** The choice was arming
+- **A prompt never arms the reader's jump flag.** The choice then was arming
   `jump_to_latest` when a prompt appears versus leaving the jump control; the
   recorded rules pick the second. D-27, as recorded, governs Esc and modals
   only — no scroll rule exists under it — but UI-design §6's "controller
   reconnect replays missed events without a visible jump" and SESSION-07's
-  stick-only-when-already-at-bottom contract both say content arriving does
-  not move the view. A prompt arriving mid-read leaves the offset unchanged,
-  `a_prompt_arriving_scrolled_up_leaves_the_view_and_reaches_the_prompt` pins
-  it, and the jump control carries the user back.
+  stick-only-when-already-at-bottom contract both govern ordinary content. A
+  prompt's own arrival reveals itself once (amended below, same day); the
+  jump flag stays the user's control.
 - **Answers dispatch after the pass, not during paint.** The rows painter
   collects picks and `session_view` posts them once the scroll area has let
   `self` go — the same frame the click landed on, with `permission_answers`
@@ -2233,4 +2232,65 @@ consistent with the contract and the visual language is untouched.
   paints below the newest stream row, above the composer, exactly once
   (`Role::Label`-counted, since egui files one paint as both a `Label` and a
   `TextRun` node), at 1440×900 and 390×844 in both themes.
+
+### 2026-11-26 — An arriving ask is the one arrival that moves the view, and the landing is instant
+
+Same-day follow-up from the same user: inline was the right slot, but the ask
+"do[es] not appear at the bottom of the chat and stay in the position they
+should have been in" — a prompt must be *brought* to the bottom of the chat
+when it arrives. Measured before fixing, on a transcript taller than the
+viewport (mid_stream plus 40 notes, view 240 pt up at 1440×900): after the ask
+arrived the recorded offset was unchanged (5615.94 → 5615.94), the ask's title
+did not paint below the fold, and only a stub AccessKit node registered at a
+position past the scroll clip — so the row was exactly where it belonged and
+the viewport simply never went to it.
+
+- **The reveal is per-visit, armed once.** `ClientApp::reveal_arm` keeps the
+  open request ids the transcript has shown for the selected session
+  (`transcript_prompts_seen`); an id not seen there arms a pending reveal that
+  rides the pass to the transcript's end, aligned to the bottom. Ordinary
+  stream rows and settled cards never arm it — SESSION-07's stick-only
+  contract and the jump control still govern them. The arm is once per id, so
+  a reader who scrolls away afterwards is never dragged back; the frame's own
+  scroll delta (`smooth_scroll_delta`) cancels a live reveal before it moves
+  anything, which is the escape hatch; switching sessions clears both the
+  seen set and the flight (nothing else in the client resets `transcript` on
+  a switch — the per-session offset only lives in egui's id-salted memory),
+  so returning to a session with a pending ask reveals it once more.
+- **Measured, twice over, why the landing is instant**
+  (`ScrollArea::animated(false)`): a target computed on the mount frame is
+  stale by the next one — the viewport shrinks under it (at 1440×900 the
+  scroll area measured 693 pt tall before the persisted panel preferences
+  materialized and 496 pt after; 544 → 310 at 390×844), and a streaming turn
+  grows the end beneath any fixed target. The first cut's animated ride
+  landed 193 pt short at 1440 with the jump overlay wedged on; and while an
+  `offset_target` is pending, egui suppresses both its own sticky end-follow
+  and the stuck recompute, so the mount that armed while the content was
+  short never re-stuck at all (measured: offset frozen at 0 while the
+  transcript outgrew the viewport). Instant targets land inside the pass that
+  sets them, the sticky flag stays maintained every frame, and a reveal
+  cannot be outrun.
+- **The jump control snaps now, by the same flag.** Its `scroll_to_rect`
+  rides the same instant path. The glide was the area default, and keeping it
+  pending was the measured defect; a click that means "land me at the
+  bottom" loses little by not easing, and the bound-and-settle helper still
+  guards regressions. The trade-off is named here rather than smuggled.
+- **The paint follows the state by one pass.** egui applies a scroll target
+  after building the content `Ui`, so the pass that lands still paints the
+  old offset. Prompt-bearing renders observe the landed frame on a second
+  settle (`Harness::render_settled`); with the landing the ask's title sits
+  inside the scroll viewport at both sizes (390×844: y 272–298 inside
+  `[116, 426]` once the view has landed at the transcript's end).
+- **Tests.** `a_prompt_arriving_scrolled_up_leaves_the_view_and_reaches_the_prompt`
+  asserted the old no-move rule; it now asserts the opposite as
+  `a_prompt_arrival_reveals_itself_at_the_bottom_even_when_scrolled_up`: the
+  view at the bottom, the ask painted and inside the viewport, the control
+  gone, and an already-revealed ask not re-yanking.
+  `scrolling_up_stops_the_follow_and_new_output_does_not_move_the_view` still
+  pins that ordinary rows never move a scrolled-up view;
+  `returning_to_a_session_reveals_its_prompt_once_more` pins the switch
+  reset; `a_prompt_arriving_at_the_bottom_stays_stuck` pins that an arrival
+  while reading the bottom breaks neither stick nor the reveal. The row
+  placement is unchanged.
+
 

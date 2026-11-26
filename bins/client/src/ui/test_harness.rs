@@ -315,6 +315,29 @@ impl Harness {
         Harness::new(size, theme_choice).settle(|ui| app.frame_ui(ui))
     }
 
+    /// Renders `fixture`'s app and lets one extra pass settle.
+    ///
+    /// Two settles, not one: a transcript whose scroll state moves paints the
+    /// landed frame one pass after the state lands — egui applies a scroll
+    /// target after building the content `Ui`, so the frame that snaps still
+    /// paints the old offset (and a first pass can carry a stale one: the
+    /// phone step's type scale and the panel preferences both materialize on
+    /// the second pass). An arrival that rides to the bottom — a first-seen
+    /// permission prompt's reveal (2026-11-26) — is settled here, so
+    /// prompt-bearing renders measure the frame the user actually sees.
+    pub fn render_settled(
+        fixture: &Fixture,
+        screen: Screen,
+        size: Vec2,
+        theme_choice: ThemeChoice,
+    ) -> Capture {
+        let mut app = fixture.app();
+        app.router.go(screen);
+        let mut harness = Self::new(size, theme_choice);
+        harness.settle(|ui| app.frame_ui(ui));
+        harness.settle(|ui| app.frame_ui(ui))
+    }
+
     /// Renders an arbitrary closure. This is the harness's must-fail seam.
     pub fn render_with(
         size: Vec2,
