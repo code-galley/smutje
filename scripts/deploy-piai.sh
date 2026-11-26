@@ -73,10 +73,15 @@ if ! docker compose up -d --wait; then
     exit 1
 fi
 docker compose ps
-docker compose exec -T server curl -fsS http://127.0.0.1:8080/healthz >/dev/null
+# `< /dev/null` is load-bearing: `docker compose exec -T` still reads stdin, and
+# this script is being piped to `bash -s` — the first exec would swallow the rest
+# of the checks and `bash` would exit 0. That is how a crash-looping server was
+# once reported as a successful deploy.
+docker compose exec -T server jj --version < /dev/null | head -1
+docker compose exec -T server curl -fsS http://127.0.0.1:8080/healthz < /dev/null >/dev/null
 echo "    healthz ok"
 echo -n "    providers: "
-docker compose exec -T server curl -fsS http://127.0.0.1:8080/api/v1/auth/providers
+docker compose exec -T server curl -fsS http://127.0.0.1:8080/api/v1/auth/providers < /dev/null
 echo ""
 # Routing is testable before DNS exists: Traefik already answers for the Host.
 code=$(curl -sk -o /dev/null -w '%{http_code}' --resolve smutje.sys-tem.org:443:127.0.0.1     https://smutje.sys-tem.org/healthz || true)
