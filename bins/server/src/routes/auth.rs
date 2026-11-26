@@ -44,6 +44,7 @@ pub async fn providers(State(state): State<AppState>) -> Json<LoginProviderList>
             kind: match provider.kind {
                 smutje_auth::ProviderKind::Oidc => "oidc".to_string(),
                 smutje_auth::ProviderKind::GitHub => "github".to_string(),
+                smutje_auth::ProviderKind::Matrix => "matrix".to_string(),
             },
         })
         .collect();

@@ -38,6 +38,14 @@ pub enum ProviderKind {
     /// GitHub's OAuth 2.0 endpoints (not full OIDC).
     #[serde(rename = "github")]
     GitHub,
+    /// A Matrix identity provider speaking OpenID Connect — the Matrix
+    /// Authentication Service, or a homeserver that exposes OIDC.
+    ///
+    /// Same flow as [`Self::Oidc`]; only the identity mapping differs: a Matrix
+    /// user's handle is their MXID (`@user:server`), taken from `sub` (MAS puts
+    /// it there) or `preferred_username`, never a bare localpart.
+    #[serde(rename = "matrix")]
+    Matrix,
 }
 
 /// Configuration for one OpenID Connect or GitHub provider.
@@ -91,6 +99,9 @@ impl OidcProviderConfig {
                 "profile".to_owned(),
                 "email".to_owned(),
             ],
+            // Matrix Authentication Service does not offer `email`; asking for
+            // it makes some deployments reject the request outright.
+            ProviderKind::Matrix => vec!["openid".to_owned(), "profile".to_owned()],
         }
     }
 }
@@ -315,6 +326,13 @@ mod tests {
             client_id = "gh-client"
             kind = "github"
 
+            [oidc.matrix]
+            id = "matrix"
+            name = "Matrix"
+            issuer = "https://auth.example.org/"
+            client_id = "matrix-client"
+            kind = "matrix"
+
             [allowlist]
             atproto_dids = ["did:plc:abc"]
             atproto_domains = [".example.com"]
@@ -339,6 +357,9 @@ mod tests {
 
         let github = config.oidc.get("github").expect("github provider");
         assert_eq!(github.kind, ProviderKind::GitHub);
+        let matrix = config.oidc.get("matrix").expect("matrix provider");
+        assert_eq!(matrix.kind, ProviderKind::Matrix);
+        assert_eq!(matrix.effective_scopes(), vec!["openid", "profile"]);
         assert_eq!(github.effective_scopes(), vec!["read:user", "user:email"]);
 
         assert_eq!(config.allowlist.atproto_dids, vec!["did:plc:abc"]);

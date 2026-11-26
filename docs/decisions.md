@@ -3036,3 +3036,33 @@ unrelated frontend.
   fallback for an extension-less route, the wasm served as `application/wasm`
   with its magic bytes, a 404 for a missing `.js`, and `/api/v1/meta` still
   returning JSON so the fallback cannot shadow a route.
+
+## 2026-11-26 — Matrix login is an OIDC provider with its own kind
+
+Sign-in was already two mechanisms — AT Protocol OAuth (handle → DID/PDS
+discovery → PAR → PKCE → DPoP, in `crates/auth/src/atproto.rs`) and generic OIDC
+providers with discovery. Matrix joins the second rather than the first.
+
+- **Matrix Authentication Service is an OIDC provider, not a new flow.** A
+  `[oidc.matrix]` entry with `kind = "matrix"` reuses discovery, PKCE, the
+  callback and the token exchange; the login screen already renders one
+  "Sign in with …" button per configured provider, so no client or protocol
+  change was needed.
+- **`kind = "matrix"` changes only the identity mapping.** The handle is the
+  MXID (`@user:server`), taken from `sub` (MAS puts it there) and otherwise from
+  `preferred_username`; a value that is not an MXID is dropped rather than
+  shown, because a bare localpart does not identify a user across homeservers.
+  The subject stays `sub`, so linking is stable if a server later renames the
+  user.
+- **Default scopes are `openid` and `profile`.** MAS does not offer `email`, and
+  asking for a claim the provider does not have makes some deployments reject
+  the request.
+- **Native Matrix client-server login is not implemented, deliberately.**
+  `m.login.password` would put homeserver credentials through this app, and
+  `m.login.sso` + `loginToken` is a second callback and a discovery dance for a
+  result OIDC already gives. A deployment that only offers those cannot use
+  Matrix login here; that is a recorded limit, not an oversight.
+- **Tests.** `matrix_identity_takes_the_mxid_from_sub`,
+  `matrix_identity_prefers_an_mxid_in_preferred_username` (subject stays `sub`)
+  and `matrix_identity_never_shows_a_bare_localpart_as_a_handle`, plus the config
+  parse asserting `kind = "matrix"` and its scopes.

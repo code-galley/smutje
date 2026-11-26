@@ -217,6 +217,7 @@ impl AuthClient {
 
         match provider.kind {
             ProviderKind::Oidc => self.oidc_identity(provider_id, &userinfo),
+            ProviderKind::Matrix => matrix_identity(provider_id, &userinfo),
             ProviderKind::GitHub => {
                 self.github_identity(
                     provider_id,
@@ -401,4 +402,88 @@ struct DiscoveryDocument {
     authorization_endpoint: String,
     token_endpoint: String,
     userinfo_endpoint: String,
+}
+
+/// A Matrix user's identity: the MXID is the handle, `sub` the subject.
+///
+/// Matrix Authentication Service returns the MXID as `sub`; other homeservers
+/// put it in `preferred_username`. A bare localpart is not a handle here — two
+/// homeservers both naming a user `ana` must not look alike — so a value that is
+/// not an MXID is dropped rather than shown.
+fn matrix_identity(provider_id: &str, userinfo: &Value) -> Result<Identity, AuthError> {
+    let subject = json_string(userinfo, "sub")
+        .ok_or_else(|| AuthError::InvalidResponse("userinfo has no `sub`".to_owned()))?;
+    let handle = mxid(&subject)
+        .or_else(|| json_string(userinfo, "preferred_username").and_then(|value| mxid(&value)));
+    let display_name = json_string(userinfo, "name")
+        .or_else(|| handle.clone())
+        .or_else(|| Some(subject.clone()));
+    Ok(Identity {
+        provider: provider_id.to_owned(),
+        subject,
+        handle,
+        email: json_string(userinfo, "email"),
+        display_name,
+    })
+}
+
+/// A Matrix ID: `@localpart:server`, with no whitespace.
+fn mxid(value: &str) -> Option<String> {
+    let trimmed = value.trim();
+    (trimmed.starts_with('@')
+        && trimmed.contains(':')
+        && !trimmed.contains(char::is_whitespace)
+        && trimmed.len() > 3)
+        .then(|| trimmed.to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::matrix_identity;
+
+    #[test]
+    fn matrix_identity_takes_the_mxid_from_sub() {
+        let identity = matrix_identity(
+            "matrix",
+            &json!({ "sub": "@ana:example.org", "name": "Ana" }),
+        )
+        .unwrap();
+        assert_eq!(identity.subject, "@ana:example.org");
+        assert_eq!(identity.handle.as_deref(), Some("@ana:example.org"));
+        assert_eq!(identity.display_name.as_deref(), Some("Ana"));
+    }
+
+    #[test]
+    fn matrix_identity_prefers_an_mxid_in_preferred_username() {
+        // Some homeservers put the MXID in `preferred_username` and a UUID in
+        // `sub`; the handle must still be the MXID, the subject still `sub`.
+        let identity = matrix_identity(
+            "matrix",
+            &json!({ "sub": "1f0c", "preferred_username": "@ana:example.org" }),
+        )
+        .unwrap();
+        assert_eq!(identity.subject, "1f0c");
+        assert_eq!(identity.handle.as_deref(), Some("@ana:example.org"));
+        assert_eq!(
+            identity.display_name.as_deref(),
+            Some("@ana:example.org"),
+            "a display name falls back to the handle rather than a bare subject"
+        );
+    }
+
+    #[test]
+    fn matrix_identity_never_shows_a_bare_localpart_as_a_handle() {
+        let identity = matrix_identity(
+            "matrix",
+            &json!({ "sub": "1f0c", "preferred_username": "ana" }),
+        )
+        .unwrap();
+        assert_eq!(
+            identity.handle, None,
+            "a localpart does not identify a Matrix user across homeservers"
+        );
+        assert_eq!(identity.subject, "1f0c");
+    }
 }

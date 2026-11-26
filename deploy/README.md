@@ -158,6 +158,28 @@ client metadata at `/oauth/client-metadata.json`, and the redirect URIs in the
 config must match the public origin exactly. OIDC providers need their callback
 `.../api/v1/auth/callback/oidc/<id>` registered with the identity provider.
 
+Matrix login is an OIDC provider with `kind = "matrix"`: point it at a Matrix
+Authentication Service (or a homeserver that exposes OIDC) and register the
+callback `.../api/v1/auth/callback/oidc/matrix` with it.
+
+```toml
+[oidc.matrix]
+id = "matrix"
+name = "Matrix"
+issuer = "https://auth.example.org/"
+client_id = "smutje"
+client_secret = "…"
+redirect_uri = "https://your-host/api/v1/auth/callback/oidc/matrix"
+kind = "matrix"
+scopes = ["openid", "profile"]
+```
+
+The MXID from `sub` (or `preferred_username`) becomes the linked handle. A bare
+localpart is never shown, because `ana` on one homeserver is not `ana` on
+another; the default scopes omit `email`, which Matrix Authentication Service
+does not offer. The login screen lists every configured provider, so no client
+change is needed.
+
 Once real login works, unset `SMUTJE_DEV_TOKEN` so the static development token
 is rejected. Tokens are opaque; clients call `/api/v1/auth/refresh` to rotate.
 Revoking a device in `/api/v1/devices` also revokes its tokens. Allowlists for
