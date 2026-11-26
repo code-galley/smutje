@@ -245,6 +245,16 @@ impl AppState {
         };
         let auth_client =
             Arc::new(AuthClient::new(auth_config).context("building authentication client")?);
+        // An unset auth config is a valid server (the development bearer token
+        // still works), but it is a dead end for a human at the login screen:
+        // say so once, at startup, rather than leaving them to read the form.
+        if auth_client.config().providers().is_empty() && auth_client.config().atproto.is_none() {
+            tracing::warn!(
+                auth_config = ?settings.auth_config,
+                "no login providers configured: controllers can only use the development bearer \
+                 token. Set SMUTJE_AUTH_CONFIG, or run `make auth` for a local mock provider."
+            );
+        }
         let auth_svc = Arc::new(AuthService::new(store.clone(), cipher.clone(), &settings));
         let mock = match &settings.mock_script {
             Some(path) => Some(Arc::new(crate::mock::load_mock_provider(path)?)),

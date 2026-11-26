@@ -20,7 +20,7 @@
 SHELL := /bin/bash
 
 # One listener serves the API, the WebSocket and the embedded web UI.
-PORT ?= 8080
+PORT ?= 8002
 # Postgres for local runs. Kept off 5432 so a system or compose database can
 # keep running alongside.
 PG_PORT ?= 55432
@@ -112,6 +112,7 @@ db-down:
 run: server db
 	@mkdir -p $(DATA_DIR)
 	@echo "==> http://127.0.0.1:$(PORT)  (Ctrl-C stops the server; 'make db-down' stops the database)"
+	@echo "    no login providers: this target does not set SMUTJE_AUTH_CONFIG. Use 'make auth' for the mock OIDC/Matrix/AT Proto logins."
 	@DATABASE_URL="$(DATABASE_URL)" \
 	 SMUTJE_LISTEN="0.0.0.0:$(PORT)" \
 	 SMUTJE_DATA_DIR="$(DATA_DIR)" \

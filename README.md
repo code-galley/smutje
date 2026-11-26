@@ -249,7 +249,9 @@ make auth          # implies make server and make db; Ctrl-C stops the mock
 ```
 
 Open the printed URL and the login screen lists **Mock OIDC**, **Matrix** and the
-AT Protocol handle form (use `alice.test`). Every consent is auto-approved, so a
+AT Protocol handle form (use `alice.test`). A server started **without**
+`SMUTJE_AUTH_CONFIG` has no providers — the login screen says so, and the server
+logs the same at startup. Every consent is auto-approved, so a
 login completes without a real identity provider; the Matrix provider links
 handle `@alice:mock.local`, which is what `kind = "matrix"` normalises.
 
