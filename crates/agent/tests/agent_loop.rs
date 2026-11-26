@@ -450,7 +450,7 @@ async fn compaction_triggers_for_a_small_context_window() {
         supports_reasoning: false,
         cost: None,
     };
-    let provider = MockProvider::new(
+    let provider = std::sync::Arc::new(MockProvider::new(
         "mock",
         vec![model],
         vec![
@@ -465,9 +465,9 @@ async fn compaction_triggers_for_a_small_context_window() {
                 StreamEvent::Finish(FinishReason::Stop),
             ],
         ],
-    );
+    ));
     let mut registry = ProviderRegistry::new();
-    registry.register(Arc::new(provider));
+    registry.register(provider.clone());
 
     let runtime = AgentRuntime {
         providers: Arc::new(registry),
@@ -492,6 +492,17 @@ async fn compaction_triggers_for_a_small_context_window() {
         .await
         .unwrap();
     assert_eq!(result.text, "done");
+    // The summarisation call and the answering call must both ask the provider
+    // for the resolved id. A `provider/model` string sent verbatim is a 404 on
+    // every OpenAI-compatible endpoint, and it only surfaces once the context is
+    // long enough to compact (2026-11-26).
+    let requests = provider.requests();
+    assert_eq!(requests.len(), 2, "summarise, then answer");
+    assert_eq!(
+        requests[0].model, "mock-model",
+        "compaction must not send the provider/model reference"
+    );
+    assert_eq!(requests[1].model, "mock-model");
     let events = store.events.lock().await;
     assert!(
         events

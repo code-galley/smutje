@@ -198,7 +198,7 @@ impl AgentLoop {
             if budget.should_compact(&system, &messages) {
                 let (older, recent) = budget.split_for_compaction(&messages);
                 if !older.is_empty() {
-                    let text = summarize(provider.clone(), &qualified_model, older).await?;
+                    let text = summarize(provider.clone(), &model_info, older).await?;
                     let removed = u32::try_from(older.len()).unwrap_or(u32::MAX);
                     self.runtime
                         .store
@@ -799,11 +799,17 @@ async fn collect_turn(
 
 async fn summarize(
     provider: Arc<dyn Provider>,
-    model: &str,
+    model: &smutje_protocol::ModelInfo,
     messages: &[Message],
 ) -> Result<String> {
+    // The provider is asked with the **resolved** model id, never the
+    // `provider/model` reference. A qualified string reaches an OpenAI-
+    // compatible endpoint verbatim and it answers 404 `model
+    // "ollama/..." not found` — a failure that only shows up once the
+    // conversation is long enough to compact, which is why it looked like a
+    // per-message problem (2026-11-26).
     let request = ChatRequest {
-        model: model.to_string(),
+        model: model.id.clone(),
         system: Some(SUMMARY_PROMPT.to_string()),
         messages: vec![ChatMessage {
             role: ChatRole::User,
