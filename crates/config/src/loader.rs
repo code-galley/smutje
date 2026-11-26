@@ -31,6 +31,35 @@ pub enum ConfigError {
     Invalid { message: String },
 }
 
+/// Resolve the base directory that holds the global `opencode` directory.
+///
+/// OpenCode uses the XDG layout (`$XDG_CONFIG_HOME` or `$HOME/.config`) on
+/// every platform, so `dirs::config_dir()` alone is wrong: on macOS it would
+/// yield `~/Library/Application Support`, where no `opencode` directory lives.
+fn default_config_dir() -> Option<PathBuf> {
+    resolve_config_dir(
+        std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from),
+        dirs::home_dir(),
+        dirs::config_dir(),
+    )
+}
+
+/// Pure resolution used by [`default_config_dir`], kept separate for tests.
+///
+/// A relative `XDG_CONFIG_HOME` is ignored per the XDG specification.
+fn resolve_config_dir(
+    xdg_config_home: Option<PathBuf>,
+    home: Option<PathBuf>,
+    fallback: Option<PathBuf>,
+) -> Option<PathBuf> {
+    if let Some(dir) = xdg_config_home
+        && dir.is_absolute()
+    {
+        return Some(dir);
+    }
+    home.map(|dir| dir.join(".config")).or(fallback)
+}
+
 /// Loads configuration from global, project and environment layers.
 #[derive(Debug, Clone)]
 pub struct ConfigLoader {
@@ -46,7 +75,7 @@ impl ConfigLoader {
     pub fn new(cwd: impl Into<PathBuf>) -> Self {
         Self {
             cwd: cwd.into(),
-            config_dir: dirs::config_dir(),
+            config_dir: default_config_dir(),
             env: None,
         }
     }
@@ -458,4 +487,56 @@ fn read_instruction(path: &Path) -> Result<InstructionFile, ConfigError> {
 fn dedupe(paths: &mut Vec<PathBuf>) {
     let mut seen = BTreeSet::new();
     paths.retain(|path| seen.insert(path.clone()));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::resolve_config_dir;
+    use std::path::PathBuf;
+
+    #[test]
+    fn xdg_config_home_wins_when_absolute() {
+        assert_eq!(
+            resolve_config_dir(
+                Some(PathBuf::from("/xdg")),
+                Some(PathBuf::from("/home/u")),
+                Some(PathBuf::from("/Library/Application Support")),
+            ),
+            Some(PathBuf::from("/xdg"))
+        );
+    }
+
+    #[test]
+    fn relative_xdg_config_home_is_ignored() {
+        assert_eq!(
+            resolve_config_dir(
+                Some(PathBuf::from("relative/path")),
+                Some(PathBuf::from("/home/u")),
+                None,
+            ),
+            Some(PathBuf::from("/home/u/.config"))
+        );
+    }
+
+    /// On macOS `dirs::config_dir` yields `~/Library/Application Support`,
+    /// but OpenCode keeps its global config in `~/.config/opencode`.
+    #[test]
+    fn home_dot_config_beats_platform_fallback() {
+        assert_eq!(
+            resolve_config_dir(
+                None,
+                Some(PathBuf::from("/Users/u")),
+                Some(PathBuf::from("/Users/u/Library/Application Support")),
+            ),
+            Some(PathBuf::from("/Users/u/.config"))
+        );
+    }
+
+    #[test]
+    fn falls_back_to_platform_dir_without_home() {
+        assert_eq!(
+            resolve_config_dir(None, None, Some(PathBuf::from("/fallback"))),
+            Some(PathBuf::from("/fallback"))
+        );
+    }
 }

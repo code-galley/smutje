@@ -1,0 +1,145 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Smutje cooking animation</title>
+<script src="./_runtime/react.js"></script>
+<script src="./_runtime/react-dom.js"></script>
+<script src="./_runtime/support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;700&amp;display=swap">
+<style>
+body{margin:0}
+a{color:#14213D}a:hover{color:#B7410E}
+@keyframes smutje-toss{0%{transform:rotate(0deg)}8%{transform:rotate(6deg)}16%{transform:rotate(-14deg)}26%{transform:rotate(0deg)}74%{transform:rotate(0deg)}80%{transform:rotate(4deg)}88%{transform:rotate(0deg)}100%{transform:rotate(0deg)}}
+@keyframes smutje-flip{0%,14%{transform:translate(0px,0px) rotate(0deg) scale(1,1)}22%{transform:translate(-6px,-80px) rotate(-8deg) scale(1,0.4)}34%{transform:translate(-12px,-175px) rotate(-14deg) scale(1,-1)}46%{transform:translate(-14px,-205px) rotate(-10deg) scale(1,-0.3)}58%{transform:translate(-10px,-160px) rotate(-4deg) scale(1,0.6)}72%{transform:translate(-3px,-50px) rotate(0deg) scale(1,1)}78%{transform:translate(0px,0px) rotate(0deg) scale(1,1)}82%{transform:translate(0px,3px) rotate(0deg) scale(1.1,0.8)}88%,100%{transform:translate(0px,0px) rotate(0deg) scale(1,1)}}
+@keyframes smutje-steam{0%{opacity:0;transform:translateY(0px)}30%{opacity:0.8}100%{opacity:0;transform:translateY(-40px)}}
+@keyframes smutje-bob{0%,100%{transform:translateY(0px)}50%{transform:translateY(-4px)}}
+@keyframes smutje-look{0%,20%{transform:translate(0px,0px)}35%,55%{transform:translate(3px,-3px)}75%,100%{transform:translate(0px,0px)}}
+@keyframes smutje-dot{0%,100%{opacity:0.2}40%{opacity:1}}
+@keyframes smutje-pulse{0%,100%{opacity:1}50%{opacity:0.35}}
+@keyframes smutje-mini{0%,20%{transform:translateY(0px) scale(1,1)}50%{transform:translateY(-14px) scale(1,-1)}80%,100%{transform:translateY(0px) scale(1,1)}}
+.smutje-anim{animation-iteration-count:infinite !important}
+.smutje-idle .smutje-anim{animation-play-state:paused !important}
+@media (prefers-reduced-motion: reduce){.smutje-anim{animation:none !important}}
+</style>
+</helmet>
+<div class="{{rootClass}}" style="width: 1280px; height: 760px; box-sizing: border-box; padding: 56px; background: #F4F1EA; display: flex; align-items: center; gap: 72px; font-family: 'JetBrains Mono', monospace; color: #14213D">
+
+<div style="display: flex; flex-direction: column; align-items: center; gap: 20px">
+<svg width="520" height="600" viewBox="40 -80 460 560" role="img" aria-label="Smutje tossing a pancake in a pan while the harness is running">
+<defs>
+<clipPath id="cookBody"><rect x="118" y="268" width="164" height="186" rx="24"></rect></clipPath>
+</defs>
+
+<path class="smutje-anim" d="M392,330 q-8,-12 0,-24 q8,-12 0,-24" fill="none" stroke="#14213D" stroke-width="4" stroke-linecap="round" stroke-opacity="0.35" style="animation: smutje-steam 1.6s ease-out infinite"></path>
+<path class="smutje-anim" d="M412,326 q-8,-12 0,-24 q8,-12 0,-24" fill="none" stroke="#14213D" stroke-width="4" stroke-linecap="round" stroke-opacity="0.35" style="animation: smutje-steam 1.6s ease-out 0.5s infinite"></path>
+<path class="smutje-anim" d="M432,330 q-8,-12 0,-24 q8,-12 0,-24" fill="none" stroke="#14213D" stroke-width="4" stroke-linecap="round" stroke-opacity="0.35" style="animation: smutje-steam 1.6s ease-out 1s infinite"></path>
+
+<rect x="150" y="450" width="40" height="36" fill="#14213D"></rect>
+<rect x="210" y="450" width="40" height="36" fill="#14213D"></rect>
+<rect x="138" y="480" width="58" height="22" rx="10" fill="#14213D"></rect>
+<rect x="204" y="480" width="58" height="22" rx="10" fill="#14213D"></rect>
+<rect x="82" y="280" width="38" height="100" rx="16" fill="#FFFFFF" stroke="#14213D" stroke-width="6"></rect>
+<rect x="118" y="268" width="164" height="186" rx="24" fill="#FFFFFF"></rect>
+<g clip-path="url(#cookBody)">
+<line x1="110" y1="300" x2="290" y2="300" stroke="#14213D" stroke-width="12"></line>
+<line x1="110" y1="332" x2="290" y2="332" stroke="#14213D" stroke-width="12"></line>
+<line x1="110" y1="364" x2="290" y2="364" stroke="#14213D" stroke-width="12"></line>
+<line x1="110" y1="396" x2="290" y2="396" stroke="#14213D" stroke-width="12"></line>
+<line x1="110" y1="428" x2="290" y2="428" stroke="#14213D" stroke-width="12"></line>
+</g>
+<rect x="118" y="268" width="164" height="186" rx="24" fill="none" stroke="#14213D" stroke-width="6"></rect>
+<rect x="150" y="312" width="100" height="138" rx="10" fill="#F4F1EA" stroke="#14213D" stroke-width="5"></rect>
+<rect x="174" y="374" width="52" height="38" rx="6" fill="none" stroke="#14213D" stroke-width="4"></rect>
+<text x="200" y="400" text-anchor="middle" font-family="JetBrains Mono, monospace" font-weight="700" font-size="20" fill="{{accent}}">$_</text>
+<path d="M166,266 L234,266 L200,302 Z" fill="{{accent}}" stroke="#14213D" stroke-width="4" stroke-linejoin="round"></path>
+<rect x="82" y="370" width="38" height="32" rx="12" fill="#F2C8A0" stroke="#14213D" stroke-width="5"></rect>
+
+<g class="smutje-anim" style="transform-origin: 300px 286px; animation: smutje-toss 2s ease-in-out infinite">
+<rect x="282" y="280" width="38" height="86" rx="16" fill="#FFFFFF" stroke="#14213D" stroke-width="6"></rect>
+<ellipse cx="410" cy="366" rx="54" ry="15" fill="#2A3350" stroke="#14213D" stroke-width="6"></ellipse>
+<ellipse cx="410" cy="362" rx="42" ry="9" fill="#3B4566"></ellipse>
+<line x1="314" y1="374" x2="360" y2="368" stroke="#14213D" stroke-width="13" stroke-linecap="round"></line>
+<rect x="282" y="356" width="38" height="32" rx="12" fill="#F2C8A0" stroke="#14213D" stroke-width="5"></rect>
+</g>
+
+<g class="smutje-anim" style="transform-origin: 410px 356px; animation: smutje-flip 2s cubic-bezier(.45,.05,.55,.95) infinite">
+<ellipse cx="410" cy="358" rx="36" ry="9" fill="#C98A3D" stroke="#8A5A22" stroke-width="3"></ellipse>
+<ellipse cx="410" cy="354" rx="33" ry="6" fill="#F0C27A"></ellipse>
+<ellipse cx="400" cy="352" rx="9" ry="2.5" fill="#FFF3C4"></ellipse>
+</g>
+
+<g class="smutje-anim" style="animation: smutje-bob 1s ease-in-out infinite">
+<rect x="110" y="176" width="20" height="34" rx="8" fill="#F2C8A0" stroke="#14213D" stroke-width="5"></rect>
+<rect x="270" y="176" width="20" height="34" rx="8" fill="#F2C8A0" stroke="#14213D" stroke-width="5"></rect>
+<rect x="124" y="124" width="152" height="136" rx="30" fill="#F2C8A0" stroke="#14213D" stroke-width="6"></rect>
+<rect x="128" y="44" width="144" height="62" rx="26" fill="#FFFFFF" stroke="#14213D" stroke-width="6"></rect>
+<line x1="176" y1="62" x2="176" y2="98" stroke="#14213D" stroke-width="3" stroke-opacity="0.25" stroke-linecap="round"></line>
+<line x1="224" y1="62" x2="224" y2="98" stroke="#14213D" stroke-width="3" stroke-opacity="0.25" stroke-linecap="round"></line>
+<rect x="134" y="94" width="132" height="38" rx="8" fill="#FFFFFF" stroke="#14213D" stroke-width="6"></rect>
+<text x="200" y="121" text-anchor="middle" font-family="JetBrains Mono, monospace" font-weight="700" font-size="24" fill="{{accent}}">&gt;_</text>
+<g class="smutje-anim" style="animation: smutje-look 2s ease-in-out infinite">
+<path d="M151,188 Q163,174 175,188" fill="none" stroke="#14213D" stroke-width="6" stroke-linecap="round"></path>
+<path d="M225,188 Q237,174 249,188" fill="none" stroke="#14213D" stroke-width="6" stroke-linecap="round"></path>
+</g>
+<rect x="140" y="204" width="20" height="11" rx="5" fill="{{accent}}" fill-opacity="0.35"></rect>
+<rect x="240" y="204" width="20" height="11" rx="5" fill="{{accent}}" fill-opacity="0.35"></rect>
+<rect x="190" y="192" width="20" height="18" rx="8" fill="#E3A77F"></rect>
+<path d="M200,214 Q178,206 158,220 L162,230 Q182,228 200,222 Q218,228 238,230 L242,220 Q222,206 200,214 Z" fill="#14213D"></path>
+<path d="M184,238 Q200,250 216,238" fill="none" stroke="#14213D" stroke-width="5" stroke-linecap="round"></path>
+</g>
+</svg>
+<div aria-live="polite" style="display: flex; align-items: center; gap: 10px; font-size: 18px">
+<span class="smutje-anim" style="width: 10px; height: 10px; border-radius: 50%; background: {{dot}}; animation: smutje-pulse 1.2s ease-in-out infinite"></span>
+<span>{{status}}</span>
+<span class="smutje-anim" style="animation: smutje-dot 1.2s infinite; opacity: {{dotOpacity}}">.</span><span class="smutje-anim" style="margin-left: -10px; animation: smutje-dot 1.2s 0.2s infinite; opacity: {{dotOpacity}}">.</span><span class="smutje-anim" style="margin-left: -10px; animation: smutje-dot 1.2s 0.4s infinite; opacity: {{dotOpacity}}">.</span>
+</div>
+</div>
+
+<div style="display: flex; flex-direction: column; gap: 28px; width: 520px">
+<p style="margin: 0; font-size: 18px; font-weight: 700">Busy indicator · loops while the harness runs</p>
+<p style="margin: 0; font-size: 15px; line-height: 1.6; color: #3A4256">One loop is 2 seconds: a small dip, the toss, the pancake flips in the air, and he catches it with a little squash. Steam rises from the pan, his head bobs, and his eyes follow the pancake. It plays as long as a session is running and freezes in the resting pose when the agent goes idle. With reduced motion turned on, he stays still.</p>
+
+<div style="display: flex; flex-direction: column; gap: 12px">
+<p style="margin: 0; font-size: 11px; letter-spacing: 1px; color: #4A5368">COMPACT, FOR STATUS BAR AND CHAT</p>
+<div style="display: flex; align-items: center; gap: 12px; padding: 12px 16px; background: #14213D; border-radius: 10px; color: #F4F1EA; font-size: 14px">
+<svg width="44" height="44" viewBox="0 0 44 44" aria-hidden="true">
+<g class="smutje-anim" style="transform-origin: 22px 26px; animation: smutje-mini 1.4s ease-in-out infinite">
+<ellipse cx="22" cy="26" rx="10" ry="3" fill="#F0C27A" stroke="#C98A3D" stroke-width="1.5"></ellipse>
+</g>
+<ellipse cx="22" cy="32" rx="14" ry="4.5" fill="#3B4566" stroke="#F4F1EA" stroke-width="2"></ellipse>
+<line x1="36" y1="32" x2="43" y2="30" stroke="#F4F1EA" stroke-width="3" stroke-linecap="round"></line>
+</svg>
+<span>{{status}}</span>
+<span style="flex: 1"></span>
+<span style="color: #A9B3C7">turn 6 · 0:42</span>
+</div>
+</div>
+
+<div style="display: flex; flex-direction: column; gap: 8px; font-size: 13px; line-height: 1.6; color: #3A4256">
+<p style="margin: 0; font-size: 11px; letter-spacing: 1px; color: #4A5368">WHEN IT PLAYS</p>
+<p style="margin: 0">Running: from the first model call until the turn ends or waits for a permission answer. Waiting for you: he holds the pan still and looks at you. Idle: resting pose, no steam.</p>
+</div>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"accent":{"editor":"color","default":"#B7410E","options":["#B7410E","#D9622B","#8C2F0B"]},"running":{"editor":"boolean","default":true},"$preview":{"width":1280,"height":760}}'>
+class Component extends DCLogic {
+renderVals() {
+const running = this.props.running ?? true;
+return {
+accent: this.props.accent ?? '#B7410E',
+rootClass: running ? 'smutje-running' : 'smutje-idle',
+status: running ? 'Smutje is cooking' : 'Smutje is idle',
+dot: running ? '#2E8B57' : '#8E98AE',
+dotOpacity: running ? 1 : 0
+};
+}
+}
+</script>
+</body>
+</html>
