@@ -7,8 +7,8 @@ use eframe::CreationContext;
 use egui::{Context, Key, Modifiers};
 use poll_promise::Promise;
 use smutje_protocol::{
-    HealthResponse, MeResponse, Message, PermissionDecision, PostMessageResponse,
-    ProviderCredentialStatus, Session, SessionId, SessionStatus, UpdateSessionRequest,
+    HealthResponse, MeResponse, Message, PermissionDecision, PostMessageResponse, Session,
+    SessionId, SessionStatus, UpdateSessionRequest,
 };
 
 use crate::{
@@ -1262,6 +1262,12 @@ impl ClientApp {
             || self.settings_data.providers_pending.is_some()
             || self.settings_data.models_pending.is_some()
             || self.settings_data.devices_pending.is_some()
+            || self.settings_data.create_pending.is_some()
+            || !self.settings_data.update_pending.is_empty()
+            || !self.settings_data.delete_pending.is_empty()
+            || !self.settings_data.test_pending.is_empty()
+            || !self.settings_data.credential_pending.is_empty()
+            || !self.settings_data.credential_delete_pending.is_empty()
             || self.login.providers_pending.is_some()
             || self.login.start_pending.is_some()
             || self.login.exchange_pending.is_some()
@@ -1454,16 +1460,6 @@ impl ClientApp {
     #[must_use]
     pub fn models(&self) -> Option<&[smutje_protocol::ModelInfo]> {
         self.settings_data.models.as_deref()
-    }
-
-    /// Returns a credential status for the toast path.
-    #[must_use]
-    pub fn credential_status_label(status: &ProviderCredentialStatus) -> String {
-        if status.has_api_key {
-            "API key saved".to_owned()
-        } else {
-            "Base URL saved".to_owned()
-        }
     }
 
     /// Returns whether the persisted server URL is usable.

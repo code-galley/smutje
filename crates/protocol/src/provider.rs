@@ -81,6 +81,32 @@ impl TokenUsage {
     }
 }
 
+/// Wire protocol a provider speaks.
+///
+/// Two kinds cover every preset the server ships: the OpenAI-compatible family
+/// (OpenAI, OpenRouter, Groq, DeepSeek, Mistral, Ollama, LM Studio, vLLM, …) and
+/// Anthropic's own messages API. A user-defined provider must pick one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProviderApi {
+    /// `/v1/chat/completions` with a bearer token.
+    Openai,
+    /// Anthropic's `/v1/messages` with `x-api-key`.
+    Anthropic,
+}
+
+/// Who defined a provider.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProviderSource {
+    /// Defined by this user in Settings; editable and deletable by them.
+    User,
+    /// Present in the server's OpenCode configuration; server-managed.
+    Config,
+    /// Present because the server process has its API key in the environment.
+    Environment,
+}
+
 /// A provider as exposed by the server.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ProviderSummary {
@@ -90,6 +116,14 @@ pub struct ProviderSummary {
     pub name: String,
     /// Whether credentials or a base URL are configured.
     pub configured: bool,
+    /// Who defined it; only [`ProviderSource::User`] rows are editable here.
+    pub source: ProviderSource,
+    /// Wire protocol, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api: Option<ProviderApi>,
+    /// Base URL, when it differs from the preset's default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_url: Option<String>,
     /// Models this provider currently advertises.
     #[serde(default)]
     pub models: Vec<ModelInfo>,
@@ -99,6 +133,56 @@ pub struct ProviderSummary {
     /// that genuinely offers no models, and the difference is almost always a
     /// wrong base URL or a rejected key. Clients show this instead of an
     /// unexplained empty list.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+/// Request body for `POST /api/v1/providers`.
+///
+/// A user-defined provider is a name, a wire protocol and a base URL plus an
+/// optional key (a local Ollama or LM Studio needs none). The key is encrypted at
+/// rest and never returned.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CreateProviderRequest {
+    /// Stable id, lower-case letters, digits, `-`, `_` or `.`.
+    pub id: String,
+    /// Display name.
+    pub name: String,
+    /// Wire protocol the endpoint speaks.
+    pub api: ProviderApi,
+    /// Base URL of the API, for example `http://127.0.0.1:11434/v1`.
+    pub base_url: String,
+    /// API key; omitted for endpoints that need none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_key: Option<String>,
+}
+
+/// Request body for `PATCH /api/v1/providers/{provider_id}`.
+///
+/// Every field is optional and an absent field is left alone. An empty
+/// `api_key` clears a stored key; an absent one keeps it.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct UpdateProviderRequest {
+    /// New display name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// New base URL.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_url: Option<String>,
+    /// New key; empty clears it, absent keeps the stored one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_key: Option<String>,
+}
+
+/// Response of `POST /api/v1/providers/{provider_id}/test`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProviderTestResponse {
+    /// Whether the endpoint answered `models` successfully.
+    pub ok: bool,
+    /// Models the endpoint advertised.
+    #[serde(default)]
+    pub models: u32,
+    /// Why it failed, verbatim, when `ok` is false.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
 }

@@ -10,17 +10,18 @@ use reqwest::{RequestBuilder, Response, StatusCode};
 use serde::{Serialize, de::DeserializeOwned};
 use smutje_protocol::{
     AtProtoLoginStartRequest, AuthExchangeRequest, AuthSessionResponse, CompletionResponse,
-    CreateProjectRequest, CreateSessionRequest, CreateTerminalRequest, DeviceId, DeviceList,
-    DiagnosticsRequest, DiagnosticsResponse, ErrorResponse, FileTree, FormatRequest,
-    FormatResponse, HealthResponse, HoverResponse, ListMessagesQuery, ListSessionsQuery,
-    LocationsResponse, LoginProviderList, LoginStartResponse, LspPositionRequest, McpServerList,
-    McpServerSummary, MeResponse, Message, MessageList, ModelList, OidcLoginStartRequest,
-    PermissionDecision, PermissionResponseRequest, PostMessageRequest, PostMessageResponse,
-    Project, ProjectId, ProjectList, ProviderCredentialStatus, ProviderList, ProviderSummary,
+    CreateProjectRequest, CreateProviderRequest, CreateSessionRequest, CreateTerminalRequest,
+    DeviceId, DeviceList, DiagnosticsRequest, DiagnosticsResponse, ErrorResponse, FileTree,
+    FormatRequest, FormatResponse, HealthResponse, HoverResponse, ListMessagesQuery,
+    ListSessionsQuery, LocationsResponse, LoginProviderList, LoginStartResponse,
+    LspPositionRequest, McpServerList, McpServerSummary, MeResponse, Message, MessageList,
+    ModelList, OidcLoginStartRequest, PermissionDecision, PermissionResponseRequest,
+    PostMessageRequest, PostMessageResponse, Project, ProjectId, ProjectList,
+    ProviderCredentialStatus, ProviderList, ProviderSummary, ProviderTestResponse,
     ReadFileResponse, RenameRequest, Session, SessionId, SessionList, SyncCheckpointRequest,
     SyncCheckpointResponse, SyncDiffResponse, SyncStatus, TerminalId, TerminalInfo,
-    UpdateProviderCredentialRequest, UpdateSessionRequest, WorkspaceEditResponse, WriteFileRequest,
-    WriteFileResponse,
+    UpdateProviderCredentialRequest, UpdateProviderRequest, UpdateSessionRequest,
+    WorkspaceEditResponse, WriteFileRequest, WriteFileResponse,
 };
 
 /// Base URL used when the user has not configured one.
@@ -78,6 +79,12 @@ impl ApiError {
     #[must_use]
     pub fn is_unauthorized(&self) -> bool {
         self.status == Some(StatusCode::UNAUTHORIZED.as_u16())
+    }
+
+    /// Whether the server says the addressed resource does not exist.
+    #[must_use]
+    pub fn is_not_found(&self) -> bool {
+        self.status == Some(StatusCode::NOT_FOUND.as_u16())
     }
 }
 
@@ -696,36 +703,65 @@ impl Api {
         Ok(list.items)
     }
 
+    /// `POST /api/v1/providers`
+    ///
+    /// The protocol request omits `api_key` when it is `None`, so an endpoint
+    /// that needs no key (Ollama, LM Studio) sends no key field at all.
+    pub async fn create_provider(
+        &self,
+        request: &CreateProviderRequest,
+    ) -> ApiResult<ProviderSummary> {
+        self.post_json("/api/v1/providers", request).await
+    }
+
+    /// `PATCH /api/v1/providers/{id}`
+    ///
+    /// An absent field is unchanged, so the protocol request's `Option`s are
+    /// what makes the key write-only: omitted keeps it, `Some("")` clears it.
+    pub async fn update_provider(
+        &self,
+        provider: &str,
+        request: &UpdateProviderRequest,
+    ) -> ApiResult<ProviderSummary> {
+        self.patch_json(&format!("/api/v1/providers/{provider}"), request)
+            .await
+    }
+
+    /// `DELETE /api/v1/providers/{id}`
+    pub async fn delete_provider(&self, provider: &str) -> ApiResult<()> {
+        self.delete(&format!("/api/v1/providers/{provider}")).await
+    }
+
+    /// `POST /api/v1/providers/{id}/test`
+    ///
+    /// No request body: the endpoint tests the provider the path names.
+    pub async fn test_provider(&self, provider: &str) -> ApiResult<ProviderTestResponse> {
+        let response = self
+            .auth(
+                self.http
+                    .post(self.path(&format!("/api/v1/providers/{provider}/test"))),
+            )
+            .send()
+            .await
+            .map_err(network)?;
+        decode(response).await
+    }
+
     /// `PUT /api/v1/providers/{id}/credentials`
-    pub async fn put_credentials(
+    ///
+    /// The per-user key and base-URL override for a provider the server
+    /// defines. Both fields are omitted when absent, which the endpoint reads
+    /// as "keep the stored value"; this route never renames or deletes a row.
+    pub async fn put_provider_credentials(
         &self,
         provider: &str,
         request: &UpdateProviderCredentialRequest,
     ) -> ApiResult<ProviderCredentialStatus> {
-        // The protocol request omits `None` on the wire. Send an explicit JSON
-        // null for an empty key instead of an empty secret, while omitting the
-        // base URL when it was not provided.
-        let mut body = serde_json::Map::new();
-        body.insert(
-            "api_key".to_owned(),
-            request
-                .api_key
-                .as_ref()
-                .map_or(serde_json::Value::Null, |key| {
-                    serde_json::Value::String(key.clone())
-                }),
-        );
-        if let Some(base_url) = &request.base_url {
-            body.insert(
-                "base_url".to_owned(),
-                serde_json::Value::String(base_url.clone()),
-            );
-        }
         let response = self
             .auth(
                 self.http
                     .put(self.path(&format!("/api/v1/providers/{provider}/credentials")))
-                    .json(&serde_json::Value::Object(body)),
+                    .json(request),
             )
             .send()
             .await
@@ -734,7 +770,10 @@ impl Api {
     }
 
     /// `DELETE /api/v1/providers/{id}/credentials`
-    pub async fn delete_credentials(&self, provider: &str) -> ApiResult<()> {
+    ///
+    /// Removes this user's stored key and base-URL override. The provider row
+    /// itself is untouched.
+    pub async fn delete_provider_credentials(&self, provider: &str) -> ApiResult<()> {
         self.delete(&format!("/api/v1/providers/{provider}/credentials"))
             .await
     }

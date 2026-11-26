@@ -19,6 +19,8 @@ mod reducer;
 mod router;
 mod state;
 mod task;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod test_server;
 mod theme;
 mod ui;
 mod ui_agent_chat;

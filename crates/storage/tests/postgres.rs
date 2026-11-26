@@ -933,3 +933,101 @@ async fn provider_credentials_allow_a_missing_api_key() {
             .unwrap()
     );
 }
+
+#[tokio::test]
+async fn user_provider_definitions_round_trip() {
+    use smutje_protocol::ProviderApi;
+    use smutje_storage::{
+        NewProviderDefinition, ProviderDefinitionRepository, ProviderSecretUpdate, SecretCipher,
+    };
+
+    let Some(harness) = harness().await else {
+        return;
+    };
+    let store = &harness.store;
+    let user = seed_user(store).await;
+    let cipher = SecretCipher::from_passphrase("test-encryption-key");
+    let secret = cipher.encrypt("sk-user-defined").unwrap();
+
+    let created = store
+        .create_user_provider_definition(
+            user,
+            NewProviderDefinition {
+                id: "openrouter".into(),
+                name: "OpenRouter".into(),
+                api: ProviderApi::Openai,
+                base_url: "http://127.0.0.1:9/v1".into(),
+            },
+            Some(&secret),
+        )
+        .await
+        .unwrap();
+    assert_eq!(created.id, "openrouter");
+    assert_eq!(created.name, "OpenRouter");
+    assert_eq!(created.api, ProviderApi::Openai);
+    assert_eq!(created.base_url, "http://127.0.0.1:9/v1");
+    assert!(created.has_secret);
+
+    let listed = store.list_user_provider_definitions(user).await.unwrap();
+    assert_eq!(listed, vec![created.clone()]);
+    assert_eq!(
+        store
+            .get_user_provider_definition(user, "openrouter")
+            .await
+            .unwrap(),
+        Some(created.clone())
+    );
+
+    // Updating the name and clearing the key.
+    let updated = store
+        .update_user_provider_definition(
+            user,
+            "openrouter",
+            Some("OpenRouter (renamed)"),
+            Some("http://127.0.0.1:8/v1"),
+            ProviderSecretUpdate::Clear,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(updated.name, "OpenRouter (renamed)");
+    assert_eq!(updated.base_url, "http://127.0.0.1:8/v1");
+    assert!(!updated.has_secret);
+
+    // Setting a new key flips `has_secret` back on.
+    let replacement = cipher.encrypt("sk-replacement").unwrap();
+    let updated = store
+        .update_user_provider_definition(
+            user,
+            "openrouter",
+            None,
+            None,
+            ProviderSecretUpdate::Replace(replacement),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(updated.has_secret);
+    assert_eq!(updated.name, "OpenRouter (renamed)");
+    assert_eq!(updated.base_url, "http://127.0.0.1:8/v1");
+
+    assert!(
+        store
+            .delete_user_provider_definition(user, "openrouter")
+            .await
+            .unwrap()
+    );
+    assert!(
+        store
+            .get_user_provider_definition(user, "openrouter")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        !store
+            .delete_user_provider_definition(user, "openrouter")
+            .await
+            .unwrap()
+    );
+}

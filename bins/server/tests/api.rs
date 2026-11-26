@@ -15,12 +15,12 @@ use serde_json::{Value, json};
 use smutje_agent::{Cancellation, PermissionBroker, PermissionRequest};
 use smutje_protocol::{
     DeviceCapabilities, Event, EventPayload, PermissionDecision, PermissionPrompt, Platform,
-    ProjectId, SessionId, SessionStatus, UserId,
+    ProjectId, ProviderApi, SessionId, SessionStatus, UserId,
 };
 use smutje_server::{Settings, build_app, state::AppState, turn};
 use smutje_storage::{
-    DeviceRepository, EventRepository, NewDevice, NewProject, NewSession, PgStore,
-    ProjectRepository, SessionRepository, UserRepository,
+    DeviceRepository, EventRepository, NewDevice, NewProject, NewProviderDefinition, NewSession,
+    PgStore, ProjectRepository, ProviderDefinitionRepository, SessionRepository, UserRepository,
 };
 use std::{sync::Arc, time::Duration};
 use testcontainers::ContainerAsync;
@@ -2083,6 +2083,356 @@ async fn provider_credentials_accept_an_empty_api_key() {
         None,
     )
     .await;
+}
+
+#[tokio::test]
+async fn user_provider_lifecycle() {
+    let Some(harness) = harness().await else {
+        return;
+    };
+    let app = &harness.app;
+
+    let (status, created) = call(
+        app,
+        Method::POST,
+        "/api/v1/providers",
+        Some(TOKEN),
+        Some(json!({
+            "id": "test-acme",
+            "name": "Acme",
+            "api": "openai",
+            "base_url": "http://127.0.0.1:1/v1",
+            "api_key": "sk-acme"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    assert_eq!(created["id"], "test-acme");
+    assert_eq!(created["name"], "Acme");
+    assert_eq!(created["source"], "user");
+    assert_eq!(created["configured"], true);
+    assert_eq!(created["api"], "openai");
+    assert_eq!(created["base_url"], "http://127.0.0.1:1/v1");
+    assert_eq!(created["models"], json!([]));
+
+    let (status, providers) = call(app, Method::GET, "/api/v1/providers", Some(TOKEN), None).await;
+    assert_eq!(status, StatusCode::OK);
+    let listed = providers["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|provider| provider["id"] == "test-acme")
+        .expect("the created provider must be listed");
+    assert_eq!(listed["source"], "user");
+    assert_eq!(listed["configured"], true);
+    assert_eq!(listed["api"], "openai");
+    assert_eq!(listed["base_url"], "http://127.0.0.1:1/v1");
+
+    // A second definition of the same id is a conflict.
+    let (status, body) = call(
+        app,
+        Method::POST,
+        "/api/v1/providers",
+        Some(TOKEN),
+        Some(json!({
+            "id": "test-acme",
+            "name": "Acme again",
+            "api": "openai",
+            "base_url": "http://127.0.0.1:1/v1"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+
+    // Renaming and clearing the key.
+    let (status, updated) = call(
+        app,
+        Method::PATCH,
+        "/api/v1/providers/test-acme",
+        Some(TOKEN),
+        Some(json!({ "name": "Acme Renamed", "api_key": "" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{updated}");
+    assert_eq!(updated["has_api_key"], false);
+
+    let (status, providers) = call(app, Method::GET, "/api/v1/providers", Some(TOKEN), None).await;
+    assert_eq!(status, StatusCode::OK);
+    let renamed = providers["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|provider| provider["id"] == "test-acme")
+        .expect("the renamed provider must still be listed");
+    assert_eq!(renamed["name"], "Acme Renamed");
+
+    // A server-managed preset cannot be edited here.
+    let (status, body) = call(
+        app,
+        Method::PATCH,
+        "/api/v1/providers/openai",
+        Some(TOKEN),
+        Some(json!({ "name": "Hijacked" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(
+        body["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("server-managed")),
+        "unexpected error body: {body}"
+    );
+
+    let (status, body) = call(
+        app,
+        Method::DELETE,
+        "/api/v1/providers/openai",
+        Some(TOKEN),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+
+    let (status, _) = call(
+        app,
+        Method::DELETE,
+        "/api/v1/providers/test-acme",
+        Some(TOKEN),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    let (status, providers) = call(app, Method::GET, "/api/v1/providers", Some(TOKEN), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        providers["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|provider| provider["id"] != "test-acme"),
+        "a deleted definition must disappear: {providers}"
+    );
+}
+
+#[tokio::test]
+async fn user_provider_test_reports_an_unreachable_endpoint() {
+    let Some(harness) = harness().await else {
+        return;
+    };
+    let app = &harness.app;
+
+    let (status, created) = call(
+        app,
+        Method::POST,
+        "/api/v1/providers",
+        Some(TOKEN),
+        Some(json!({
+            "id": "test-openrouter",
+            "name": "Test OpenRouter",
+            "api": "openai",
+            "base_url": "http://127.0.0.1:1/v1",
+            "api_key": "sk-or-test"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+
+    let (status, tested) = call(
+        app,
+        Method::POST,
+        "/api/v1/providers/test-openrouter/test",
+        Some(TOKEN),
+        None,
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "a provider failure must not be a 500: {tested}"
+    );
+    assert_eq!(tested["ok"], false, "{tested}");
+    assert_eq!(tested["models"], 0);
+    assert!(
+        tested["error"]
+            .as_str()
+            .is_some_and(|error| !error.is_empty()),
+        "the failure must carry a reason: {tested}"
+    );
+
+    let _ = call(
+        app,
+        Method::DELETE,
+        "/api/v1/providers/test-openrouter",
+        Some(TOKEN),
+        None,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn user_providers_are_scoped_to_their_owner() {
+    let Some(harness) = harness().await else {
+        return;
+    };
+    let app = &harness.app;
+
+    let other = harness
+        .store
+        .upsert_user(UserId::from_uuid(uuid::Uuid::new_v4()), "provider-owner")
+        .await
+        .unwrap();
+    harness
+        .store
+        .create_user_provider_definition(
+            other.id,
+            NewProviderDefinition {
+                id: "test-other-private".into(),
+                name: "Other User Provider".into(),
+                api: ProviderApi::Openai,
+                base_url: "http://127.0.0.1:1/v1".into(),
+            },
+            None,
+        )
+        .await
+        .unwrap();
+
+    let (status, providers) = call(app, Method::GET, "/api/v1/providers", Some(TOKEN), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        providers["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|provider| provider["id"] != "test-other-private"),
+        "another user's definition must not be visible: {providers}"
+    );
+
+    let (status, body) = call(
+        app,
+        Method::PATCH,
+        "/api/v1/providers/test-other-private",
+        Some(TOKEN),
+        Some(json!({ "name": "Stolen" })),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::BAD_REQUEST,
+        "another user's definition must not be editable: {body}"
+    );
+
+    let (status, _) = call(
+        app,
+        Method::DELETE,
+        "/api/v1/providers/test-other-private",
+        Some(TOKEN),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    assert!(
+        harness
+            .store
+            .get_user_provider_definition(other.id, "test-other-private")
+            .await
+            .unwrap()
+            .is_some(),
+        "a rejected delete must not remove the owner's definition"
+    );
+
+    let (status, created) = call(
+        app,
+        Method::POST,
+        "/api/v1/providers",
+        Some(TOKEN),
+        Some(json!({
+            "id": "test-mine",
+            "name": "Mine",
+            "api": "openai",
+            "base_url": "http://127.0.0.1:1/v1"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let other_definitions = harness
+        .store
+        .list_user_provider_definitions(other.id)
+        .await
+        .unwrap();
+    assert!(
+        other_definitions
+            .iter()
+            .all(|definition| definition.id != "test-mine"),
+        "the dev user's definition must not leak to another user: {other_definitions:?}"
+    );
+
+    let _ = call(
+        app,
+        Method::DELETE,
+        "/api/v1/providers/test-mine",
+        Some(TOKEN),
+        None,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn user_provider_validation_rejects_bad_input() {
+    let Some(harness) = harness().await else {
+        return;
+    };
+    let app = &harness.app;
+
+    for id in ["Bad_ID", "-leading", "with space", ""] {
+        let (status, body) = call(
+            app,
+            Method::POST,
+            "/api/v1/providers",
+            Some(TOKEN),
+            Some(json!({
+                "id": id,
+                "name": "Invalid",
+                "api": "openai",
+                "base_url": "http://127.0.0.1:1/v1"
+            })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "id {id:?}: {body}");
+    }
+
+    for base_url in ["", "not a url", "ftp://example.com/v1", "http://"] {
+        let (status, body) = call(
+            app,
+            Method::POST,
+            "/api/v1/providers",
+            Some(TOKEN),
+            Some(json!({
+                "id": "test-bad-url",
+                "name": "Bad URL",
+                "api": "openai",
+                "base_url": base_url
+            })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "url {base_url:?}: {body}");
+    }
+
+    let (status, body) = call(
+        app,
+        Method::POST,
+        "/api/v1/providers",
+        Some(TOKEN),
+        Some(json!({
+            "id": "test-empty-name",
+            "name": "   ",
+            "api": "openai",
+            "base_url": "http://127.0.0.1:1/v1"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
 }
 
 /// Creates a project through the API and, when given, writes its

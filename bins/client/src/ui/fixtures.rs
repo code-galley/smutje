@@ -15,9 +15,9 @@ use chrono::{Duration, Utc};
 use smutje_protocol::{
     Author, Device, DeviceCapabilities, DeviceId, EventPayload, ExecutorState, ExecutorStatus,
     MeResponse, Message, MessageId, MessageRole, ModelInfo, Part, PartId, PermissionDecision,
-    PermissionPrompt, Platform, Project, ProjectId, Session, SessionId, SessionStatus, SyncChange,
-    SyncChangeStatus, SyncCheckpointResponse, SyncDiffResponse, SyncFileDiff, SyncStatus,
-    TokenUsage, User, UserId,
+    PermissionPrompt, Platform, Project, ProjectId, ProviderApi, ProviderSource, ProviderSummary,
+    Session, SessionId, SessionStatus, SyncChange, SyncChangeStatus, SyncCheckpointResponse,
+    SyncDiffResponse, SyncFileDiff, SyncStatus, TokenUsage, User, UserId,
 };
 
 /// One hunk with one deletion and one addition, so the diff rows a running
@@ -87,6 +87,19 @@ pub fn settings() -> Fixture {
     Fixture {
         name: "settings",
         seed: seed_settings,
+    }
+}
+
+/// Settings open on Providers, with one row from each source.
+///
+/// The three rows are the three words the list must say: the user's own
+/// provider (editable), one from the server's config, and one from the server's
+/// environment. The config row carries a listing error and no models, so a
+/// frame that prints "0 models" over a failure is visible in the same capture.
+pub fn provider_settings() -> Fixture {
+    Fixture {
+        name: "provider_settings",
+        seed: seed_provider_settings,
     }
 }
 
@@ -275,6 +288,63 @@ fn seed_settings(app: &mut ClientApp) {
     seed_empty(app);
     app.settings_data.category = SettingsCategory::Account;
     app.settings_data.search.clear();
+}
+
+/// One model a provider advertises, for a row that listed successfully.
+fn provider_model(provider: &str, id: &str, name: &str) -> ModelInfo {
+    ModelInfo {
+        provider: provider.to_owned(),
+        id: id.to_owned(),
+        name: name.to_owned(),
+        context_window: 128_000,
+        max_output_tokens: 8_192,
+        supports_tools: true,
+        supports_reasoning: false,
+        cost: None,
+    }
+}
+
+/// Seeds [`seed_settings`] on Providers with one row per source.
+fn seed_provider_settings(app: &mut ClientApp) {
+    seed_settings(app);
+    app.settings_data.category = SettingsCategory::Providers;
+    app.settings_data.providers = Some(vec![
+        // The user's own row: a local endpoint with no key. `configured` is
+        // true because the base URL is the configuration, and the row is the
+        // only one with edit and delete.
+        ProviderSummary {
+            id: "local-llama".to_owned(),
+            name: "Local llama".to_owned(),
+            configured: true,
+            source: ProviderSource::User,
+            api: Some(ProviderApi::Openai),
+            base_url: Some("http://127.0.0.1:11434/v1".to_owned()),
+            models: vec![provider_model("local-llama", "qwen-coder", "Qwen Coder")],
+            error: None,
+        },
+        // From the server's OpenCode config, and its key was rejected.
+        ProviderSummary {
+            id: "anthropic".to_owned(),
+            name: "Anthropic".to_owned(),
+            configured: true,
+            source: ProviderSource::Config,
+            api: Some(ProviderApi::Anthropic),
+            base_url: None,
+            models: Vec::new(),
+            error: Some("401 Unauthorized: invalid x-api-key".to_owned()),
+        },
+        // From the server's environment.
+        ProviderSummary {
+            id: "openai".to_owned(),
+            name: "OpenAI".to_owned(),
+            configured: true,
+            source: ProviderSource::Environment,
+            api: Some(ProviderApi::Openai),
+            base_url: None,
+            models: vec![provider_model("openai", "gpt-5", "GPT-5")],
+            error: None,
+        },
+    ]);
 }
 
 /// Seeds [`seed_empty`] plus one project and one session.
@@ -969,8 +1039,8 @@ mod tests {
     use super::{
         checkpointed, compacted, diff_card, empty, focus_after_model_switch, focus_populated,
         focus_sparse, idle_finished, long_transcript, mid_stream, orphan_result,
-        permission_pending, permission_resolved, populate_phone_session, projects, queued_message,
-        settings, two_session_apps,
+        permission_pending, permission_resolved, populate_phone_session, projects,
+        provider_settings, queued_message, settings, two_session_apps,
     };
 
     /// Every fixture builds a shell the app believes is signed in, so no screen
@@ -980,6 +1050,7 @@ mod tests {
         for fixture in [
             empty(),
             settings(),
+            provider_settings(),
             projects(),
             mid_stream(),
             permission_pending(),

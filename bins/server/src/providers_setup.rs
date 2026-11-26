@@ -6,13 +6,16 @@ use std::{collections::BTreeMap, sync::Arc};
 
 use anyhow::{Context, Result};
 use smutje_config::{LoadedConfig, ModelConfig, ProviderConfig};
-use smutje_protocol::{ModelCost, ModelInfo, UserId};
+use smutje_protocol::{ModelCost, ModelInfo, ProviderApi, UserId};
 use smutje_providers::{
     AnthropicConfig, AnthropicProvider, AuthStyle, MockProvider, OpenAiCompatConfig,
     OpenAiCompatibleProvider, Provider, ProviderRegistry, azure, deepseek, gemini, groq, mistral,
     ollama, openai, openrouter, xai,
 };
-use smutje_storage::{PgStore, ProviderCredentialRepository, SecretCipher};
+use smutje_storage::{
+    PgStore, ProviderCredentialRepository, ProviderDefinition, ProviderDefinitionRepository,
+    SecretCipher,
+};
 
 /// Builds the registry for one request/turn.
 pub async fn build_registry(
@@ -85,12 +88,25 @@ pub async fn build_registry(
         registry.register(Arc::new(azure(key, endpoint)));
     }
 
+    // The user's own definitions are known before the preset credentials so the
+    // latter loop can leave their rows to the definition constructor below.
+    let definitions = store
+        .list_user_provider_definitions(user)
+        .await
+        .context("listing user provider definitions")?;
+
     // Stored credentials take precedence over the environment.
     let summaries = store
         .list_provider_credentials(user)
         .await
         .context("listing provider credentials")?;
     for summary in summaries {
+        if definitions
+            .iter()
+            .any(|definition| definition.id == summary.provider_id)
+        {
+            continue;
+        }
         let Some(credential) = store
             .get_provider_credential(user, &summary.provider_id, cipher)
             .await
@@ -125,6 +141,25 @@ pub async fn build_registry(
         }
     }
 
+    // User-defined providers win over every server-managed source for that
+    // user: they chose them explicitly in Settings, and a definition may shadow
+    // a preset with the same id.
+    for definition in definitions {
+        let credential = store
+            .get_provider_credential(user, &definition.id, cipher)
+            .await
+            .with_context(|| format!("loading user provider {}", definition.id))?;
+        let api_key = credential.and_then(|credential| credential.api_key);
+        match provider_from_definition(&definition, api_key) {
+            Ok(provider) => registry.register(provider),
+            Err(error) => tracing::warn!(
+                provider = %definition.id,
+                %error,
+                "skipping invalid user-defined provider"
+            ),
+        }
+    }
+
     if registry.providers().is_empty() {
         tracing::warn!(
             "no model provider configured; set OPENAI_API_KEY, ANTHROPIC_API_KEY, \
@@ -132,6 +167,107 @@ pub async fn build_registry(
         );
     }
     Ok(registry)
+}
+
+/// Builds one provider by id, for the test endpoint.
+///
+/// Precedence matches [`build_registry`]: a user definition, then an OpenCode
+/// config entry, then a stored credential or environment key for a preset.
+pub async fn build_provider(
+    config: &LoadedConfig,
+    store: &PgStore,
+    cipher: &SecretCipher,
+    user: UserId,
+    provider_id: &str,
+) -> Result<Option<Arc<dyn Provider>>> {
+    if let Some(definition) = store
+        .get_user_provider_definition(user, provider_id)
+        .await
+        .context("loading user provider definition")?
+    {
+        let credential = store
+            .get_provider_credential(user, provider_id, cipher)
+            .await
+            .context("loading user provider secret")?;
+        let api_key = credential.and_then(|credential| credential.api_key);
+        return provider_from_definition(&definition, api_key).map(Some);
+    }
+
+    if let Some(provider_config) = config.config.provider.get(provider_id)
+        && let Some(provider) = provider_from_opencode(provider_id, provider_config)?
+    {
+        return Ok(Some(provider));
+    }
+
+    let credential = store
+        .get_provider_credential(user, provider_id, cipher)
+        .await
+        .context("loading provider credential")?;
+    let api_key = credential
+        .as_ref()
+        .and_then(|credential| credential.api_key.clone())
+        .or_else(|| env_for_provider(provider_id));
+    let base_url = credential.and_then(|credential| credential.base_url);
+    Ok(provider_from_id(provider_id, api_key, base_url, Vec::new()))
+}
+
+fn provider_from_definition(
+    definition: &ProviderDefinition,
+    api_key: Option<String>,
+) -> Result<Arc<dyn Provider>> {
+    let provider: Arc<dyn Provider> = match definition.api {
+        ProviderApi::Openai => {
+            let auth = if api_key.is_some() {
+                AuthStyle::Bearer
+            } else {
+                AuthStyle::None
+            };
+            Arc::new(openai_compatible(
+                &definition.id,
+                &definition.name,
+                definition.base_url.clone(),
+                api_key,
+                auth,
+                Vec::new(),
+                BTreeMap::new(),
+            )?)
+        }
+        ProviderApi::Anthropic => Arc::new(
+            AnthropicProvider::new(AnthropicConfig {
+                // Anthropic requires a key. Allow an empty one so the provider
+                // still exists and the test endpoint can report the 401.
+                api_key: api_key.unwrap_or_default(),
+                base_url: definition.base_url.clone(),
+                version: "2023-06-01".to_string(),
+                models: Vec::new(),
+            })
+            .context("creating user-defined Anthropic provider")?,
+        ),
+    };
+    Ok(provider)
+}
+
+/// Whether an environment variable configures this preset's credentials.
+pub(crate) fn provider_has_environment(provider_id: &str) -> bool {
+    env_for_provider(provider_id).is_some()
+        || match provider_id {
+            "openai" => env("SMUTJE_OPENAI_BASE_URL").is_some(),
+            "anthropic" => env("SMUTJE_ANTHROPIC_BASE_URL").is_some(),
+            "ollama" => env("SMUTJE_OLLAMA_BASE_URL").is_some() || env("OLLAMA_BASE_URL").is_some(),
+            "azure" => env("AZURE_OPENAI_ENDPOINT").is_some(),
+            _ => false,
+        }
+}
+
+/// The base URL an environment variable gives a preset, when any.
+pub(crate) fn environment_base_url(provider_id: &str) -> Option<String> {
+    match provider_id {
+        "openai" => env("SMUTJE_OPENAI_BASE_URL"),
+        "anthropic" => env("SMUTJE_ANTHROPIC_BASE_URL"),
+        "ollama" => env("SMUTJE_OLLAMA_BASE_URL").or_else(|| env("OLLAMA_BASE_URL")),
+        "azure" => env("AZURE_OPENAI_ENDPOINT"),
+        _ => None,
+    }
 }
 
 fn env_for_provider(provider_id: &str) -> Option<String> {

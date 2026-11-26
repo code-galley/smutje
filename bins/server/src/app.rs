@@ -4,7 +4,7 @@
 use axum::http::HeaderValue;
 use axum::{
     Router, middleware,
-    routing::{get, post, put},
+    routing::{get, patch, post, put},
 };
 use tower_http::{
     cors::{Any, CorsLayer},
@@ -172,7 +172,18 @@ pub fn build_app(state: AppState) -> Router {
             "/api/v1/projects/{project_id}/lsp/diagnostics",
             post(routes::editor::diagnostics),
         )
-        .route("/api/v1/providers", get(routes::providers::list))
+        .route(
+            "/api/v1/providers",
+            get(routes::providers::list).post(routes::providers::create),
+        )
+        .route(
+            "/api/v1/providers/{provider_id}",
+            patch(routes::providers::update).delete(routes::providers::delete),
+        )
+        .route(
+            "/api/v1/providers/{provider_id}/test",
+            post(routes::providers::test_provider),
+        )
         .route(
             "/api/v1/providers/{provider_id}/credentials",
             put(routes::providers::put_credentials).delete(routes::providers::delete_credentials),

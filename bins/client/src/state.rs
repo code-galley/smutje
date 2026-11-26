@@ -9,10 +9,12 @@ use poll_promise::Promise;
 use serde::{Deserialize, Serialize};
 use smutje_editor::{EditorStore, LineHighlights, VimEditor};
 use smutje_protocol::{
-    AuthSessionResponse, CodeLocation, CompletionItem, Device, DeviceId, EditorDiagnostic,
-    FileTree, LoginProviderInfo, LoginStartResponse, McpServerSummary, ModelInfo, Project,
-    ProjectId, ProviderCredentialStatus, ProviderSummary, ReadFileResponse, Session, SessionId,
-    SyncCheckpointResponse, SyncDiffResponse, SyncStatus, TerminalId, TerminalInfo,
+    AuthSessionResponse, CodeLocation, CompletionItem, CreateProviderRequest, Device, DeviceId,
+    EditorDiagnostic, FileTree, LoginProviderInfo, LoginStartResponse, McpServerSummary, ModelInfo,
+    Project, ProjectId, ProviderApi, ProviderCredentialStatus, ProviderSummary,
+    ProviderTestResponse, ReadFileResponse, Session, SessionId, SyncCheckpointResponse,
+    SyncDiffResponse, SyncStatus, TerminalId, TerminalInfo, UpdateProviderCredentialRequest,
+    UpdateProviderRequest,
 };
 use smutje_terminal::TerminalScreen;
 
@@ -624,15 +626,183 @@ impl SettingsCategory {
     }
 }
 
-/// Editable credential form for one provider.
+/// The wire name of a provider's protocol, as the API spells it.
+#[must_use]
+pub const fn api_name(api: ProviderApi) -> &'static str {
+    match api {
+        ProviderApi::Openai => "openai",
+        ProviderApi::Anthropic => "anthropic",
+    }
+}
+
+/// The trimmed value, or `None` when it is blank.
+///
+/// The one place a text field becomes an optional request field, so "blank"
+/// means the same thing for a create and for a save.
+fn nonempty(value: &str) -> Option<String> {
+    let trimmed = value.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_owned())
+}
+
+/// The add-provider form.
+///
+/// Every field stays exactly as typed on a rejection, so the user can fix the
+/// one value the server refused instead of retyping the whole form.
+#[derive(Debug, Clone)]
+pub struct AddProviderForm {
+    /// Whether the form is open.
+    pub open: bool,
+    /// Stable provider id.
+    pub id: String,
+    /// Display name.
+    pub name: String,
+    /// Wire protocol the endpoint speaks.
+    pub api: ProviderApi,
+    /// Base URL of the API.
+    pub base_url: String,
+    /// API key; blank means the endpoint needs none.
+    pub api_key: String,
+    /// The last refusal, verbatim: a local rule's sentence or the server's own
+    /// message. `None` until a submit is refused.
+    pub error: Option<String>,
+}
+
+impl Default for AddProviderForm {
+    fn default() -> Self {
+        Self {
+            open: false,
+            id: String::new(),
+            name: String::new(),
+            // OpenAI-compatible is the larger family: Ollama, LM Studio, vLLM,
+            // OpenRouter and most gateways all speak it.
+            api: ProviderApi::Openai,
+            base_url: String::new(),
+            api_key: String::new(),
+            error: None,
+        }
+    }
+}
+
+impl AddProviderForm {
+    /// The `POST /api/v1/providers` body this form describes.
+    ///
+    /// Trimming and the "no key" case live here, not in the widget, so the
+    /// request shape can be asserted without a frame.
+    #[must_use]
+    pub fn request(&self) -> CreateProviderRequest {
+        CreateProviderRequest {
+            id: self.id.trim().to_owned(),
+            name: self.name.trim().to_owned(),
+            api: self.api,
+            base_url: self.base_url.trim().to_owned(),
+            api_key: nonempty(&self.api_key),
+        }
+    }
+}
+
+/// The edit form for one `source: "user"` provider.
+///
+/// The key field is write-only and two-state on its own: blank means "leave the
+/// stored key alone", anything else replaces it. Clearing a key is a separate,
+/// explicit action ([`EditProviderForm::clear_key_request`]), never an empty
+/// string smuggled through the field, so a blank form can never wipe a key the
+/// user never touched.
+#[derive(Debug, Clone, Default)]
+pub struct EditProviderForm {
+    /// Display name.
+    pub name: String,
+    /// Base URL.
+    pub base_url: String,
+    /// New key, still in the field. Never pre-filled from the server.
+    pub api_key: String,
+    /// Why the last save was refused, verbatim.
+    pub error: Option<String>,
+}
+
+impl EditProviderForm {
+    /// The `PATCH` body for a save.
+    ///
+    /// An untouched field is `None`, which serde omits: the server keeps the
+    /// stored key. A typed value replaces it.
+    #[must_use]
+    pub fn update_request(&self) -> UpdateProviderRequest {
+        UpdateProviderRequest {
+            name: Some(self.name.trim().to_owned()),
+            base_url: Some(self.base_url.trim().to_owned()),
+            api_key: nonempty(&self.api_key),
+        }
+    }
+
+    /// The `PATCH` body for the explicit "Clear key" action.
+    ///
+    /// An empty string, not an absent field: the contract reads `Some("")` as
+    /// "remove the stored key" and `None` as "leave it alone".
+    #[must_use]
+    pub fn clear_key_request() -> UpdateProviderRequest {
+        UpdateProviderRequest {
+            name: None,
+            base_url: None,
+            api_key: Some(String::new()),
+        }
+    }
+}
+
+/// The inline "Set key" form for a server-managed provider.
+///
+/// The server owns such a row's id, name and existence, but the key and the
+/// base-URL override are per user. Both fields are write-only on the wire: a
+/// blank field is `None` and serde omits it, which the credentials endpoint
+/// reads as "keep what is stored". Removing a stored key is therefore a
+/// separate, explicit action, never an empty field.
 #[derive(Debug, Clone, Default)]
 pub struct CredentialForm {
-    /// New API key; never pre-filled with the saved key.
+    /// New key, still in the field. Never pre-filled from the server.
     pub api_key: String,
-    /// Base URL override.
+    /// Optional base URL override for this user.
     pub base_url: String,
-    /// Whether the key is visible.
-    pub show_key: bool,
+    /// Why the last save was refused, verbatim.
+    pub error: Option<String>,
+}
+
+impl CredentialForm {
+    /// The `PUT /api/v1/providers/{id}/credentials` body this form describes.
+    ///
+    /// A blank key is `None`, which serde omits: the endpoint keeps the stored
+    /// key. Only `DELETE …/credentials` removes one.
+    #[must_use]
+    pub fn request(&self) -> UpdateProviderCredentialRequest {
+        UpdateProviderCredentialRequest {
+            api_key: nonempty(&self.api_key),
+            base_url: nonempty(&self.base_url),
+        }
+    }
+}
+
+/// The last connection test for one provider.
+///
+/// A failed test is an error, never a model count: `0 models` would claim the
+/// endpoint answered with an empty list when it did not answer at all.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProviderTest {
+    /// The endpoint listed its models.
+    Ok {
+        /// How many it advertised.
+        models: u32,
+    },
+    /// It did not; the text is the server's or transport's message, verbatim.
+    Failed {
+        /// Why it failed.
+        error: String,
+    },
+}
+
+/// Which write an in-flight provider update is, for the right success toast.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProviderUpdate {
+    /// A form save.
+    Edit,
+    /// The explicit "Clear key" action.
+    ClearKey,
 }
 
 /// Settings dialog state.
@@ -656,14 +826,30 @@ pub struct SettingsState {
     pub revoke_pending: HashMap<DeviceId, Promise<ApiResult<()>>>,
     /// Device awaiting revoke confirmation.
     pub revoke_confirm: Option<DeviceId>,
-    /// Credential forms keyed by provider id.
-    pub credential: HashMap<String, CredentialForm>,
-    /// Credential save requests in flight.
-    pub credential_pending: HashMap<String, Promise<ApiResult<ProviderCredentialStatus>>>,
-    /// Credential delete requests in flight.
+    /// The add-provider form and its last refusal.
+    pub add: AddProviderForm,
+    /// Add request in flight.
+    pub create_pending: Option<Promise<ApiResult<ProviderSummary>>>,
+    /// Open edit forms, keyed by provider id. Absent means collapsed.
+    pub edit: HashMap<String, EditProviderForm>,
+    /// Saves and key clears in flight, keyed by provider id.
+    pub update_pending: HashMap<String, (ProviderUpdate, Promise<ApiResult<ProviderSummary>>)>,
+    /// Provider delete requests in flight.
     pub delete_pending: HashMap<String, Promise<ApiResult<()>>>,
-    /// Provider awaiting credential deletion confirmation.
+    /// Provider awaiting the "this also deletes its stored key" confirmation.
     pub delete_confirm: Option<String>,
+    /// Connection tests in flight, keyed by provider id.
+    pub test_pending: HashMap<String, Promise<ApiResult<ProviderTestResponse>>>,
+    /// Last connection-test result, keyed by provider id.
+    pub test_results: HashMap<String, ProviderTest>,
+    /// Inline "Set key" forms for server-managed rows, keyed by provider id.
+    pub credential: HashMap<String, CredentialForm>,
+    /// Credential saves in flight, keyed by provider id.
+    pub credential_pending: HashMap<String, Promise<ApiResult<ProviderCredentialStatus>>>,
+    /// Credential deletes in flight, keyed by provider id.
+    pub credential_delete_pending: HashMap<String, Promise<ApiResult<()>>>,
+    /// Row whose stored-key removal is awaiting confirmation.
+    pub clear_credential_confirm: Option<String>,
     /// Filter text for the category list.
     pub search: String,
 }

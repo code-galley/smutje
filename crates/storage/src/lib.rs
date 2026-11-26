@@ -15,7 +15,7 @@ use async_trait::async_trait;
 
 use smutje_protocol::{
     Author, DeviceId, Event, EventId, EventPayload, Message, MessageId, MessageRole, Part, PartId,
-    Project, ProjectId, Session, SessionId, SessionStatus, User, UserId,
+    Project, ProjectId, ProviderApi, Session, SessionId, SessionStatus, User, UserId,
 };
 use sqlx::{
     PgPool, Row,
@@ -106,6 +106,98 @@ pub struct ProviderCredentialSummary {
     pub has_api_key: bool,
     /// Base URL override, when configured.
     pub base_url: Option<String>,
+}
+
+/// A provider the user defined themselves.
+///
+/// Unlike a credential override, this supplies the id, display name and wire
+/// protocol, so it can materialize a provider that has no server-side preset.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProviderDefinition {
+    /// Provider id.
+    pub id: String,
+    /// Human readable name.
+    pub name: String,
+    /// Wire protocol the endpoint speaks.
+    pub api: ProviderApi,
+    /// Base URL of the API.
+    pub base_url: String,
+    /// Whether an API key is stored. The key itself is never returned.
+    pub has_secret: bool,
+}
+
+/// Fields needed to create a user-defined provider.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewProviderDefinition {
+    /// Provider id.
+    pub id: String,
+    /// Human readable name.
+    pub name: String,
+    /// Wire protocol the endpoint speaks.
+    pub api: ProviderApi,
+    /// Base URL of the API.
+    pub base_url: String,
+}
+
+/// How an update changes the stored secret.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProviderSecretUpdate {
+    /// Leave the stored secret untouched.
+    Keep,
+    /// Replace it with new ciphertext, already encrypted by the caller.
+    Replace(Vec<u8>),
+    /// Remove the stored secret.
+    Clear,
+}
+
+/// User-defined provider persistence.
+///
+/// Secrets are encrypted by the caller with the server's [`SecretCipher`] and
+/// passed here as ciphertext; the repository never sees or returns plaintext.
+#[async_trait]
+pub trait ProviderDefinitionRepository: Send + Sync {
+    /// Lists the user's own provider definitions, sorted by provider id.
+    async fn list_user_provider_definitions(&self, user: UserId)
+    -> Result<Vec<ProviderDefinition>>;
+
+    /// Loads one user-defined provider, or `None` when the user has not
+    /// defined that id (a credential-only preset row does not count).
+    async fn get_user_provider_definition(
+        &self,
+        user: UserId,
+        provider_id: &str,
+    ) -> Result<Option<ProviderDefinition>>;
+
+    /// Creates a definition.
+    ///
+    /// An existing credential-only row for the same preset id is promoted to a
+    /// definition, keeping its secret when `secret_ciphertext` is `None`;
+    /// creating a second definition is rejected by the route before this runs.
+    async fn create_user_provider_definition(
+        &self,
+        user: UserId,
+        new: NewProviderDefinition,
+        secret_ciphertext: Option<&[u8]>,
+    ) -> Result<ProviderDefinition>;
+
+    /// Updates name, base URL and/or the secret of a definition. Returns
+    /// `None` when the user has no definition for `provider_id`.
+    async fn update_user_provider_definition(
+        &self,
+        user: UserId,
+        provider_id: &str,
+        name: Option<&str>,
+        base_url: Option<&str>,
+        secret: ProviderSecretUpdate,
+    ) -> Result<Option<ProviderDefinition>>;
+
+    /// Deletes a definition, returning whether one existed. A credential-only
+    /// preset row is never touched.
+    async fn delete_user_provider_definition(
+        &self,
+        user: UserId,
+        provider_id: &str,
+    ) -> Result<bool>;
 }
 
 /// Provider credential persistence, encrypted at rest with a [`SecretCipher`].
@@ -821,6 +913,133 @@ impl ProviderCredentialRepository for PgStore {
 }
 
 #[async_trait]
+impl ProviderDefinitionRepository for PgStore {
+    async fn list_user_provider_definitions(
+        &self,
+        user: UserId,
+    ) -> Result<Vec<ProviderDefinition>> {
+        let rows = sqlx::query(
+            "SELECT provider_id, name, api, base_url, \
+                    secret_ciphertext IS NOT NULL AS has_secret \
+             FROM provider_credentials \
+             WHERE user_id = $1 AND api IS NOT NULL \
+             ORDER BY provider_id ASC",
+        )
+        .bind(user.as_uuid())
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter().map(map_provider_definition).collect()
+    }
+
+    async fn get_user_provider_definition(
+        &self,
+        user: UserId,
+        provider_id: &str,
+    ) -> Result<Option<ProviderDefinition>> {
+        let row = sqlx::query(
+            "SELECT provider_id, name, api, base_url, \
+                    secret_ciphertext IS NOT NULL AS has_secret \
+             FROM provider_credentials \
+             WHERE user_id = $1 AND provider_id = $2 AND api IS NOT NULL",
+        )
+        .bind(user.as_uuid())
+        .bind(provider_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        row.as_ref().map(map_provider_definition).transpose()
+    }
+
+    async fn create_user_provider_definition(
+        &self,
+        user: UserId,
+        new: NewProviderDefinition,
+        secret_ciphertext: Option<&[u8]>,
+    ) -> Result<ProviderDefinition> {
+        // A user may shadow a preset id. If they already have a credential
+        // override row for it, promote that row instead of failing the primary
+        // key; an existing definition is rejected by the route first.
+        let row = sqlx::query(
+            "INSERT INTO provider_credentials \
+                 (user_id, provider_id, name, api, base_url, secret_ciphertext) \
+             VALUES ($1, $2, $3, $4, $5, $6) \
+             ON CONFLICT (user_id, provider_id) DO UPDATE SET \
+                 name = EXCLUDED.name, \
+                 api = EXCLUDED.api, \
+                 base_url = EXCLUDED.base_url, \
+                 secret_ciphertext = COALESCE( \
+                     EXCLUDED.secret_ciphertext, provider_credentials.secret_ciphertext \
+                 ), \
+                 updated_at = now() \
+             RETURNING provider_id, name, api, base_url, \
+                       secret_ciphertext IS NOT NULL AS has_secret",
+        )
+        .bind(user.as_uuid())
+        .bind(&new.id)
+        .bind(&new.name)
+        .bind(provider_api_to_str(new.api))
+        .bind(&new.base_url)
+        .bind(secret_ciphertext.map(<[u8]>::to_vec))
+        .fetch_one(&self.pool)
+        .await?;
+        map_provider_definition(&row)
+    }
+
+    async fn update_user_provider_definition(
+        &self,
+        user: UserId,
+        provider_id: &str,
+        name: Option<&str>,
+        base_url: Option<&str>,
+        secret: ProviderSecretUpdate,
+    ) -> Result<Option<ProviderDefinition>> {
+        let (clear_secret, new_secret) = match secret {
+            ProviderSecretUpdate::Keep => (false, None),
+            ProviderSecretUpdate::Replace(ciphertext) => (false, Some(ciphertext)),
+            ProviderSecretUpdate::Clear => (true, None),
+        };
+        let row = sqlx::query(
+            "UPDATE provider_credentials \
+             SET name = COALESCE($3, name), \
+                 base_url = COALESCE($4, base_url), \
+                 secret_ciphertext = CASE \
+                     WHEN $5 THEN NULL \
+                     WHEN $6::bytea IS NOT NULL THEN $6 \
+                     ELSE secret_ciphertext \
+                 END, \
+                 updated_at = now() \
+             WHERE user_id = $1 AND provider_id = $2 AND api IS NOT NULL \
+             RETURNING provider_id, name, api, base_url, \
+                       secret_ciphertext IS NOT NULL AS has_secret",
+        )
+        .bind(user.as_uuid())
+        .bind(provider_id)
+        .bind(name)
+        .bind(base_url)
+        .bind(clear_secret)
+        .bind(new_secret)
+        .fetch_optional(&self.pool)
+        .await?;
+        row.as_ref().map(map_provider_definition).transpose()
+    }
+
+    async fn delete_user_provider_definition(
+        &self,
+        user: UserId,
+        provider_id: &str,
+    ) -> Result<bool> {
+        let result = sqlx::query(
+            "DELETE FROM provider_credentials \
+             WHERE user_id = $1 AND provider_id = $2 AND api IS NOT NULL",
+        )
+        .bind(user.as_uuid())
+        .bind(provider_id)
+        .execute(&self.pool)
+        .await?;
+        Ok(result.rows_affected() > 0)
+    }
+}
+
+#[async_trait]
 impl EventRepository for PgStore {
     async fn append_event(&self, session_id: SessionId, payload: EventPayload) -> Result<Event> {
         if !session_exists(&self.pool, session_id).await? {
@@ -942,6 +1161,37 @@ fn map_message(row: &PgRow) -> Result<Message> {
         author,
         created_at: row.try_get("created_at")?,
     })
+}
+
+fn map_provider_definition(row: &PgRow) -> Result<ProviderDefinition> {
+    let api: String = row.try_get("api")?;
+    let name: Option<String> = row.try_get("name")?;
+    let base_url: Option<String> = row.try_get("base_url")?;
+    Ok(ProviderDefinition {
+        id: row.try_get("provider_id")?,
+        name: name.ok_or_else(|| StorageError::InvalidData("provider name is null".into()))?,
+        api: provider_api_from_str(&api)?,
+        base_url: base_url
+            .ok_or_else(|| StorageError::InvalidData("provider base_url is null".into()))?,
+        has_secret: row.try_get("has_secret")?,
+    })
+}
+
+const fn provider_api_to_str(api: ProviderApi) -> &'static str {
+    match api {
+        ProviderApi::Openai => "openai",
+        ProviderApi::Anthropic => "anthropic",
+    }
+}
+
+fn provider_api_from_str(value: &str) -> Result<ProviderApi> {
+    match value {
+        "openai" => Ok(ProviderApi::Openai),
+        "anthropic" => Ok(ProviderApi::Anthropic),
+        other => Err(StorageError::InvalidData(format!(
+            "unknown provider api `{other}`"
+        ))),
+    }
 }
 
 const fn role_to_str(role: MessageRole) -> &'static str {

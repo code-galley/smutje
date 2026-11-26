@@ -3066,3 +3066,115 @@ providers with discovery. Matrix joins the second rather than the first.
   `matrix_identity_prefers_an_mxid_in_preferred_username` (subject stays `sub`)
   and `matrix_identity_never_shows_a_bare_localpart_as_a_handle`, plus the config
   parse asserting `kind = "matrix"` and its scopes.
+
+## 2026-11-26 — User-defined providers shadow server config per user
+
+Users can add a provider (id, name, wire protocol, base URL, optional key) from
+Settings, and it participates in turns and the model picker like a preset.
+
+- **One row, two meanings.** `provider_credentials` gained nullable `name` and
+  `api` columns (migration 0006). A row with `api` set is a user definition; a
+  row with `api` NULL keeps its old meaning, a credential override for a preset.
+  Both live under the same `(user_id, provider_id)` key, so a user definition
+  for a preset id naturally replaces that user's credential override.
+- **Definitions are per user and shadow server config.** `build_registry`
+  registers environment keys, credential overrides, OpenCode config entries and
+  finally the user's definitions, in that order; `ProviderRegistry::register`
+  replaces by id, so the user's explicit choice wins for that user only. A user
+  may therefore shadow a preset id (for example a custom OpenAI-compatible
+  gateway called `openai`) without changing what other users see.
+- **Keys are encrypted by the route, never stored or returned in plaintext.**
+  The storage methods take ciphertext produced with `state.cipher`; the HTTP API
+  never echoes a key, only `has_api_key`.
+- **Deleting is reversible.** `DELETE /api/v1/providers/{id}` removes only the
+  user definition (`api IS NOT NULL`), revealing any server-managed preset with
+  that id again. It never touches a credential-override row.
+- **Validation lives at the route.** A definition needs the exact id regex
+  `^[a-z0-9][a-z0-9._-]{0,47}$`, a non-empty name and an absolute http(s) base
+  URL; the registry does not invent a default. A definition whose preset id
+  already has a credential override is promoted in place instead of failing the
+  primary key.
+
+## 2026-11-26 — User-defined providers: per-user rows, visible source, write-only keys
+
+Settings → Providers is now an add/edit/test/delete screen over
+`POST /api/v1/providers`, `PATCH|DELETE /api/v1/providers/{id}` and
+`POST /api/v1/providers/{id}/test`, not just credential editing on rows the
+server already knew.
+
+- **Providers are per-user.** A row the user creates belongs to their account
+  and works on every device they sign in on. The server's config and environment
+  providers are shared infrastructure and stay read-only here. Each row says
+  where it came from — `your provider`, `server config`, `environment` — instead
+  of making three different things look identical.
+- **The source decides the actions.** Only `source: "user"` rows draw Edit and
+  Delete; a server-managed row explains in words why it cannot be changed here.
+  No disabled button: a grey control invites "what would unlock it?" and then
+  answers wrong.
+- **Keys are write-only and three-state.** The API never returns a stored key,
+  and no field is ever pre-filled with one. In the edit form a blank key means
+  "leave the stored key alone" and `PATCH` omits `api_key` entirely; a typed
+  value replaces it; the explicit **Clear key** action sends `api_key: ""`,
+  which is the contract's only way to remove a key. Clearing is immediate and
+  labelled as such rather than being a hidden fourth state of Save, so one
+  gesture has one outcome. A blank field can therefore never wipe a key the user
+  did not touch.
+- **A failure is never a count.** A failed model listing paints its error
+  verbatim in place of a count; a failed connection test is an error, never
+  `0 models`. A keyless local provider (Ollama, LM Studio, vLLM) is
+  `configured` because its base URL is the configuration; the chip reports the
+  server's `configured` field rather than inferring it from a key.
+- **Deletes reload, never guess.** Deleting a user provider removes its key too;
+  if a preset with the same id exists the row returns as server-managed, so the
+  list is reloaded rather than edited in place from what the client remembers.
+- **Local validation mirrors the contract; the server stays authoritative.** The
+  id rule `^[a-z0-9][a-z0-9._-]{0,47}$` and a non-empty name/base URL are checked
+  before a request, and a server 400/409 message is shown verbatim beside the
+  form, which keeps its values so the refused one can be fixed.
+- **Assume the contract's shapes where it is silent.** Only user rows are
+  offered PATCH (the same restriction DELETE states), and the test endpoint is
+  called with no request body.
+- **Tests.** `the_provider_list_names_all_three_sources`,
+  `the_providers_panel_draws_at_phone_and_desktop_in_both_themes`,
+  `adding_a_provider_posts_the_exact_body_once_and_reloads`,
+  `a_keyless_form_sends_no_api_key_field_and_is_configured`,
+  `an_invalid_id_is_refused_locally_and_sends_nothing`,
+  `the_provider_id_pattern_matches_the_contract`,
+  `a_rejected_provider_shows_the_servers_message_verbatim`,
+  `an_untouched_key_is_omitted_from_the_update_body`,
+  `clearing_a_key_patches_an_empty_api_key`,
+  `deleting_asks_first_then_reloads_the_remaining_row`,
+  `a_connection_test_renders_ok_and_failure_differently`,
+  `every_provider_control_meets_the_phone_floor`.
+
+## 2026-11-26 — A server-managed provider still carries a per-user key
+
+The first cut of the provider screen made every row but `source: "user"`
+read-only. That removed a real capability: on a shared server the operator
+defines `openai` in `opencode.json` and each user supplies their own key. The
+row's identity is the server's; its secret is the user's.
+
+- **`PATCH /providers/{id}` stays user-row-only.** Renaming, re-pointing or
+  deleting a row is a change to the server's definition and is not offered on
+  config or environment rows. The per-user surface is the credentials route:
+  `PUT /providers/{id}/credentials` for the key and base-URL override,
+  `DELETE …/credentials` to remove them.
+- **Two removals, never one gesture.** A blank key on `Save key` is omitted from
+  the body, which the endpoint reads as "keep the stored key"; only the explicit
+  `Clear stored key` action (confirmation, then DELETE) removes one — and it
+  removes the base-URL override with it. The copy says both facts next to the
+  button that does each.
+- **`ProviderSummary` has no `has_api_key`.** The list cannot tell whether a
+  per-user key is stored for a server row (its `configured` flag is about the
+  registry, not this user's secret), so `Clear stored key` is offered on every
+  server row and a 404 from DELETE is reported as "there is no stored key to
+  clear", then the list reloads. Hiding the control until a save in this session
+  would leave a key set on another device with no way to remove it here.
+- **Saving or clearing drops that row's last test result** and reloads the list
+  and models: the test described the old key or address.
+- **Tests.** `a_server_row_saves_a_key_through_put_and_reloads` (exact PUT body,
+  no PATCH), `a_blank_key_is_omitted_from_the_credential_body`,
+  `clearing_a_stored_key_asks_first_then_deletes`,
+  `clearing_a_key_that_is_not_stored_reports_it_and_reloads`,
+  `a_user_row_never_calls_the_credentials_endpoints`, plus the phone-floor pass
+  over `Set key` / `Save key` / `Clear stored key` / `Confirm clear` / `Keep key`.

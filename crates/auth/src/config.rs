@@ -579,5 +579,4 @@ did_resolver_url = "https://resolver.example/did/{did}"
 "#;
         assert!(AuthConfig::from_toml_str(good).is_ok());
     }
-
 }
