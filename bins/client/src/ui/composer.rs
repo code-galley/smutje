@@ -16,6 +16,8 @@ use crate::ui::primitives;
 pub struct ComposerAction {
     /// The viewer asked to send the current text.
     pub send: bool,
+    /// The viewer asked to stop the running turn.
+    pub stop: bool,
     /// The viewer clicked the model button.
     pub pick_model: bool,
     /// The viewer clicked the agent button.
@@ -48,6 +50,8 @@ pub struct Composer<'a> {
     model: &'a str,
     /// Agent-chat variant: accent prompt, key hints, no "Send" button.
     prompt_style: bool,
+    /// Whether the session has a turn in flight, so the Stop control shows.
+    running: bool,
     enabled: bool,
     /// The session this composer writes to; the only input to its id.
     session: Option<SessionId>,
@@ -72,6 +76,7 @@ impl<'a> Composer<'a> {
             agent,
             model,
             prompt_style: false,
+            running: false,
             enabled: true,
             session: None,
             focus: false,
@@ -94,6 +99,13 @@ impl<'a> Composer<'a> {
     #[must_use]
     pub const fn prompt_style(mut self, prompt_style: bool) -> Self {
         self.prompt_style = prompt_style;
+        self
+    }
+
+    /// Whether a turn is running, which shows the Stop control beside Send.
+    #[must_use]
+    pub const fn running(mut self, running: bool) -> Self {
+        self.running = running;
         self
     }
 
@@ -151,6 +163,7 @@ impl<'a> Composer<'a> {
             agent,
             model,
             prompt_style,
+            running,
             enabled,
             session,
             focus,
@@ -287,10 +300,8 @@ impl<'a> Composer<'a> {
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if prompt_style {
-                    // No interrupt key hint: there is no cancel route this
-                    // milestone (SESSION-10 is deferred), and a key hint that
-                    // does nothing is a lying control.
-                    for hint in ["tab switch agent", "ctrl+p commands"] {
+                    // The cancel route exists now, so the hint is honest.
+                    for hint in ["tab switch agent", "ctrl+p commands", "esc interrupt"] {
                         primitives::keycap(ui, hint, colors);
                     }
                 } else {
@@ -304,6 +315,26 @@ impl<'a> Composer<'a> {
                     .stroke(Stroke::NONE)
                     .corner_radius(radius::CONTROL);
                     action.send |= ui.add_enabled(enabled, send).clicked();
+
+                    if running {
+                        let stop = egui::Button::new(
+                            scale
+                                .text(Weight::Medium, Role::Label)
+                                .rich("Stop")
+                                .color(colors.danger_fg),
+                        )
+                        .fill(colors.bg_panel)
+                        .stroke(Stroke::new(1.0, colors.danger_border))
+                        .corner_radius(radius::CONTROL);
+                        let response = ui.add(stop);
+                        // The visible label is enough for the AccessKit name,
+                        // but spell it out so a screen reader never hears the
+                        // styled text run instead of the control.
+                        response.widget_info(|| {
+                            egui::WidgetInfo::labeled(egui::Role::Button, true, "Stop")
+                        });
+                        action.stop |= response.clicked();
+                    }
                 }
             });
         });
@@ -493,6 +524,18 @@ fn is_submit_enter(event: &egui::Event) -> bool {
 #[must_use]
 pub fn composer_id(session: Option<SessionId>) -> egui::Id {
     egui::Id::unique(("composer", session))
+}
+
+/// Whether the composer's mention/slash popup was open last frame.
+///
+/// The popup owns Escape while it is open (`CompletionPopup` consumes it), so
+/// a global Esc handler must not treat the key as free when this is true.
+#[must_use]
+pub fn popup_open(ctx: &egui::Context, session: Option<SessionId>) -> bool {
+    ctx.data(|data| {
+        data.get_temp::<bool>(composer_id(session).with("mention_open"))
+            .unwrap_or(false)
+    })
 }
 
 /// The command name when the whole buffer is exactly `/name`.
@@ -915,6 +958,7 @@ mod tests {
     /// a plain assignment would erase the `send` that pass produced.
     fn report(total: &mut ComposerAction, frame: ComposerAction) {
         total.send |= frame.send;
+        total.stop |= frame.stop;
         total.pick_model |= frame.pick_model;
         total.pick_agent |= frame.pick_agent;
     }
@@ -951,7 +995,7 @@ mod tests {
     }
 
     #[test]
-    fn the_agent_chat_prompt_advertises_no_shell_escape_or_interrupt() {
+    fn the_agent_chat_prompt_advertises_no_shell_escape() {
         // Assemble the needles so this file does not itself contain the copy
         // the source scan forbids.
         assert!(!placeholder(true).contains(concat!("!", " for shell")));
@@ -960,6 +1004,44 @@ mod tests {
         assert!(
             placeholder(true).contains("@ for files"),
             "the surviving hints must still be advertised"
+        );
+    }
+
+    /// Stop is a running-turn control: absent on an idle session, present and
+    /// reporting one click while the turn is live.
+    #[test]
+    fn stop_is_shown_only_while_a_turn_is_running() {
+        let mut harness = Harness::new(SIZE, ThemeChoice::Dark);
+        let mut text = String::new();
+        let running = std::cell::Cell::new(false);
+        let stop_reports = std::cell::Cell::new(0_u32);
+        let mut draw = |ui: &mut egui::Ui| {
+            let colors = crate::theme::colors(ui.ctx());
+            let frame = Composer::new(&mut text, "build", "model")
+                .running(running.get())
+                .show(ui, &colors);
+            if frame.stop {
+                stop_reports.set(stop_reports.get() + 1);
+            }
+        };
+
+        let idle = harness.settle(&mut draw);
+        assert!(
+            idle.rect_of("Stop").is_none(),
+            "an idle session must not show Stop: {:?}",
+            idle.texts
+        );
+
+        running.set(true);
+        let live = harness.settle(&mut draw);
+        let stop = live
+            .label_center("Stop")
+            .expect("a running turn must show the Stop control");
+        harness.click(stop, &mut draw);
+        assert_eq!(
+            stop_reports.get(),
+            1,
+            "one click must report Stop on exactly one frame, so the caller posts once"
         );
     }
 }

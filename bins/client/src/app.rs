@@ -271,6 +271,8 @@ pub struct ClientApp {
     pub messages_pending: Option<Promise<(SessionId, ApiResult<Vec<Message>>)>>,
     /// Message send request in flight.
     pub send_pending: Option<Promise<(SessionId, ApiResult<PostMessageResponse>)>>,
+    /// Session cancel request in flight.
+    pub cancel_pending: Option<Promise<(SessionId, ApiResult<()>)>>,
     /// A session model change in flight (04-15).
     ///
     /// The reply is the updated [`Session`], not an event: the caller applies
@@ -451,6 +453,7 @@ impl ClientApp {
             live: Live::default(),
             messages_pending: None,
             send_pending: None,
+            cancel_pending: None,
             model_pending: None,
             last_model_request: None,
             permission_pending: HashMap::new(),
@@ -816,6 +819,25 @@ impl ClientApp {
         }
     }
 
+    /// Signals the server to stop the open session's running turn.
+    ///
+    /// The status is not flipped locally: the turn's own `SessionUpdated`
+    /// (`Idle`) is the authority, and a second Stop click while the request is
+    /// in flight would only race it.
+    pub fn cancel_turn(&mut self) {
+        let Some(session_id) = self.selected_session else {
+            return;
+        };
+        if self.cancel_pending.is_some() {
+            return;
+        }
+        let api = self.api.clone();
+        self.cancel_pending = task::spawn(async move {
+            let result = api.cancel_session(session_id).await;
+            (session_id, result)
+        });
+    }
+
     /// A queued message authored by this client.
     ///
     /// The two author facts the client owns are the signed-in display name and
@@ -1017,6 +1039,41 @@ impl ClientApp {
         self.palette.open || self.dialog != Dialog::None
     }
 
+    /// Whether the open session has a turn in flight.
+    ///
+    /// `Active` alone is the verdict (it is written when the turn is accepted
+    /// and cleared when it ends); `streaming` is included because the design
+    /// names it, though today it implies `Active`. `WaitingForPermission` is
+    /// deliberately not a `Stop` state: the composer's control follows the
+    /// status chip, and the cancel route remains available for that turn.
+    fn turn_running(&self) -> bool {
+        self.selected_session.is_some()
+            && self.session.session.is_some()
+            && (self.session.status() == SessionStatus::Active || self.session.is_streaming())
+    }
+
+    /// Whether a free Escape should cancel the running turn.
+    ///
+    /// A modal (`Dialog`, the palette), the focused editor (vim insert→normal,
+    /// popups) and the composer's own mention/slash popup each own Escape;
+    /// taking it from any of them would be a real keystroke stolen. Only when
+    /// none of those would consume it does the shell treat Esc as "stop".
+    fn escape_cancels_turn(&self, ctx: &Context) -> bool {
+        if !self.turn_running() || self.owns_escape() {
+            return false;
+        }
+        if self.editor_text_focused(ctx) {
+            return false;
+        }
+        if self
+            .selected_session
+            .is_some_and(|session| crate::ui::composer::popup_open(ctx, Some(session)))
+        {
+            return false;
+        }
+        true
+    }
+
     /// Handles global keyboard shortcuts.
     pub(crate) fn handle_shortcuts(&mut self, ctx: &Context) {
         if !self.is_authed() {
@@ -1036,11 +1093,14 @@ impl ClientApp {
         // D-27: Escape has one job — dismiss the topmost modal — and never
         // navigates. The client has a single `Dialog` slot, so the open dialog
         // *is* the topmost modal; the palette is an overlay above it and closes
-        // first. The key is consumed only when there is something to dismiss:
-        // consuming it unconditionally would eat the editor's Escape (vim
-        // insert→normal, the finder, the popups), which is a different owner's
-        // keystroke.
-        let escape = self.owns_escape()
+        // first. A turn is the one other owner: with no modal, no focused editor
+        // and no composer popup, Esc stops the running turn (the v1.x interrupt
+        // delivered early). The key is consumed only when one of those owners
+        // exists: consuming it unconditionally would eat the editor's Escape,
+        // which is a different owner's keystroke.
+        let dismiss = self.owns_escape();
+        let cancels = self.escape_cancels_turn(ctx);
+        let escape = (dismiss || cancels)
             && ctx.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape));
         if escape {
             if self.palette.open {
@@ -1050,6 +1110,8 @@ impl ClientApp {
                     self.sync.confirm_undo = false;
                 }
                 self.dialog = Dialog::None;
+            } else if cancels {
+                self.cancel_turn();
             }
         }
 
@@ -1569,6 +1631,137 @@ mod tests {
             app.selected_session,
             Some(session),
             "Escape must never deselect the open session"
+        );
+    }
+
+    /// Esc stops a running turn when no modal, popup, or focused editor owns
+    /// the key.
+    #[test]
+    fn escape_cancels_a_running_turn_when_nothing_else_is_open() {
+        let _ = crate::task::init();
+        let mut app = offline_app(fixtures::mid_stream());
+        app.router.go(Screen::Session);
+        assert!(app.turn_running(), "mid_stream seeds an active turn");
+        assert!(
+            app.escape_cancels_turn(&egui::Context::default()),
+            "with nothing else open the running turn owns Esc"
+        );
+
+        let mut harness = Harness::new(egui::vec2(1440.0, 900.0), theme::ThemeChoice::Dark);
+        harness.press(egui::Key::Escape, |ui| {
+            app.handle_shortcuts(ui.ctx());
+        });
+
+        assert!(
+            app.cancel_pending.is_some(),
+            "Esc must issue the cancel request for the running turn"
+        );
+    }
+
+    #[test]
+    fn escape_is_not_taken_from_an_open_dialog() {
+        let _ = crate::task::init();
+        let mut app = offline_app(fixtures::mid_stream());
+        app.router.go(Screen::Session);
+        app.dialog = Dialog::CreateProject;
+
+        let mut harness = Harness::new(egui::vec2(1440.0, 900.0), theme::ThemeChoice::Dark);
+        harness.press(egui::Key::Escape, |ui| {
+            app.handle_shortcuts(ui.ctx());
+        });
+
+        assert_eq!(app.dialog, Dialog::None, "the dialog still owns Esc");
+        assert!(
+            app.cancel_pending.is_none(),
+            "the running turn must not also be stopped by the dialog's Esc"
+        );
+    }
+
+    #[test]
+    fn escape_is_not_taken_from_the_composer_popup() {
+        let _ = crate::task::init();
+        let mut app = offline_app(fixtures::mid_stream());
+        app.router.go(Screen::Session);
+        let session = app.selected_session.expect("mid_stream selects a session");
+
+        let mut harness = Harness::new(egui::vec2(1440.0, 900.0), theme::ThemeChoice::Dark);
+        harness.press(egui::Key::Escape, |ui| {
+            // The popup owns Esc while it is open; this is the state
+            // `classify` reads from the composer's temp memory.
+            let id = crate::ui::composer::composer_id(Some(session));
+            ui.ctx()
+                .data_mut(|data| data.insert_temp(id.with("mention_open"), true));
+            app.handle_shortcuts(ui.ctx());
+        });
+
+        assert!(
+            app.cancel_pending.is_none(),
+            "an open mention/slash popup must keep its Esc"
+        );
+    }
+
+    #[test]
+    fn escape_does_not_cancel_an_idle_session() {
+        let _ = crate::task::init();
+        let mut app = offline_app(fixtures::mid_stream());
+        app.router.go(Screen::Session);
+        if let Some(session) = app.session.session.as_mut() {
+            session.status = SessionStatus::Idle;
+        }
+        app.session.streaming = false;
+
+        let mut harness = Harness::new(egui::vec2(1440.0, 900.0), theme::ThemeChoice::Dark);
+        harness.press(egui::Key::Escape, |ui| {
+            app.handle_shortcuts(ui.ctx());
+        });
+
+        assert!(
+            app.cancel_pending.is_none(),
+            "an idle session has no turn to stop"
+        );
+    }
+
+    /// Clicking Stop on the session screen posts the cancel route.
+    #[test]
+    fn the_stop_control_posts_the_cancel_route() {
+        let _ = crate::task::init();
+        let mut app = offline_app(fixtures::mid_stream());
+        app.router.go(Screen::Session);
+
+        let mut harness = Harness::new(egui::vec2(1440.0, 900.0), theme::ThemeChoice::Dark);
+        let capture = harness.settle(|ui| app.frame_ui(ui));
+        let stop = capture
+            .label_center("Stop")
+            .expect("a running session must show Stop above the composer");
+
+        harness.click(stop, |ui| app.frame_ui(ui));
+
+        assert!(
+            app.cancel_pending.is_some(),
+            "Stop must post the cancel route for the open session"
+        );
+    }
+
+    /// A successful cancel confirms with an info toast and does not guess the
+    /// new status: the server's `SessionUpdated(Idle)` is the authority.
+    #[test]
+    fn a_cancel_success_toasts_and_leaves_the_status_to_the_server() {
+        let mut app = offline_app(fixtures::mid_stream());
+        let session_id = app.selected_session.expect("a session is open");
+        app.cancel_pending = Some(Promise::from_ready((session_id, Ok(()))));
+        app.now = 0.0;
+
+        app.poll_session(&egui::Context::default());
+
+        assert!(
+            app.toasts.iter().any(|toast| toast.text == "Stopping…"),
+            "a completed cancel must show the brief info toast: {:?}",
+            app.toasts
+        );
+        assert_eq!(
+            app.session.status(),
+            SessionStatus::Active,
+            "the client must not flip the status itself; the server's event does"
         );
     }
 

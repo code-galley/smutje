@@ -110,6 +110,22 @@ impl ClientApp {
             }
         }
 
+        if let Some((session_id, result)) = task::take_ready(&mut self.cancel_pending) {
+            match result {
+                Ok(()) => {
+                    if self.selected_session == Some(session_id) {
+                        // The status is left to the server's `SessionUpdated`;
+                        // the toast only confirms the request left.
+                        self.toast_info("Stopping…");
+                    }
+                }
+                Err(error) => {
+                    self.note_error(&error);
+                    self.toast_error(format!("Could not stop the turn: {error}"));
+                }
+            }
+        }
+
         if let Some((_session_id, result)) = task::take_ready(&mut self.model_pending) {
             match result {
                 // The reply is the updated row: the one place a model change
@@ -647,9 +663,11 @@ impl ClientApp {
         // act on it is about to draw: a Focus button on another screen cannot
         // move this caret.
         let focus = self.take_focus(FocusTarget::SessionComposer);
+        let running = status == SessionStatus::Active || self.session.is_streaming();
         let action = crate::ui::composer::Composer::new(&mut buffer, &agent, &model)
             .session(self.selected_session)
             .focus(focus)
+            .running(running)
             .suggestions(&candidates)
             .slash(crate::ui_main::slash_commands())
             .queued(&queued)
@@ -663,6 +681,10 @@ impl ClientApp {
         // hangs off it. Drawn before the send handling below, because a slash
         // command's early return must not swallow the popup the user just opened.
         self.model_picker_ui(ui, colors, action);
+
+        if action.stop {
+            self.cancel_turn();
+        }
 
         ui.add_space(space::P2);
         if narrow {

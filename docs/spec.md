@@ -409,6 +409,13 @@ Done when all boxes are ticked and the Phase 1 acceptance check passes.
 - Agents and modes compatible with OpenCode (e.g. build and plan agents, custom agents from markdown files with frontmatter), subagents via a task tool.
 - Custom slash commands loaded from OpenCode command files.
 
+**Cancelling a turn**
+
+- `POST /api/v1/sessions/{session_id}/cancel` signals a running turn to stop cooperatively. It answers `204 No Content` when a turn was running and `409 Conflict` with `{"code":"no_turn", …}` when none was.
+- Cancellation is additive and changes no wire format: the session returns to `SessionStatus::Idle`, there is no `cancelled` status, and the protocol version does not change.
+- Output already streamed stays in the transcript. The partial assistant message is committed as it stood, and no `Agent error:` reply is appended; a cancel is not a failure.
+- Every permission prompt pending for that session resolves to `DenyOnce`, so a turn parked in the broker unblocks and observes its cancellation.
+
 **Tools**
 
 - Built-ins: read, write, edit, multi-edit/patch, list, glob, grep (ripgrep-style via the grep and ignore crates), bash (with timeout and output limits), webfetch, todo read/write, task.

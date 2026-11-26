@@ -293,7 +293,7 @@ Phases execute in numeric order: 1 → 2 → 3 → 4 → 5 → 6 → 7 → 8 →
 
 Not phases. Parked here so they are not re-invented or faked inside one.
 
-- **First v1.x protocol batch:** `esc` interrupt (cancel route + cancelled status), mid-session **agent** switch (the model half shipped in `04-15` via `PATCH /sessions/{id}`), provider key-source field. Each is copy-edited out of this milestone instead.
+- **First v1.x protocol batch:** mid-session **agent** switch (the model half shipped in `04-15` via `PATCH /sessions/{id}`), provider key-source field. Each is copy-edited out of this milestone instead.
 - **Settings milestone:** Form/JSON toggle with schema validation, inline errors and scope provenance — needs a config API, a schema and a validator.
 - **Editor:** CRDT co-editing of open buffers.
 - **Mobile:** phone chat, phone diff review, phone executor switcher (§4.7–§4.9, after spec phase 10).

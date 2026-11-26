@@ -20,6 +20,7 @@ use smutje_tools::{
 use uuid::Uuid;
 
 use crate::{
+    cancellation::Cancellation,
     context::{ContextBudget, SUMMARY_PROMPT, transcript},
     error::{AgentError, Result},
     permissions::PermissionEngine,
@@ -108,6 +109,7 @@ pub struct AgentLoop {
     project_name: String,
     workspace: PathBuf,
     depth: usize,
+    cancellation: Arc<Cancellation>,
 }
 
 impl AgentLoop {
@@ -125,7 +127,18 @@ impl AgentLoop {
             project_name: project_name.into(),
             workspace: workspace.into(),
             depth: 0,
+            cancellation: Arc::new(Cancellation::new()),
         }
+    }
+
+    /// Attaches a cancellation token the caller can signal to stop the turn.
+    ///
+    /// Without this builder the loop uses a fresh, never-cancelled token, so
+    /// every existing caller keeps its behaviour.
+    #[must_use]
+    pub fn with_cancellation(mut self, cancellation: Arc<Cancellation>) -> Self {
+        self.cancellation = cancellation;
+        self
     }
 
     /// Runs the turn that answers the latest user message.
@@ -173,6 +186,12 @@ impl AgentLoop {
 
         while steps < self.runtime.settings.max_steps {
             steps += 1;
+
+            // Before any work: a turn cancelled while the previous step's
+            // tools ran must not start another model call.
+            if self.cancellation.is_cancelled() {
+                return Err(AgentError::Cancelled);
+            }
 
             let system =
                 self.system_prompt(&agent, &qualified_model, &messages, summary.as_deref());
@@ -231,7 +250,19 @@ impl AgentLoop {
             let mut reasoning = String::new();
             let mut tool_calls = Vec::new();
             let mut stream = provider.stream(request);
-            while let Some(item) = stream.next().await {
+            let mut cancelled = false;
+            loop {
+                let next = tokio::select! {
+                    biased;
+                    () = self.cancellation.cancelled() => {
+                        cancelled = true;
+                        break;
+                    }
+                    item = stream.next() => item,
+                };
+                let Some(item) = next else {
+                    break;
+                };
                 match item? {
                     StreamEvent::TextDelta(delta) => {
                         text.push_str(&delta);
@@ -297,8 +328,19 @@ impl AgentLoop {
             final_text.clone_from(&text);
             messages.push(updated.clone());
 
+            // A mid-stream cancel still commits what already streamed: the
+            // partial assistant message and its deltas stay in the transcript,
+            // and the turn stops before any tool runs.
+            if cancelled {
+                return Err(AgentError::Cancelled);
+            }
+
             if tool_calls.is_empty() {
                 break;
+            }
+
+            if self.cancellation.is_cancelled() {
+                return Err(AgentError::Cancelled);
             }
 
             let mut results = Vec::with_capacity(tool_calls.len());
@@ -592,6 +634,7 @@ impl AgentLoop {
             project_name: self.project_name.clone(),
             workspace: self.workspace.clone(),
             depth: self.depth + 1,
+            cancellation: self.cancellation.clone(),
         }))
     }
 
@@ -700,6 +743,7 @@ struct SubagentRunnerImpl {
     project_name: String,
     workspace: PathBuf,
     depth: usize,
+    cancellation: Arc<Cancellation>,
 }
 
 impl SubagentRunner for SubagentRunnerImpl {
@@ -725,6 +769,7 @@ impl SubagentRunner for SubagentRunnerImpl {
                 project_name: self.project_name.clone(),
                 workspace: self.workspace.clone(),
                 depth: self.depth,
+                cancellation: self.cancellation.clone(),
             };
             loop_
                 .run_subagent(agent, prompt)

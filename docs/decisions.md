@@ -2350,3 +2350,59 @@ evidence for both.
   its two cards to the last part of `mid_stream` (message 12's `FileDiff`,
   seq 0 and 1) instead of leaving them unanchored, so the representative state
   exercises the anchored path rather than the legacy end placement.
+
+## 2026-11-26 — Cancelling a running turn, delivered early
+
+The roadmap parked the `esc` interrupt as part of the v1.x protocol batch. The
+behaviour is useful now, so it ships early without the wire-format half of that
+batch.
+
+- **The route is additive.** `POST /api/v1/sessions/{session_id}/cancel`
+  returns `204 No Content` for a signalled turn and `409 Conflict` with
+  `{"code":"no_turn", …}` when the session has none. The route, the request
+  body (none), and the responses are the only API surface.
+- **No status and no version change.** A stopped turn is `Idle`. There is no
+  `cancelled` status, so protocol version stays where it was and old clients
+  keep working unchanged.
+- **Cooperative token, no new dependency.** `smutje_agent::Cancellation` is an
+  `AtomicBool` plus `tokio::sync::Notify`. The loop checks it at each step
+  boundary (before the model call and before executing tools) and races
+  `stream.next()` against `cancelled()`, so a mid-stream stop is prompt without
+  `tokio-util`. `AgentLoop::new` defaults to a fresh, never-cancelled token;
+  only the server opts in with `with_cancellation`.
+- **Partial output stays.** A cancel commits the assistant message as it stood
+  (text, reasoning, any tool calls already streamed) before returning
+  `AgentError::Cancelled`. The server treats that error as a clean stop: it
+  writes `Idle` and appends no `Agent error:` line. A client replays the same
+  partial deltas it saw live.
+- **Prompts deny on cancel.** A turn parked in `ServerPermissionBroker::ask`
+  cannot observe the token until the prompt settles, so the cancel route calls
+  `deny_pending(session_id, DenyOnce)` first. It removes every prompt for that
+  session, appends and publishes the `PermissionResolved`, and tells the
+  awakened `ask` not to log a second resolution. `DenyOnce` is the safe answer:
+  the tool never ran, and it is the broker's existing lost-answer fallback.
+- **Client.** The composer shows a danger `Stop` beside `Send` only while the
+  session is `Active` (or streaming), and Esc stops the running turn when
+  nothing else owns the key: no dialog, palette, focused editor, or
+  mention/slash popup. The API maps `409` to success because the desired end
+  state already holds. The status is never flipped locally; the server's
+  `SessionUpdated` is the authority, and a completed request only shows a brief
+  "Stopping…" toast.
+- **Tests.** Agent: `a_cancelled_turn_stops_before_the_first_model_call` and
+  `cancelling_mid_stream_stops_and_keeps_the_partial_message` (a provider that
+  yields one event then parks). Server:
+  `cancelling_a_running_turn_signals_its_token`,
+  `cancelling_without_a_running_turn_is_conflict_with_no_turn_code`, and
+  `deny_pending_unblocks_a_parked_permission_prompt`. Client:
+  `stop_is_shown_only_while_a_turn_is_running`,
+  `escape_cancels_a_running_turn_when_nothing_else_is_open`,
+  `escape_is_not_taken_from_an_open_dialog`,
+  `escape_is_not_taken_from_the_composer_popup`,
+  `escape_does_not_cancel_an_idle_session`,
+  `the_stop_control_posts_the_cancel_route`,
+  `a_cancel_success_toasts_and_leaves_the_status_to_the_server`, and
+  `cancel_session_treats_conflict_as_already_stopped`.
+- **This supersedes the 2026-11-17 "`esc interrupt` is gone" decision.** The
+  copy rule existed because no route backed the key; the route exists now, so
+  the agent-chat key hints advertise `esc interrupt` again. The placeholder's
+  `! for shell` removal is unrelated and stays.

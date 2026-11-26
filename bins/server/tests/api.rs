@@ -12,6 +12,7 @@ use axum::{
 };
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
+use smutje_agent::{Cancellation, PermissionBroker, PermissionRequest};
 use smutje_protocol::{
     DeviceCapabilities, Event, EventPayload, PermissionDecision, PermissionPrompt, Platform,
     SessionId, SessionStatus, UserId,
@@ -21,7 +22,7 @@ use smutje_storage::{
     DeviceRepository, EventRepository, NewDevice, NewProject, NewSession, PgStore,
     ProjectRepository, SessionRepository, UserRepository,
 };
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 use testcontainers::ContainerAsync;
 use testcontainers::runners::AsyncRunner;
 use testcontainers_modules::postgres::Postgres;
@@ -1501,6 +1502,205 @@ async fn provider_credentials_lifecycle() {
     )
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+/// `POST /api/v1/sessions/{id}/cancel` signals the token `maybe_start` stored
+/// for a running turn and answers 204.
+#[tokio::test]
+async fn cancelling_a_running_turn_signals_its_token() {
+    let Some(harness) = harness().await else {
+        return;
+    };
+    let app = &harness.app;
+
+    let (status, project) = call(
+        app,
+        Method::POST,
+        "/api/v1/projects",
+        Some(TOKEN),
+        Some(json!({ "name": "cancel" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{project}");
+    let project_id = project["id"].as_str().unwrap().to_string();
+
+    let (status, created) = call(
+        app,
+        Method::POST,
+        "/api/v1/sessions",
+        Some(TOKEN),
+        Some(json!({ "project_id": project_id, "title": "cancel" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let session_id: SessionId = created["id"].as_str().unwrap().parse().unwrap();
+
+    // The real turn task is not running in this harness; the route only reads
+    // the map, so one token inserted directly is the exact input it sees.
+    let token = Arc::new(Cancellation::new());
+    harness
+        .state
+        .active_turns
+        .lock()
+        .unwrap()
+        .insert(session_id, token.clone());
+
+    let (status, body) = call(
+        app,
+        Method::POST,
+        &format!("/api/v1/sessions/{session_id}/cancel"),
+        Some(TOKEN),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    assert!(
+        token.is_cancelled(),
+        "the route must signal the token stored for the running turn"
+    );
+}
+
+/// No running turn is a conflict with a stable machine-readable code, not a
+/// silent 204 that would claim a stop happened.
+#[tokio::test]
+async fn cancelling_without_a_running_turn_is_conflict_with_no_turn_code() {
+    let Some(harness) = harness().await else {
+        return;
+    };
+    let app = &harness.app;
+
+    let (status, project) = call(
+        app,
+        Method::POST,
+        "/api/v1/projects",
+        Some(TOKEN),
+        Some(json!({ "name": "cancel-missing" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{project}");
+    let project_id = project["id"].as_str().unwrap().to_string();
+
+    let (status, created) = call(
+        app,
+        Method::POST,
+        "/api/v1/sessions",
+        Some(TOKEN),
+        Some(json!({ "project_id": project_id, "title": "idle" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let session_id = created["id"].as_str().unwrap();
+
+    let (status, body) = call(
+        app,
+        Method::POST,
+        &format!("/api/v1/sessions/{session_id}/cancel"),
+        Some(TOKEN),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["code"], "no_turn");
+}
+
+/// A turn parked in the broker only sees its token after the prompt answers,
+/// so cancel must also resolve the session's pending prompts. The resolution
+/// is logged exactly once (the broker marks it as already logged for `ask`).
+#[tokio::test]
+async fn deny_pending_unblocks_a_parked_permission_prompt() {
+    let Some(harness) = harness_with_settings(None, |settings| {
+        settings.auto_approve = false;
+        settings.permission_timeout = Duration::ZERO;
+    })
+    .await
+    else {
+        return;
+    };
+    let app = &harness.app;
+
+    let (status, project) = call(
+        app,
+        Method::POST,
+        "/api/v1/projects",
+        Some(TOKEN),
+        Some(json!({ "name": "cancel-prompt" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{project}");
+    let project_id = project["id"].as_str().unwrap().to_string();
+
+    let (status, created) = call(
+        app,
+        Method::POST,
+        "/api/v1/sessions",
+        Some(TOKEN),
+        Some(json!({ "project_id": project_id, "title": "parked" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let session_id: SessionId = created["id"].as_str().unwrap().parse().unwrap();
+
+    let broker = harness.state.broker.clone();
+    let ask = tokio::spawn(async move {
+        broker
+            .ask(PermissionRequest::new(
+                session_id,
+                "bash",
+                vec!["ls".into()],
+                "run ls",
+            ))
+            .await
+    });
+
+    let mut registered = false;
+    for _ in 0..500 {
+        if harness.state.broker.pending_count().await == 1 {
+            registered = true;
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    assert!(registered, "the permission prompt was never registered");
+
+    let resolved = harness
+        .state
+        .broker
+        .deny_pending(session_id, PermissionDecision::DenyOnce)
+        .await;
+    assert_eq!(resolved, 1, "the one pending prompt must be closed");
+
+    let decision = tokio::time::timeout(Duration::from_secs(5), ask)
+        .await
+        .expect("deny_pending must unblock the parked ask")
+        .expect("the ask task panicked");
+    assert_eq!(decision, PermissionDecision::DenyOnce);
+
+    assert_eq!(
+        harness.state.broker.pending_count().await,
+        0,
+        "the prompt must leave the pending map"
+    );
+    let events = harness
+        .store
+        .list_events(session_id, None, Some(500))
+        .await
+        .unwrap();
+    let resolutions = events
+        .iter()
+        .filter(|event| {
+            matches!(
+                &event.payload,
+                EventPayload::PermissionResolved {
+                    decision: PermissionDecision::DenyOnce,
+                    ..
+                }
+            )
+        })
+        .count();
+    assert_eq!(
+        resolutions, 1,
+        "the cancel path must append the resolution exactly once: {events:?}"
+    );
 }
 
 #[tokio::test]

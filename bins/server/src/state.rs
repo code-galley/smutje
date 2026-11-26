@@ -2,11 +2,12 @@
 //! Shared application state and the live event hub.
 
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     sync::{Arc, Mutex as StdMutex},
 };
 
 use anyhow::Context as _;
+use smutje_agent::Cancellation;
 use smutje_auth::{AuthClient, AuthConfig};
 use smutje_protocol::{Event, EventId, EventPayload, PermissionDecision, SessionId, User};
 use smutje_providers::MockProvider;
@@ -62,6 +63,13 @@ pub struct AppState {
     pub mock: Option<Arc<MockProvider>>,
     /// Sessions with a turn currently running, to avoid concurrent loops.
     pub active_sessions: Arc<StdMutex<HashSet<smutje_protocol::SessionId>>>,
+    /// Cancellation tokens for the turns in `active_sessions`.
+    ///
+    /// Kept beside the set rather than inside it because the token must be
+    /// handed to the spawned turn while the set only ever answers "is this
+    /// session busy?". A missing token is what the cancel route reports as
+    /// `409 no_turn`.
+    pub active_turns: Arc<StdMutex<HashMap<smutje_protocol::SessionId, Arc<Cancellation>>>>,
     /// Devices currently registered as executors.
     pub executors: crate::executors::SharedExecutors,
 }
@@ -278,6 +286,7 @@ impl AppState {
             cipher,
             mock,
             active_sessions: Arc::new(StdMutex::new(HashSet::new())),
+            active_turns: Arc::new(StdMutex::new(HashMap::new())),
             executors: Arc::new(crate::executors::ExecutorRegistry::new(executor_timeout)),
         })
     }
