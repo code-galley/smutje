@@ -46,8 +46,8 @@ Scope: `docs/ui-design.md` §8 steps 2, 3, 4 and 7, delivered as nine phases (ty
 ### Settings (§4.5)
 
 - [ ] **SETTINGS-01**: Settings is a screen with a category nav and a content column
-- [ ] **SETTINGS-02**: User can list, add, edit, remove and connection-test providers, including a custom provider id and base URL
-- [ ] **SETTINGS-03**: API keys are write-only — never echoed back — with absent / unchanged / new states and explicit save and cancel
+- [x] **SETTINGS-02**: User can list, add, edit, remove and connection-test providers, including a custom provider id and base URL
+- [x] **SETTINGS-03**: API keys are write-only — never echoed back — with absent / unchanged / new states and explicit save and cancel
 - [ ] **SETTINGS-04**: User can choose the default and small model from the models the server reports
 - [ ] **SETTINGS-05**: User can list devices and revoke one
 - [ ] **SETTINGS-06**: Appearance offers theme, accent and body size, with the contrast test still passing
@@ -155,8 +155,8 @@ The research's seven phases were split into nine at roadmap time (granularity `f
 | CHAT-04 | Phase 5 — Agent chat focus mode | Complete |
 | CHAT-05 | Phase 5 — Agent chat focus mode | Complete |
 | SETTINGS-01 | Phase 6 — Settings | Pending |
-| SETTINGS-02 | Phase 6 — Settings | Pending |
-| SETTINGS-03 | Phase 6 — Settings | Pending |
+| SETTINGS-02 | Phase 6 — Settings | Complete |
+| SETTINGS-03 | Phase 6 — Settings | Complete |
 | SETTINGS-04 | Phase 6 — Settings | Pending |
 | SETTINGS-05 | Phase 6 — Settings | Pending |
 | SETTINGS-06 | Phase 6 — Settings | Pending |

@@ -245,7 +245,10 @@ Plans:
   3. An API key is write-only: an existing key reads as "unchanged" and is never echoed back, and save and cancel are explicit with dirty state visible.
   4. A user can choose the default and small model from what the server reports, list devices and revoke one, and change theme, accent and body size with the contrast test still passing.
   5. The provider list, the expanded provider form and the appearance category draw in both themes at phone width, and every other §4.5 category reads as server-managed instead of offering a control that does nothing.
-**Plans**: TBD
+**Plans**: TBD — except provider management, which landed ahead of the phase
+**Landed so far**: SETTINGS-02 and SETTINGS-03 (add/edit/delete/test of user providers,
+write-only keys) in `b3b379d`. Remaining: default/small model, devices, appearance,
+search and the frame matrix.
 **UI hint**: yes
 **Notes**: The provider form is exported here for Phase 7 to reuse verbatim — building it twice is the alternative. Secret field is three-state (`Absent | Unchanged | New`). `PROJECT.md` is already amended: Settings is forms only, and **no JSON view ships in this milestone** — the Form/JSON toggle, schema validation and scope provenance are deferred with the config API they need. Record in `docs/decisions.md` that providers are form-only, that the write target is shown as a fact rather than a scope control, and that a disabled-looking or fake JSON tab is out of bounds.
 
