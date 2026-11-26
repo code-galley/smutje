@@ -153,16 +153,16 @@ Create a project, session, message, and watch the event stream:
 
 ```sh
 export SMUTJE_DEV_TOKEN=dev-token
-cargo run -p smutje-devcli -- create-project --name demo
-cargo run -p smutje-devcli -- create-session --project <project-id>
-cargo run -p smutje-devcli -- post --session <session-id> "hello"
-cargo run -p smutje-devcli -- watch --session <session-id>
+mbx run -p smutje-devcli -- create-project --name demo
+mbx run -p smutje-devcli -- create-session --project <project-id>
+mbx run -p smutje-devcli -- post --session <session-id> "hello"
+mbx run -p smutje-devcli -- watch --session <session-id>
 ```
 
 Or run the complete live-delivery and replay check:
 
 ```sh
-cargo run -p smutje-devcli -- e2e --url http://127.0.0.1:8080 --token dev-token
+mbx run -p smutje-devcli -- e2e --url http://127.0.0.1:8080 --token dev-token
 ```
 
 For an agent acceptance check without a real LLM, the server can load a
@@ -201,9 +201,9 @@ Jujutsu sync is enabled with `SMUTJE_SYNC=1` and needs `jj` (0.34.x) and `git`
 on the executor. Inspect a project's changes, diff, conflicts, and checkpoint:
 
 ```sh
-cargo run -p smutje-devcli -- sync-status --project <project-id>
-cargo run -p smutje-devcli -- sync-diff --project <project-id>   # REST /sync/diff
-cargo run -p smutje-devcli -- sync-checkpoint --project <project-id> --message "manual"
+mbx run -p smutje-devcli -- sync-status --project <project-id>
+mbx run -p smutje-devcli -- sync-diff --project <project-id>   # REST /sync/diff
+mbx run -p smutje-devcli -- sync-checkpoint --project <project-id> --message "manual"
 ```
 
 The two-executor acceptance flow (clone, push, conflict, resolve) is:
@@ -249,15 +249,20 @@ bash scripts/auth-e2e.sh
 Run the desktop client against a local server:
 
 ```sh
-cargo run -p smutje-client
+mbx run -p smutje-client
 ```
 
-Build the browser client and serve it from the Rust server:
+The browser client is built with trunk and **embedded into the server binary**,
+so the server serves the UI at `/` on the same port as the API and the WebSocket:
 
 ```sh
-(cd bins/client && trunk build --dist dist)
-SMUTJE_WEB_DIR=bins/client/dist cargo run -p smutje-server
+make run        # bundle + Postgres + server on http://127.0.0.1:8080
 ```
+
+`make smoke` proves the built path end to end (health, shell, SPA fallback, wasm
+content type) and stops the server. A server build fails when the embedded bundle
+is missing or older than the client sources; `SMUTJE_WEB_DIR` still overrides the
+bundle at runtime while iterating with `trunk serve`.
 
 Editor and terminal acceptance (requires rust-analyzer):
 
@@ -281,12 +286,22 @@ Requirements: Rust 1.95 (installed by `rustup` from `rust-toolchain.toml`), a
 container runtime for sandboxing later, and Postgres 16 for the server.
 
 ```sh
+make run     # Postgres on 127.0.0.1:55432, server and UI on :8080
+```
+
+or by hand:
+
+```sh
 docker run --rm -d --name smutje-db \
   -e POSTGRES_USER=smutje -e POSTGRES_PASSWORD=smutje -e POSTGRES_DB=smutje \
   -p 5432:5432 postgres:16-alpine
 
-cargo run -p smutje-server
+mbx run -p smutje-server
 ```
+
+`make tools` checks for mbx, trunk and a container runtime; `make help` lists
+every task. `PORT=9000 make run` moves the server port, and `make db-down` stops
+the make-managed database.
 
 Local runs store project workspaces under the platform data directory
 (`~/Library/Application Support/smutje` on macOS, `~/.local/share/smutje` on
@@ -303,11 +318,18 @@ provider keys, `RUST_LOG`) and optionally a TOML file pointed to by
 Before submitting a change, run what CI runs:
 
 ```sh
-cargo fmt --all -- --check
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
-cargo build -p smutje-protocol --target wasm32-unknown-unknown
-cargo build -p smutje-client --target wasm32-unknown-unknown
+make gate    # the same commands, in order, with the web bundle built first
+```
+
+which is:
+
+```sh
+mbx fmt --all
+mbx clippy --workspace --all-targets -- -D warnings
+mbx test --workspace -- --test-threads=1
+mbx build -p smutje-protocol --target wasm32-unknown-unknown
+mbx build -p smutje-client --target wasm32-unknown-unknown
+mbx deny check
 ```
 
 On macOS with Rancher Desktop the testcontainers-based integration tests need

@@ -11,3 +11,8 @@ node_modules/
 /data
 /.tools
 bins/client/dist
+
+# Local end-to-end helpers (Makefile)
+/.mbx-shim
+/.make-server.pid
+/.make-server.log
