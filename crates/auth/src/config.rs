@@ -180,7 +180,36 @@ pub struct Identity {
 impl AuthConfig {
     /// Parses an authentication configuration from TOML.
     pub fn from_toml_str(value: &str) -> Result<Self, AuthError> {
-        toml::from_str(value).map_err(|error| AuthError::Config(error.to_string()))
+        let config: Self =
+            toml::from_str(value).map_err(|error| AuthError::Config(error.to_string()))?;
+        config.validate()?;
+        Ok(config)
+    }
+
+    /// Rejects a configuration that can only fail later.
+    ///
+    /// The resolver templates are substituted at login time, so a template
+    /// without its placeholder used to parse, start the server, and then answer
+    /// `400 atproto.handle_resolver_url must contain {handle}` to the first person
+    /// who tried to sign in. A boot failure is a better place to learn that.
+    fn validate(&self) -> Result<(), AuthError> {
+        if let Some(atproto) = &self.atproto {
+            if let Some(template) = &atproto.handle_resolver_url
+                && !template.contains("{handle}")
+            {
+                return Err(AuthError::Config(
+                    "atproto.handle_resolver_url must contain {handle}".to_owned(),
+                ));
+            }
+            if let Some(template) = &atproto.did_resolver_url
+                && !template.contains("{did}")
+            {
+                return Err(AuthError::Config(
+                    "atproto.did_resolver_url must contain {did}".to_owned(),
+                ));
+            }
+        }
+        Ok(())
     }
 
     /// Reads and parses an authentication configuration from `path`.
@@ -517,4 +546,38 @@ mod tests {
                 .is_err()
         );
     }
+
+    #[test]
+    fn a_resolver_template_without_its_placeholder_is_a_config_error() {
+        let base = r#"
+[atproto]
+client_id = "https://app.example/client"
+redirect_uri = "https://app.example/callback"
+handle_resolver_url = "https://resolver.example/handle"
+"#;
+        let error = AuthConfig::from_toml_str(base).unwrap_err().to_string();
+        assert!(
+            error.contains("{handle}"),
+            "a template missing its placeholder must be rejected at parse time: {error}"
+        );
+
+        let did = r#"
+[atproto]
+client_id = "https://app.example/client"
+redirect_uri = "https://app.example/callback"
+did_resolver_url = "https://resolver.example/did"
+"#;
+        let error = AuthConfig::from_toml_str(did).unwrap_err().to_string();
+        assert!(error.contains("{did}"), "{error}");
+
+        let good = r#"
+[atproto]
+client_id = "https://app.example/client"
+redirect_uri = "https://app.example/callback"
+handle_resolver_url = "https://resolver.example/handle?h={handle}"
+did_resolver_url = "https://resolver.example/did/{did}"
+"#;
+        assert!(AuthConfig::from_toml_str(good).is_ok());
+    }
+
 }
