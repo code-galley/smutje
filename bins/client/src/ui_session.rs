@@ -438,11 +438,11 @@ impl ClientApp {
         // harness disables egui's id-clash warning, so the collision would be
         // silent.
 
-        // The cook is a badge for a turn in flight. Paint it only while a turn
-        // exists — `Active` (Running) or `WaitingForPermission` (Waiting) — and
-        // never in the resting pose: an idle screen must not carry a mascot.
-        // `cook::show` would paint the resting pose if called, so the caller is
-        // the one that decides.
+        // The cook is an inline illustration for a turn in flight. Paint it
+        // only while a turn exists — `Active` (Running) or
+        // `WaitingForPermission` (Waiting) — and never in the resting pose: an
+        // idle screen must not carry a mascot. `cook::show` would paint the
+        // resting pose if called, so the caller is the one that decides.
         let cook_visible = matches!(
             CookState::for_status(status),
             CookState::Running | CookState::Waiting
@@ -496,21 +496,21 @@ impl ClientApp {
                     &mut reveal_rect,
                     &mut reveal_is_last,
                 );
+                // The cook is the last thing the agent is doing: an inline row
+                // after the item walk, left-aligned with the prose. It scrolls
+                // with the conversation, so it is painted here rather than
+                // after the area. The widget adds its own small gap above.
+                if cook_visible {
+                    cook::inline(ui, status);
+                }
                 // Keep the last row clear of the composer edge. The gap is part
                 // of the jump target below: a rect that stopped at the last row
                 // would land the view 12 pt short of the end, where the offset
                 // never equals the maximum — the area would stay un-stuck and
                 // the jump control would never disappear.
-                //
-                // While the cook is visible the tail is the badge's own
-                // `CLEARANCE` (the square plus its edge gap plus one `P8`), so
-                // the newest row's bottom also clears the floating badge; when
-                // it is hidden the old `P12` tail is kept, with no hole.
-                if cook_visible {
-                    ui.add_space(cook::CLEARANCE);
-                } else {
-                    ui.add_space(space::P12);
-                }
+                ui.add_space(space::P12);
+                // `min_rect` now includes the cook, so "↓ latest" targets the
+                // true bottom of the content rather than the last message.
                 if last_rect.is_some() {
                     last_rect = Some(ui.min_rect());
                 }
@@ -578,24 +578,16 @@ impl ClientApp {
             let height = if theme::is_phone_width(ui.ctx()) {
                 size::TOUCH_TARGET
             } else {
-                cook::JUMP_HEIGHT
+                28.0
             };
             let gap = 12.0;
-            // The cook owns the bottom-right corner while a turn runs; the
-            // jump control yields to it (`cook::jump_rect`) so the two overlays
-            // never stack. With the cook hidden the placement is today's,
-            // unchanged (a fixed 120 × 28 button inset 132 from the right).
-            let rect = if cook_visible {
-                cook::jump_rect(out.inner_rect, height)
-            } else {
-                egui::Rect::from_min_size(
-                    egui::pos2(
-                        out.inner_rect.right() - 132.0,
-                        out.inner_rect.bottom() - (height + gap),
-                    ),
-                    egui::vec2(120.0, height),
-                )
-            };
+            let rect = egui::Rect::from_min_size(
+                egui::pos2(
+                    out.inner_rect.right() - 132.0,
+                    out.inner_rect.bottom() - (height + gap),
+                ),
+                egui::vec2(120.0, height),
+            );
             if ui
                 .put(
                     rect,
@@ -606,14 +598,6 @@ impl ClientApp {
             {
                 self.transcript.jump_to_latest = true;
             }
-        }
-
-        // The cook floats over the transcript: painted after the scroll area
-        // at `cook::rect(out.inner_rect)`, so it does not scroll with the
-        // content. `cook_visible` is the policy at this call site — the resting
-        // pose is not painted on an idle screen.
-        if cook_visible {
-            cook::show(ui, cook::rect(out.inner_rect), status, &colors);
         }
 
         // Dispatch what the pass picked, after the area has let `self` go: the

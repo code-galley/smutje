@@ -8,11 +8,16 @@
 //! is rasterised and no image is embedded: every mark is painted with
 //! `epaint` primitives inside the widget's own square.
 //!
-//! The widget is an **overlay**, like the session view's "↓ latest" button: the
-//! session screen paints it after the transcript's scroll area, at a rect
-//! computed from that area's inner rect, so it does not scroll away. The
-//! geometry functions below are the one authority for both overlays and for
-//! the trailing space the transcript reserves ([`CLEARANCE`]).
+//! The widget is an **inline row**, not an overlay: the session screen paints
+//! it inside the transcript's scroll area after the item walk, so it scrolls
+//! with the conversation and reads as the last thing the agent is doing. It is
+//! shown only while a turn exists; the idle screen carries no mascot and no
+//! tail space.
+//!
+//! It is also a **fixed illustration**: every mark comes from the sample's own
+//! palette (`BRAND_INK`, `BRAND_PAPER`, `BRAND_LINEN`, …) rather than from
+//! [`Colors`](crate::theme::Colors), so the cook looks the same in the dark and
+//! light themes. The surrounding chat stays themed; the drawing does not.
 //!
 //! The animation is driven by `SessionStatus` alone, never by streamed text
 //! (`ui_session.rs` records why an inferred suffix was wrong). Only
@@ -25,34 +30,24 @@ use egui::{
 use smutje_protocol::SessionStatus;
 
 use crate::theme::{
-    self, BRAND_BLUSH, BRAND_PANCAKE, BRAND_PANCAKE_CRUST, BRAND_PANCAKE_SHINE, BRAND_PEACH,
-    BRAND_PEACH_SHADE, Colors, space,
+    self, BRAND_BLUSH, BRAND_INK, BRAND_LINEN, BRAND_PAN_INNER, BRAND_PAN_WELL, BRAND_PANCAKE,
+    BRAND_PANCAKE_CRUST, BRAND_PANCAKE_SHINE, BRAND_PAPER, BRAND_PEACH, BRAND_PEACH_SHADE,
+    BRAND_RUST, space,
 };
 
 /// One full toss, in seconds — the sample's loop.
 pub const LOOP_SECONDS: f32 = 2.0;
 
-/// The cook's square. The brief allows 64–96 pt; 72 keeps the toque, face, arm,
-/// pan and pancake legible without turning the corner into chrome.
-pub const SIZE: f32 = 72.0;
-
-/// Gap from the viewport's right and bottom edges to the cook's square.
-pub const EDGE_GAP: f32 = 12.0;
-
-/// The jump control's width and its desktop height (SESSION-09's numbers,
-/// unchanged; the phone class raises the height to its touch target).
-pub const JUMP_WIDTH: f32 = 120.0;
-/// The jump control's desktop height.
-pub const JUMP_HEIGHT: f32 = 28.0;
-
-/// Trailing space the transcript reserves after its last row.
+/// The cook's illustration side on desktop.
 ///
-/// At the bottom of the scroll area this is exactly the distance from the
-/// newest row's bottom to the cook's top, plus one [`space::P8`] gap. It is part
-/// of the scroll content, so it also moves the jump target: a rect that stopped
-/// at the last row would land the view short of the end and the "↓ latest"
-/// control would never disappear.
-pub const CLEARANCE: f32 = SIZE + EDGE_GAP + space::P8;
+/// Small on purpose: it is an illustration, not a control, so it does not need
+/// the 44 pt touch floor. 56 keeps the toque, face, arm, pan and pancake
+/// legible without turning the row into chrome.
+pub const SIZE: f32 = 56.0;
+
+/// The cook's illustration side on a phone. Smaller than [`SIZE`] so the row
+/// never clips in the narrower transcript.
+pub const SIZE_PHONE: f32 = 48.0;
 
 /// What the cook is doing, derived from the server-reported session status.
 ///
@@ -128,37 +123,25 @@ const fn reduced_motion() -> bool {
     false
 }
 
-/// The cook's square in the lower-right corner of `inner`.
-///
-/// This is the one place the position is decided. `inner` is the transcript's
-/// scroll viewport, so the cook floats over the transcript rather than living
-/// in it.
+/// The illustration's side at this width: small on desktop, smaller on a phone.
 #[must_use]
-pub fn rect(inner: Rect) -> Rect {
-    Rect::from_min_size(
-        pos2(
-            inner.right() - EDGE_GAP - SIZE,
-            inner.bottom() - EDGE_GAP - SIZE,
-        ),
-        Vec2::splat(SIZE),
-    )
+pub fn side(ctx: &egui::Context) -> f32 {
+    if theme::is_phone_width(ctx) {
+        SIZE_PHONE
+    } else {
+        SIZE
+    }
 }
 
-/// The "↓ latest" control's rect, in the same bottom lane as the cook.
+/// Paints the cook inline in `ui`'s vertical flow, left-aligned on its own row.
 ///
-/// The cook owns the corner (the user fixed that); the jump control is shifted
-/// left of it and keeps the 12 pt gap above the composer it had before. That is
-/// the "shift the jump control left" fork from the brief: one lane instead of
-/// stacking two overlays, so the transcript loses [`CLEARANCE`] once rather than
-/// twice.
-#[must_use]
-pub fn jump_rect(inner: Rect, height: f32) -> Rect {
-    let cook = rect(inner);
-    let right = cook.left() - space::P8;
-    Rect::from_min_size(
-        pos2(right - JUMP_WIDTH, inner.bottom() - (height + EDGE_GAP)),
-        vec2(JUMP_WIDTH, height),
-    )
+/// `ui` is the transcript's content `Ui`, so the row scrolls with the
+/// conversation. The small gap above it belongs to the widget: the caller adds
+/// the normal tail space after it, and `last_rect` then includes both.
+pub fn inline(ui: &mut Ui, status: SessionStatus) -> egui::Response {
+    ui.add_space(space::P8);
+    let (rect, _) = ui.allocate_exact_size(Vec2::splat(side(ui.ctx())), Sense::hover());
+    show(ui, rect, status)
 }
 
 /// Which eyes the face paints.
@@ -483,21 +466,14 @@ pub fn pose_bounds(pose: &Pose) -> Rect {
 /// Non-interactive by design: [`Sense::hover`] keeps the pointer working
 /// underneath, and the AccessKit node carries a role and a label so a screen
 /// reader announces the turn without the widget printing status text of its
-/// own — the composer already prints WORKING/IDLE.
-pub fn show(ui: &mut Ui, rect: Rect, status: SessionStatus, colors: &Colors) -> egui::Response {
+/// own — the composer already prints WORKING/IDLE. The illustration is painted
+/// from fixed colours, so there is no `Colors` parameter to theme.
+pub fn show(ui: &mut Ui, rect: Rect, status: SessionStatus) -> egui::Response {
     let state = CookState::for_status(status);
     let response = ui.interact(rect, ui.scope_id().with("smutje-cook"), Sense::hover());
 
-    // A 250 ms tint of the badge's border rather than a loop: this is the
-    // "state transition" half of the reduced-motion stance, and egui repaints
-    // itself while the value is in flight.
-    let glow = ui.ctx().animate_bool_with_time(
-        ui.scope_id().with("smutje-cook-running"),
-        matches!(state, CookState::Running),
-        0.25,
-    );
     let now = ui.input(|input| input.time) as f32;
-    paint(ui.painter(), rect, colors, &pose(now, state), glow);
+    paint(ui.painter(), rect, &pose(now, state));
 
     if animating(state) {
         // The loop is the point: keep asking until the turn ends. No other
@@ -509,24 +485,17 @@ pub fn show(ui: &mut Ui, rect: Rect, status: SessionStatus, colors: &Colors) -> 
     response.on_hover_text(state.hint())
 }
 
-fn paint(painter: &egui::Painter, rect: Rect, colors: &Colors, pose: &Pose, glow: f32) {
+fn paint(painter: &egui::Painter, rect: Rect, pose: &Pose) {
+    // No background, border or glow: what paints is the illustration alone.
     let painter = painter.with_clip_rect(painter.clip_rect().intersect(rect));
 
-    painter.rect(
-        rect,
-        theme::radius::DIALOG,
-        colors.bg_panel,
-        Stroke::new(1.0, colors.border.lerp_to_gamma(colors.accent, 0.55 * glow)),
-        StrokeKind::Inside,
-    );
-
-    paint_steam(&painter, rect, colors, pose, glow);
-    paint_body(&painter, rect, colors);
-    paint_head(&painter, rect, colors, pose);
-    paint_arm_and_pan(&painter, rect, colors, pose);
+    paint_steam(&painter, rect, pose);
+    paint_body(&painter, rect);
+    paint_head(&painter, rect, pose);
+    paint_arm_and_pan(&painter, rect, pose);
 }
 
-fn paint_steam(painter: &egui::Painter, rect: Rect, colors: &Colors, pose: &Pose, glow: f32) {
+fn paint_steam(painter: &egui::Painter, rect: Rect, pose: &Pose) {
     for (index, wisp) in pose.steam.iter().enumerate() {
         if wisp.opacity <= 0.01 {
             continue;
@@ -538,19 +507,20 @@ fn paint_steam(painter: &egui::Painter, rect: Rect, colors: &Colors, pose: &Pose
             at(rect, x + 2.4, 38.0 - wisp.lift),
             at(rect, x, STEAM_TOP - wisp.lift),
         ];
-        let alpha = (0.55 * wisp.opacity * glow).clamp(0.0, 1.0);
+        // The sample's stroke-opacity (`0.35`) times the wisp's own fade.
+        let alpha = (0.35 * wisp.opacity).clamp(0.0, 1.0);
         painter.add(egui::epaint::CubicBezierShape::from_points_stroke(
             points,
             false,
             Color32::TRANSPARENT,
-            stroke(rect, colors.text_muted.gamma_multiply(alpha), 1.5),
+            stroke(rect, BRAND_INK.gamma_multiply(alpha), 1.5),
         ));
     }
 }
 
-fn paint_body(painter: &egui::Painter, rect: Rect, colors: &Colors) {
-    let ink = colors.text;
-    let paper = colors.bg_raised;
+fn paint_body(painter: &egui::Painter, rect: Rect) {
+    let ink = BRAND_INK;
+    let paper = BRAND_PAPER;
 
     // Feet first, so the coat's outline sits on top of them.
     for [x0, x1] in [[34.0, 44.0], [56.0, 66.0]] {
@@ -563,7 +533,7 @@ fn paint_body(painter: &egui::Painter, rect: Rect, colors: &Colors) {
         );
     }
 
-    // The coat: the sample's white jacket, one step off the badge's paper.
+    // The coat: the sample's white jacket.
     painter.rect(
         box_at(rect, 30.0, 56.0, 70.0, 88.0),
         corner(rect, 6.0),
@@ -584,14 +554,14 @@ fn paint_body(painter: &egui::Painter, rect: Rect, colors: &Colors) {
     painter.rect(
         box_at(rect, 39.0, 65.0, 61.0, 85.0),
         corner(rect, 3.0),
-        colors.bg_panel,
+        BRAND_LINEN,
         stroke(rect, ink, 1.6),
         StrokeKind::Inside,
     );
     for (y, x1) in [(70.0, 57.0), (74.0, 52.0), (78.0, 57.0)] {
         painter.line_segment(
             [at(rect, 43.0, y), at(rect, x1, y)],
-            stroke(rect, colors.accent, 1.8),
+            stroke(rect, BRAND_RUST, 1.8),
         );
     }
 
@@ -602,9 +572,9 @@ fn paint_body(painter: &egui::Painter, rect: Rect, colors: &Colors) {
     );
 }
 
-fn paint_head(painter: &egui::Painter, rect: Rect, colors: &Colors, pose: &Pose) {
-    let ink = colors.text;
-    let paper = colors.bg_raised;
+fn paint_head(painter: &egui::Painter, rect: Rect, pose: &Pose) {
+    let ink = BRAND_INK;
+    let paper = BRAND_PAPER;
     let bob = pose.bob;
 
     // Ears behind the face.
@@ -715,8 +685,8 @@ fn paint_head(painter: &egui::Painter, rect: Rect, colors: &Colors, pose: &Pose)
     );
 }
 
-fn paint_arm_and_pan(painter: &egui::Painter, rect: Rect, colors: &Colors, pose: &Pose) {
-    let ink = colors.text;
+fn paint_arm_and_pan(painter: &egui::Painter, rect: Rect, pose: &Pose) {
+    let ink = BRAND_INK;
     let hand = rotate(PIVOT, HAND, pose.toss);
     let pan = pose.pan_centre();
 
@@ -729,15 +699,15 @@ fn paint_arm_and_pan(painter: &egui::Painter, rect: Rect, colors: &Colors, pose:
     painter.circle_filled(at(rect, PIVOT.x, PIVOT.y), (3.6 * unit(rect)).max(1.0), ink);
     painter.line_segment(
         [at(rect, PIVOT.x, PIVOT.y), at(rect, hand.x, hand.y)],
-        stroke(rect, colors.bg_raised, 4.4),
+        stroke(rect, BRAND_PAPER, 4.4),
     );
     painter.circle_filled(
         at(rect, PIVOT.x, PIVOT.y),
         (2.2 * unit(rect)).max(1.0),
-        colors.bg_raised,
+        BRAND_PAPER,
     );
 
-    // The handle, then the pan: ink rim, panel-coloured well.
+    // The handle, then the pan: ink rim, the sample's two navy wells.
     painter.line_segment(
         [at(rect, hand.x, hand.y), at(rect, pan.x - 6.8, pan.y + 0.2)],
         stroke(rect, ink, 2.6),
@@ -745,14 +715,14 @@ fn paint_arm_and_pan(painter: &egui::Painter, rect: Rect, colors: &Colors, pose:
     painter.add(EllipseShape {
         center: at(rect, pan.x, pan.y),
         radius: PAN_RADIUS * unit(rect),
-        fill: ink,
-        stroke: Stroke::NONE,
+        fill: BRAND_PAN_WELL,
+        stroke: stroke(rect, ink, 1.4),
         angle: pose.toss,
     });
     painter.add(EllipseShape {
         center: at(rect, pan.x, pan.y - 0.6),
         radius: vec2(PAN_RADIUS.x - 2.0, PAN_RADIUS.y - 1.4) * unit(rect),
-        fill: colors.bg_panel,
+        fill: BRAND_PAN_INNER,
         stroke: Stroke::NONE,
         angle: pose.toss,
     });
@@ -891,10 +861,10 @@ mod tests {
     }
 
     /// The pose stays inside the square at every phase, in every state — and
-    /// therefore inside whatever screen rect the caller allocates.
+    /// therefore inside whatever row rect the caller allocates.
     #[test]
     fn the_pose_stays_within_the_allocated_square() {
-        let square = rect(Rect::from_min_max(pos2(0.0, 0.0), pos2(400.0, 400.0)));
+        let square = Rect::from_min_size(pos2(10.0, 20.0), Vec2::splat(SIZE));
         assert_eq!(square.size(), Vec2::splat(SIZE));
 
         let inside = Rect::from_min_size(Pos2::ZERO, Vec2::splat(UNIT));
@@ -912,66 +882,134 @@ mod tests {
                 );
                 assert!(
                     square.contains_rect(painted),
-                    "{state:?} at {t:.2}s paints outside its 72 pt square: {painted:?}"
+                    "{state:?} at {t:.2}s paints outside its {SIZE} pt square: {painted:?}"
                 );
             }
         }
     }
 
-    /// The two overlays share the bottom lane: the cook owns the corner, the
-    /// jump control sits to its left, and neither overlaps the other.
-    #[test]
-    fn the_cook_and_the_jump_control_share_the_bottom_lane() {
-        for (width, height) in [(1440.0, 900.0), (390.0, 844.0)] {
-            let inner = Rect::from_min_size(pos2(16.0, 40.0), vec2(width - 32.0, height - 260.0));
-            let cook = rect(inner);
-            let jump = jump_rect(inner, JUMP_HEIGHT);
+    /// Every shape one frame of [`show`] emits, flattened out of `Shape::Vec`.
+    ///
+    /// The test paints into a real context and reads the frame's shapes, so a
+    /// card, a themed ink or a missing part is observable rather than assumed
+    /// from the source.
+    fn painted(theme_choice: theme::ThemeChoice) -> Vec<egui::Shape> {
+        let ctx = egui::Context::default();
+        ctx.set_fonts(theme::font_definitions());
+        let input = || egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(200.0, 200.0))),
+            ..Default::default()
+        };
+        let mut priming = ctx.run_ui(input(), |_ui| {});
+        priming.textures_delta.clear();
+        theme::apply(&ctx, theme_choice, 15.0, theme::AccentSwatch::default());
+        let mut output = ctx.run_ui(input(), |ui| {
+            let (rect, _) = ui.allocate_exact_size(Vec2::splat(SIZE), Sense::hover());
+            show(ui, rect, SessionStatus::Active);
+        });
+        output.textures_delta.clear();
 
-            assert!(
-                !cook.intersects(jump),
-                "the overlays overlap: {cook:?} and {jump:?}"
-            );
-            assert!(
-                jump.right() <= cook.left(),
-                "the jump control must sit left of the cook: {jump:?} {cook:?}"
-            );
-            assert!(inner.contains_rect(cook), "{cook:?} leaves {inner:?}");
-            assert!(inner.contains_rect(jump), "{jump:?} leaves {inner:?}");
-            assert!(
-                jump.bottom() <= inner.bottom() - EDGE_GAP,
-                "the jump control keeps its 12 pt gap above the composer"
-            );
-            // The cook's corner: inside the right-hand third and the bottom
-            // fifth of the transcript's viewport.
-            assert!(cook.center().x > inner.right() - SIZE - 2.0 * EDGE_GAP);
-            assert!(cook.center().y > inner.bottom() - SIZE - 2.0 * EDGE_GAP);
+        fn flatten(shape: &egui::Shape, out: &mut Vec<egui::Shape>) {
+            match shape {
+                egui::Shape::Vec(shapes) => {
+                    for shape in shapes {
+                        flatten(shape, out);
+                    }
+                }
+                other => out.push(other.clone()),
+            }
         }
+
+        let mut shapes = Vec::new();
+        for clipped in &output.shapes {
+            flatten(&clipped.shape, &mut shapes);
+        }
+        shapes
     }
 
-    /// The trailing space the transcript reserves really clears the cook, and
-    /// it is at least the old 12 pt gap.
+    /// Every colour a shape fills or strokes with.
+    fn painted_colors(shapes: &[egui::Shape]) -> std::collections::BTreeSet<[u8; 4]> {
+        fn solid(mode: &egui::epaint::ColorMode) -> Option<Color32> {
+            match mode {
+                egui::epaint::ColorMode::Solid(color) => Some(*color),
+                egui::epaint::ColorMode::UV(_) => None,
+            }
+        }
+
+        let mut colors = std::collections::BTreeSet::new();
+        for shape in shapes {
+            let (fill, stroke) = match shape {
+                egui::Shape::Rect(shape) => (Some(shape.fill), Some(shape.stroke.color)),
+                egui::Shape::Circle(shape) => (Some(shape.fill), Some(shape.stroke.color)),
+                egui::Shape::Ellipse(shape) => (Some(shape.fill), Some(shape.stroke.color)),
+                egui::Shape::LineSegment { stroke, .. } => (None, Some(stroke.color)),
+                egui::Shape::Path(shape) => (Some(shape.fill), solid(&shape.stroke.color)),
+                egui::Shape::CubicBezier(shape) => (Some(shape.fill), solid(&shape.stroke.color)),
+                _ => (None, None),
+            };
+            for color in fill.into_iter().chain(stroke) {
+                colors.insert(color.to_array());
+            }
+        }
+        colors
+    }
+
+    /// The badge is gone: the illustration paints no rect anywhere near the
+    /// full square, so there is no card, border or glow behind the character.
     #[test]
-    fn the_transcript_clearance_clears_the_cook() {
-        let inner = Rect::from_min_size(pos2(0.0, 0.0), vec2(600.0, 500.0));
-        let cook = rect(inner);
-        // The reserved gap is derived from the cook, so a resize may not drift
-        // apart from it.
-        const {
-            assert!(
-                CLEARANCE >= SIZE + EDGE_GAP,
-                "the transcript clearance must clear the cook"
-            )
-        };
-        const {
-            assert!(
-                CLEARANCE > space::P12,
-                "the clearance replaces the old P12 gap"
-            )
-        };
+    fn the_illustration_paints_no_badge_rectangle() {
+        let shapes = painted(theme::ThemeChoice::Dark);
+        let mut rects = 0;
+        for shape in &shapes {
+            if let egui::Shape::Rect(rect) = shape {
+                rects += 1;
+                assert!(
+                    rect.rect.width() < SIZE * 0.6 && rect.rect.height() < SIZE * 0.6,
+                    "the cook still paints a card behind the character: {:?}",
+                    rect.rect
+                );
+            }
+        }
         assert!(
-            inner.bottom() - CLEARANCE <= cook.top() - space::P8 + 0.001,
-            "the clearance must leave the P8 gap above the cook"
+            rects >= 4,
+            "the body's own rects did not paint, so the card assertion proved nothing: {rects}"
         );
+    }
+
+    /// The illustration is a fixed drawing, not a themed surface: both themes
+    /// paint the same shapes from the sample's own palette.
+    #[test]
+    fn the_illustration_uses_the_same_fixed_palette_in_both_themes() {
+        let dark = painted(theme::ThemeChoice::Dark);
+        let light = painted(theme::ThemeChoice::Light);
+        assert_eq!(
+            dark.len(),
+            light.len(),
+            "the cook paints a different number of shapes per theme ({} dark, {} light)",
+            dark.len(),
+            light.len()
+        );
+
+        let dark_colors = painted_colors(&dark);
+        let light_colors = painted_colors(&light);
+        assert_eq!(
+            dark_colors, light_colors,
+            "the cook's colours follow the theme; it must be a fixed illustration"
+        );
+        for (name, color) in [
+            ("BRAND_INK", BRAND_INK),
+            ("BRAND_PAPER", BRAND_PAPER),
+            ("BRAND_LINEN", BRAND_LINEN),
+            ("BRAND_RUST", BRAND_RUST),
+            ("BRAND_PAN_WELL", BRAND_PAN_WELL),
+            ("BRAND_PAN_INNER", BRAND_PAN_INNER),
+            ("BRAND_PEACH", BRAND_PEACH),
+        ] {
+            assert!(
+                dark_colors.contains(&color.to_array()),
+                "{name} is not painted, so the port is not using the sample palette: {dark_colors:?}"
+            );
+        }
     }
 
     /// The three accessible names are the brief's and are distinct.

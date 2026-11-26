@@ -2860,3 +2860,56 @@ false while text streamed.
   test. The cook's clearance shortened the phone transcript window by 80 pt, so
   the two pinned-bottom signatures that had been asserting the plan paragraph
   now assert the newest row (the diff patch) instead.
+
+## 2026-11-26 — The cook is an inline, fixed-palette illustration, not an overlay
+
+Supersedes the "status-driven overlay" entry above for placement and painting.
+The user asked for the character to appear inline in the chat and look like
+`animation-sample/Cooking.dc.html`, small, instead of sitting in its own
+rectangle. The widget node, its `SessionStatus` policy and its repaint rule are
+unchanged; everything around them is.
+
+- **No card chrome.** `cook::paint` no longer draws the rounded `bg_panel` rect,
+  the border or the accent glow, and the `animate_bool_with_time` tint that
+  drove the glow is deleted. What paints is the illustration alone. The
+  `smutje-cook` `uiscope` id and the AccessKit `Role::Image` node with its three
+  status labels stay, so a screen reader still announces the turn.
+- **A fixed illustration, not a themed surface.** The drawing used `colors.text`
+  for ink and `colors.bg_raised` for paper, which inverted the white apron and
+  coat on the dark theme. It now paints from the sample's own colours —
+  `BRAND_INK` `#14213D`, `BRAND_PAPER` `#FFFFFF`, `BRAND_LINEN` `#F4F1EA`,
+  `BRAND_PAN_WELL` `#2A3350`, `BRAND_PAN_INNER` `#3B4566` — plus the existing
+  `BRAND_PEACH`, `BRAND_PEACH_SHADE`, `BRAND_PANCAKE*`, `BRAND_BLUSH` and
+  `BRAND_RUST` for the accent marks. They live in `theme.rs`'s illustration
+  palette, deliberately outside the `Colors` contrast table. The surrounding
+  chat stays themed; the illustration reads the same in both themes.
+- **Inline, not overlay.** The session screen paints the cook inside the
+  transcript's scroll area, after the `chat_items_ui` walk and before the tail,
+  while a turn exists. It scrolls with the conversation and reads as the last
+  thing the agent is doing. `cook::inline` allocates its own row, left-aligned
+  with the agent's prose and with one `space::P8` gap above; it is 56 pt on
+  desktop and 48 pt on a phone (`cook::SIZE`, `cook::SIZE_PHONE`). It is an
+  illustration, not a control, so it does not take the 44 pt touch floor.
+- **The overlay machinery is gone.** `cook::CLEARANCE`, `cook::EDGE_GAP`,
+  `cook::rect`, `cook::jump_rect`, `cook::JUMP_WIDTH`, `cook::JUMP_HEIGHT` and
+  their unit tests are deleted. The transcript tail is always `space::P12`
+  again, and "↓ latest" is back at its previous fixed placement (120 × 28,
+  inset 132 from the right; one touch target tall on phones). The jump target
+  is `ui.min_rect()` after the tail, so it includes the cook and still lands on
+  the true bottom.
+- **Focus mode is untouched.** `ui_agent_chat.rs` does not paint the cook —
+  focus mode is a separate decision — and this change does not add it there.
+- **Tests.** `ui::cook` unit tests now also paint a real frame and prove the
+  badge is gone (no rect near the full square) and that Dark and Light emit the
+  same shapes from the same fixed palette. The frame tests in
+  `ui/screen_tests.rs` replace the overlay trio with:
+  `the_cook_paints_only_while_a_turn_exists` (unchanged policy),
+  `the_cook_sits_inline_below_the_newest_message_and_above_the_composer`
+  (sizes and left alignment at 1440×900 and 390×844, both themes),
+  `the_cook_scrolls_with_the_transcript` (a 40 px wheel moves the cook by the
+  same delta as the newest row — an overlay would not move),
+  `the_cook_paints_the_same_illustration_in_both_themes`, and
+  `the_jump_control_reaches_the_bottom_with_the_cook_painted` (`at_bottom`
+  after the jump, control gone, cook's bottom at the viewport's bottom minus the
+  `P12` tail). Must-fail: painting the cook after the scroll area again fails
+  the wheel test; restoring the badge rect fails the no-rectangle test.

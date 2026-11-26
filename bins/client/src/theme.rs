@@ -249,11 +249,25 @@ pub const BRAND_RUST: Color32 = Color32::from_rgb(0xb7, 0x41, 0x0e);
 //
 // These are illustration colours, not text tokens: they sit outside the
 // `Colors` contrast table on purpose and must not be folded into the token
-// system. The first five are the sample's own hexes
-// (`animation-sample/Cooking.dc.html`).
+// system. They are the sample's own hexes
+// (`animation-sample/Cooking.dc.html`), with their own names even where one
+// equals a brand hex: the cook is a fixed drawing, so it must not read
+// `colors.text` (navy on light, cream on dark) or `colors.bg_raised` (white on
+// light, navy on dark) and change with the theme.
 // ---------------------------------------------------------------------------
 
-/// The cook's skin: the sample's peach.
+/// The illustration's ink: the sample's navy.
+pub const BRAND_INK: Color32 = Color32::from_rgb(0x14, 0x21, 0x3d);
+/// The illustration's paper: the sample's white coat, sleeves and hat.
+pub const BRAND_PAPER: Color32 = Color32::from_rgb(0xff, 0xff, 0xff);
+/// The illustration's linen: the sample's apron.
+pub const BRAND_LINEN: Color32 = Color32::from_rgb(0xf4, 0xf1, 0xea);
+/// The pan's outer well: the sample's darker navy.
+pub const BRAND_PAN_WELL: Color32 = Color32::from_rgb(0x2a, 0x33, 0x50);
+/// The pan's inner well: the sample's lighter navy.
+pub const BRAND_PAN_INNER: Color32 = Color32::from_rgb(0x3b, 0x45, 0x66);
+
+// The cook's skin: the sample's peach.
 pub const BRAND_PEACH: Color32 = Color32::from_rgb(0xf2, 0xc8, 0xa0);
 /// The nose and the shadowed side of the peach.
 pub const BRAND_PEACH_SHADE: Color32 = Color32::from_rgb(0xe3, 0xa7, 0x7f);
