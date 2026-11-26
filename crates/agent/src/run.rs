@@ -37,6 +37,15 @@ pub struct LoopSettings {
     pub compaction_threshold: f32,
     /// Model used when neither the session, the agent, nor the config names one.
     pub default_model: Option<String>,
+    /// Model used for titles and conversation summaries.
+    ///
+    /// `crates/config` has carried this field since the config landed, but
+    /// nothing read it, so summaries always ran on the conversation's model. A
+    /// reasoning model can spend a small output budget thinking and return no
+    /// prose at all — an empty summary — which is what made the omission
+    /// visible. Resolved like any other model reference; when it does not
+    /// resolve, the turn warns and summarises with the session's model.
+    pub small_model: Option<String>,
     /// Whether the `task` tool may spawn subagents.
     pub allow_subagents: bool,
     /// Maximum nesting depth for subagents.
@@ -49,6 +58,7 @@ impl Default for LoopSettings {
             max_steps: 40,
             compaction_threshold: 0.8,
             default_model: None,
+            small_model: None,
             allow_subagents: true,
             max_subagent_depth: 2,
         }
@@ -198,7 +208,12 @@ impl AgentLoop {
             if budget.should_compact(&system, &messages) {
                 let (older, recent) = budget.split_for_compaction(&messages);
                 if !older.is_empty() {
-                    let text = summarize(provider.clone(), &model_info, older).await?;
+                    // Summaries run on `small_model` when the config names one:
+                    // the conversation's model may be a reasoning model that
+                    // spends a small output budget before writing anything.
+                    let (summary_provider, summary_model) =
+                        self.summary_target(&provider, &model_info).await;
+                    let text = summarize(summary_provider, &summary_model, older).await?;
                     let removed = u32::try_from(older.len()).unwrap_or(u32::MAX);
                     self.runtime
                         .store
@@ -370,6 +385,33 @@ impl AgentLoop {
             finish_reason,
             messages: persisted,
         })
+    }
+
+    /// The model that writes conversation summaries.
+    ///
+    /// `small_model` when it resolves, the session's model otherwise. A
+    /// misconfigured `small_model` must not turn a compaction into a failed
+    /// turn, so a resolution failure is a warning and a fallback rather than an
+    /// error.
+    async fn summary_target(
+        &self,
+        provider: &Arc<dyn Provider>,
+        model: &smutje_protocol::ModelInfo,
+    ) -> (Arc<dyn Provider>, smutje_protocol::ModelInfo) {
+        let Some(small) = self.runtime.settings.small_model.as_deref() else {
+            return (provider.clone(), model.clone());
+        };
+        match self.runtime.providers.resolve(small).await {
+            Ok(resolved) => resolved,
+            Err(error) => {
+                tracing::warn!(
+                    %error,
+                    model = small,
+                    "small_model did not resolve; summarising with the session model"
+                );
+                (provider.clone(), model.clone())
+            }
+        }
     }
 
     async fn resolve_provider(
@@ -697,7 +739,8 @@ impl AgentLoop {
                     model_info.max_output_tokens.min(u64::from(u32::MAX)) as u32
                 ),
             };
-            let (text, tool_calls) = collect_turn(provider.clone(), request).await?;
+            let collected = collect_turn(provider.clone(), request).await?;
+            let (text, tool_calls) = (collected.text, collected.calls);
             last_text.clone_from(&text);
             if tool_calls.is_empty() {
                 return Ok(last_text);
@@ -779,22 +822,34 @@ impl SubagentRunner for SubagentRunnerImpl {
     }
 }
 
-async fn collect_turn(
-    provider: Arc<dyn Provider>,
-    request: ChatRequest,
-) -> Result<(String, Vec<ToolCall>)> {
-    let mut text = String::new();
-    let mut calls = Vec::new();
+/// What one non-streaming-into-the-loop call produced.
+struct Collected {
+    text: String,
+    calls: Vec<ToolCall>,
+    finish: Option<FinishReason>,
+    usage: TokenUsage,
+}
+
+async fn collect_turn(provider: Arc<dyn Provider>, request: ChatRequest) -> Result<Collected> {
+    let mut collected = Collected {
+        text: String::new(),
+        calls: Vec::new(),
+        finish: None,
+        usage: TokenUsage::default(),
+    };
     let mut stream = provider.stream(request);
     while let Some(item) = stream.next().await {
         match item? {
-            StreamEvent::TextDelta(delta) => text.push_str(&delta),
-            StreamEvent::ToolCall(call) => calls.push(call),
-            StreamEvent::Finish(_) => {}
-            StreamEvent::ReasoningDelta(_) | StreamEvent::Usage(_) => {}
+            StreamEvent::TextDelta(delta) => collected.text.push_str(&delta),
+            StreamEvent::ToolCall(call) => collected.calls.push(call),
+            StreamEvent::Finish(reason) => collected.finish = Some(reason),
+            StreamEvent::Usage(call_usage) => {
+                collected.usage = collected.usage.saturating_add(call_usage);
+            }
+            StreamEvent::ReasoningDelta(_) => {}
         }
     }
-    Ok((text, calls))
+    Ok(collected)
 }
 
 async fn summarize(
@@ -808,6 +863,16 @@ async fn summarize(
     // "ollama/..." not found` — a failure that only shows up once the
     // conversation is long enough to compact, which is why it looked like a
     // per-message problem (2026-11-26).
+    // A reasoning model spends output tokens before it writes prose, so a
+    // 1 024-token cap can be entirely consumed by thinking and the summary
+    // arrives empty. Ask for up to 4 096 — the model's own advertised maximum is
+    // the ceiling, because asking for more than it can emit is a 400 on some
+    // endpoints.
+    let budget = if model.max_output_tokens == 0 {
+        1_024
+    } else {
+        model.max_output_tokens.min(4_096)
+    } as u32;
     let request = ChatRequest {
         model: model.id.clone(),
         system: Some(SUMMARY_PROMPT.to_string()),
@@ -817,15 +882,19 @@ async fn summarize(
         }],
         tools: Vec::new(),
         temperature: Some(0.0),
-        max_output_tokens: Some(1_024),
+        max_output_tokens: Some(budget),
     };
-    let (text, _) = collect_turn(provider, request).await?;
-    if text.trim().is_empty() {
-        return Err(AgentError::Invalid(
-            "compaction produced an empty summary".into(),
-        ));
+    let collected = collect_turn(provider, request).await?;
+    if collected.text.trim().is_empty() {
+        // Say what arrived, not just that nothing did: an operator reading this
+        // needs to know whether the budget ran out on reasoning, the model
+        // stopped for another reason, or the endpoint answered nothing at all.
+        return Err(AgentError::Invalid(format!(
+            "compaction produced an empty summary (model {}, budget {budget} output tokens, finish {:?}, {} output tokens billed); a reasoning model can spend the budget before writing prose — set `small_model` in the OpenCode config to a non-reasoning model, or give it a larger output limit",
+            model.id, collected.finish, collected.usage.output_tokens
+        )));
     }
-    Ok(text)
+    Ok(collected.text)
 }
 
 fn to_provider_message(message: &Message) -> Option<ChatMessage> {

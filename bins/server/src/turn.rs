@@ -157,6 +157,8 @@ async fn run_turn(
         state.broker.clone(),
     ));
 
+    // Read `small_model` before `config` moves into the runtime.
+    let small_model = config.config.small_model.clone();
     let runtime = AgentRuntime {
         providers: Arc::new(registry),
         tools: Arc::new(tool_registry),
@@ -167,6 +169,10 @@ async fn run_turn(
         todos: state.todos.clone(),
         settings: LoopSettings {
             default_model: state.settings.default_model.clone(),
+            // The OpenCode config's `small_model`, documented "for titles and
+            // summaries". Unused until now; summaries fall back to the session
+            // model when it is absent or does not resolve.
+            small_model,
             ..LoopSettings::default()
         },
         diagnostics,

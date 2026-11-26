@@ -511,6 +511,188 @@ async fn compaction_triggers_for_a_small_context_window() {
     );
 }
 
+/// A summary is the `small_model`'s job when the config names one.
+///
+/// The conversation's model may be a reasoning model that spends a small
+/// output budget thinking; `small_model` is the documented escape hatch
+/// ("for titles and summaries") and was parsed but never read.
+#[tokio::test]
+async fn summaries_run_on_the_small_model_when_it_resolves() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    std::fs::write(root.join("hello.txt"), "hello\n").unwrap();
+    let session = Session {
+        id: SessionId::from_uuid(Uuid::new_v4()),
+        project_id: ProjectId::from_uuid(Uuid::new_v4()),
+        title: "compact".into(),
+        status: SessionStatus::Idle,
+        executor_device_id: None,
+        agent: Some("build".into()),
+        model: Some("main/main-model".into()),
+        created_at: Utc::now(),
+        updated_at: Utc::now(),
+    };
+    let store = Arc::new(MemoryStore::new(session.clone()));
+    store
+        .seed_user_message(&format!("Please update hello.txt. {}", "x".repeat(2_000)))
+        .await;
+    store.seed_user_message("Still there?").await;
+
+    let model = |provider: &str, id: &str| ModelInfo {
+        provider: provider.into(),
+        id: id.into(),
+        name: id.into(),
+        context_window: 1_200,
+        max_output_tokens: 8_192,
+        supports_tools: true,
+        supports_reasoning: false,
+        cost: None,
+    };
+    let main = Arc::new(MockProvider::new(
+        "main",
+        vec![model("main", "main-model")],
+        vec![vec![
+            StreamEvent::TextDelta("done".into()),
+            StreamEvent::Finish(FinishReason::Stop),
+        ]],
+    ));
+    let small = Arc::new(MockProvider::new(
+        "small",
+        vec![model("small", "small-model")],
+        vec![vec![
+            StreamEvent::TextDelta("The user wants hello.txt updated.".into()),
+            StreamEvent::Finish(FinishReason::Stop),
+        ]],
+    ));
+    let mut registry = ProviderRegistry::new();
+    registry.register(main.clone());
+    registry.register(small.clone());
+
+    let runtime = AgentRuntime {
+        providers: Arc::new(registry),
+        tools: Arc::new(ToolRegistry::builtin()),
+        permissions: Arc::new(PermissionEngine::new(
+            PermissionConfig::default(),
+            Arc::new(RecordingBroker::new(PermissionDecision::AllowOnce)),
+        )),
+        store: store.clone(),
+        sandbox: Arc::new(LocalSandbox::new(root)),
+        config: Arc::new(config_for(root)),
+        todos: Arc::new(MemoryTodoStore::default()),
+        settings: LoopSettings {
+            default_model: Some("main/main-model".into()),
+            small_model: Some("small/small-model".into()),
+            compaction_threshold: 0.5,
+            ..LoopSettings::default()
+        },
+        diagnostics: None,
+    };
+    let result = AgentLoop::new(runtime, session, "test-project", root)
+        .run()
+        .await
+        .unwrap();
+    assert_eq!(result.text, "done");
+
+    let small_requests = small.requests();
+    assert_eq!(
+        small_requests.len(),
+        1,
+        "the summary is the small model's only call"
+    );
+    assert_eq!(small_requests[0].model, "small-model");
+    assert_eq!(
+        small_requests[0].max_output_tokens,
+        Some(4_096),
+        "the summary asks for room, capped by the model's maximum"
+    );
+
+    let main_requests = main.requests();
+    assert_eq!(
+        main_requests.len(),
+        1,
+        "the main model answered, it did not summarise"
+    );
+    assert_eq!(main_requests[0].model, "main-model");
+}
+
+/// An empty summary names what arrived and the knob that fixes it.
+#[tokio::test]
+async fn an_empty_summary_says_what_arrived_and_what_to_change() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    std::fs::write(root.join("hello.txt"), "hello\n").unwrap();
+    let session = Session {
+        id: SessionId::from_uuid(Uuid::new_v4()),
+        project_id: ProjectId::from_uuid(Uuid::new_v4()),
+        title: "compact".into(),
+        status: SessionStatus::Idle,
+        executor_device_id: None,
+        agent: Some("build".into()),
+        model: Some("mock/mock-model".into()),
+        created_at: Utc::now(),
+        updated_at: Utc::now(),
+    };
+    let store = Arc::new(MemoryStore::new(session.clone()));
+    store
+        .seed_user_message(&format!("Please update hello.txt. {}", "x".repeat(2_000)))
+        .await;
+    store.seed_user_message("Still there?").await;
+
+    let provider = Arc::new(MockProvider::new(
+        "mock",
+        vec![ModelInfo {
+            provider: "mock".into(),
+            id: "mock-model".into(),
+            name: "Mock".into(),
+            context_window: 1_200,
+            max_output_tokens: 8_192,
+            supports_tools: true,
+            supports_reasoning: true,
+            cost: None,
+        }],
+        // A reasoning model that spends the budget thinking: finish, no prose.
+        vec![vec![StreamEvent::Finish(FinishReason::Stop)]],
+    ));
+    let mut registry = ProviderRegistry::new();
+    registry.register(provider.clone());
+
+    let runtime = AgentRuntime {
+        providers: Arc::new(registry),
+        tools: Arc::new(ToolRegistry::builtin()),
+        permissions: Arc::new(PermissionEngine::new(
+            PermissionConfig::default(),
+            Arc::new(RecordingBroker::new(PermissionDecision::AllowOnce)),
+        )),
+        store: store.clone(),
+        sandbox: Arc::new(LocalSandbox::new(root)),
+        config: Arc::new(config_for(root)),
+        todos: Arc::new(MemoryTodoStore::default()),
+        settings: LoopSettings {
+            default_model: Some("mock/mock-model".into()),
+            compaction_threshold: 0.5,
+            ..LoopSettings::default()
+        },
+        diagnostics: None,
+    };
+    let error = match AgentLoop::new(runtime, session, "test-project", root)
+        .run()
+        .await
+    {
+        Ok(turn) => panic!("an empty summary must stop the turn, got {:?}", turn.text),
+        Err(error) => error.to_string(),
+    };
+    assert!(error.contains("empty summary"), "{error}");
+    assert!(
+        error.contains("mock-model"),
+        "the model must be named: {error}"
+    );
+    assert!(
+        error.contains("small_model"),
+        "the message must name the knob that fixes it: {error}"
+    );
+    assert!(error.contains("4096"), "the budget must be stated: {error}");
+}
+
 struct FakeDiagnostics {
     calls: AtomicUsize,
 }
