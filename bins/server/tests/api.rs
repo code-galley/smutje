@@ -14,13 +14,14 @@ use http_body_util::BodyExt;
 use serde_json::{Value, json};
 use smutje_agent::{Cancellation, PermissionBroker, PermissionRequest};
 use smutje_protocol::{
-    DeviceCapabilities, Event, EventPayload, PermissionDecision, PermissionPrompt, Platform,
-    ProjectId, ProviderApi, SessionId, SessionStatus, UserId,
+    DeviceCapabilities, Event, EventPayload, MessageRole, PermissionDecision, PermissionPrompt,
+    Platform, ProjectId, ProviderApi, SessionId, SessionStatus, UserId,
 };
 use smutje_server::{Settings, build_app, state::AppState, turn};
 use smutje_storage::{
-    DeviceRepository, EventRepository, NewDevice, NewProject, NewProviderDefinition, NewSession,
-    PgStore, ProjectRepository, ProviderDefinitionRepository, SessionRepository, UserRepository,
+    DeviceRepository, EventRepository, MessageRepository, NewDevice, NewProject,
+    NewProviderDefinition, NewSession, PgStore, ProjectRepository, ProviderDefinitionRepository,
+    SessionRepository, UserRepository,
 };
 use std::{sync::Arc, time::Duration};
 use testcontainers::ContainerAsync;
@@ -2563,6 +2564,89 @@ async fn mcp_endpoint_reports_a_failed_connection() {
     assert_eq!(items[0]["tools"], 0);
     let error = items[0]["error"].as_str().expect("failure message");
     assert!(!error.is_empty(), "the failure must say why: {body}");
+}
+
+/// A turn builds its provider registry for the **project's owner**.
+///
+/// The regression this catches: a provider created in Settings belongs to the
+/// user who created it, while `run_turn` used to build the registry for the
+/// fixed development user. On a server with real accounts that produced
+/// "no model providers configured" immediately after a successful setup.
+#[tokio::test]
+async fn a_turn_builds_its_registry_for_the_project_owner() {
+    let Some(harness) = harness().await else {
+        return;
+    };
+    let other = harness
+        .store
+        .upsert_user(UserId::from_uuid(uuid::Uuid::new_v4()), "turn-owner")
+        .await
+        .unwrap();
+    harness
+        .store
+        .create_user_provider_definition(
+            other.id,
+            NewProviderDefinition {
+                id: "owner-only".into(),
+                name: "Owner only".into(),
+                api: ProviderApi::Openai,
+                // Nothing listens here: the turn must get past the registry check
+                // and fail at the provider call, not at "no model providers".
+                base_url: "http://127.0.0.1:1/v1".into(),
+            },
+            None,
+        )
+        .await
+        .unwrap();
+    let project = harness
+        .store
+        .create_project(other.id, NewProject::named("turn-owner-project"))
+        .await
+        .unwrap();
+    let session = harness
+        .store
+        .create_session(NewSession {
+            project_id: project.id,
+            title: Some("turn".into()),
+            agent: None,
+            model: Some("owner-only/model".into()),
+        })
+        .await
+        .unwrap();
+
+    smutje_server::turn::maybe_start(&harness.state, &session).await;
+
+    let mut reply = None;
+    for _ in 0..100 {
+        let messages = harness.store.list_messages(session.id, None).await.unwrap();
+        if let Some(last) = messages
+            .iter()
+            .rev()
+            .find(|message| message.role != MessageRole::User)
+            && !last.parts.is_empty()
+        {
+            reply = Some(last.clone());
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    let reply = reply.expect("the turn must answer, even with a broken provider");
+    let text: String = reply
+        .parts
+        .iter()
+        .filter_map(|part| match part {
+            smutje_protocol::Part::Text { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        !text.contains("no model providers configured"),
+        "the owner's provider must reach the turn's registry: {text}"
+    );
+    assert!(
+        text.contains("Agent error"),
+        "the turn should fail at the provider call instead: {text}"
+    );
 }
 
 #[tokio::test]

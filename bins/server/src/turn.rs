@@ -119,11 +119,15 @@ async fn run_turn(
         .context("loading OpenCode configuration")?;
     let config = Arc::new(config);
 
+    // The registry belongs to the project's owner, not to the development user:
+    // a provider defined in Settings is stored under the user who defined it, so
+    // building for `dev_user` made every real account's provider invisible to
+    // its own turns ("no model providers configured" after a successful setup).
     let registry = providers_setup::build_registry(
         &config,
         &state.store,
         &state.cipher,
-        state.dev_user.id,
+        project.owner_id,
         state.mock.clone(),
     )
     .await
