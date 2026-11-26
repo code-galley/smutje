@@ -63,6 +63,10 @@ fn take<T: Clone>(slot: &Mutex<Option<T>>) -> Option<T> {
     slot.lock().expect("capture lock").clone()
 }
 
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().expect("capture lock")
+}
+
 fn query_pairs(url: &str) -> HashMap<String, String> {
     Url::parse(url)
         .expect("authorization URL")
@@ -347,6 +351,7 @@ struct AtMock {
     base: String,
     par_form: Arc<Mutex<Option<HashMap<String, String>>>>,
     par_dpop: Arc<Mutex<Option<String>>>,
+    par_attempts: Arc<Mutex<Vec<String>>>,
     token_form: Arc<Mutex<Option<HashMap<String, String>>>>,
     token_dpop: Arc<Mutex<Option<String>>>,
     session_auth: Arc<Mutex<Option<String>>>,
@@ -384,16 +389,35 @@ async fn at_par(
     State(mock): State<AtMock>,
     headers: HeaderMap,
     Form(form): Form<HashMap<String, String>>,
-) -> Json<Value> {
+) -> Response {
+    let proof = header_string(&headers, "DPoP").unwrap_or_default();
+    lock(&mock.par_attempts).push(proof.clone());
+    // A real authorization server (bsky's does) may answer the first, nonce-less
+    // proof with `use_dpop_nonce` and a `DPoP-Nonce` header.
+    let has_nonce = proof_nonce(&proof).as_deref() == Some("mock-nonce");
+    if !has_nonce {
+        return (
+            StatusCode::BAD_REQUEST,
+            [(header::HeaderName::from_static("dpop-nonce"), "mock-nonce")],
+            Json(json!({ "error": "use_dpop_nonce" })),
+        )
+            .into_response();
+    }
     set(&mock.par_form, form);
-    set(
-        &mock.par_dpop,
-        header_string(&headers, "DPoP").unwrap_or_default(),
-    );
+    set(&mock.par_dpop, proof);
     Json(json!({
         "request_uri": "urn:ietf:params:oauth:request_uri:mock",
         "expires_in": 60,
     }))
+    .into_response()
+}
+
+fn proof_nonce(proof: &str) -> Option<String> {
+    let (_, payload) = decode_dpop(proof);
+    payload
+        .get("nonce")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
 }
 
 async fn at_token(
@@ -432,6 +456,7 @@ async fn at_session(State(mock): State<AtMock>, headers: HeaderMap) -> Response 
 async fn atproto_par_dpop_flow() {
     let par_form = Arc::new(Mutex::new(None));
     let par_dpop = Arc::new(Mutex::new(None));
+    let par_attempts = Arc::new(Mutex::new(Vec::new()));
     let token_form = Arc::new(Mutex::new(None));
     let token_dpop = Arc::new(Mutex::new(None));
     let session_auth = Arc::new(Mutex::new(None));
@@ -440,11 +465,13 @@ async fn atproto_par_dpop_flow() {
     let (token_form_c, token_dpop_c) = (token_form.clone(), token_dpop.clone());
     let (session_auth_c, session_dpop_c) = (session_auth.clone(), session_dpop.clone());
 
+    let par_attempts_c = par_attempts.clone();
     let base = spawn(move |base| {
         let mock = AtMock {
             base,
             par_form: par_form_c,
             par_dpop: par_dpop_c,
+            par_attempts: par_attempts_c,
             token_form: token_form_c,
             token_dpop: token_dpop_c,
             session_auth: session_auth_c,
@@ -523,9 +550,24 @@ async fn atproto_par_dpop_flow() {
     assert_eq!(par["code_challenge_method"], "S256");
     assert_eq!(par["login_hint"], "alice.test");
     assert_eq!(par["dpop_jkt"], dpop.jkt());
+    // PAR is DPoP-protected: the first attempt is challenged with
+    // `use_dpop_nonce`, the second carries the server's nonce.
+    let attempts = lock(&par_attempts).clone();
+    assert_eq!(attempts.len(), 2, "one challenge, one accepted proof");
+    let (_, first) = decode_dpop(&attempts[0]);
     assert!(
-        take(&par_dpop).unwrap_or_default().is_empty(),
-        "PAR must not carry a DPoP header"
+        first.get("nonce").is_none(),
+        "the first proof cannot know the nonce yet"
+    );
+    let (accepted_header, accepted) = decode_dpop(&attempts[1]);
+    assert_eq!(accepted["nonce"], "mock-nonce");
+    assert_eq!(accepted["htm"], "POST");
+    assert_eq!(accepted["htu"], format!("{base}/at/par"));
+    assert_eq!(accepted_header["jwk"]["x"], dpop.public_jwk()["x"]);
+    assert_eq!(
+        take(&par_dpop).unwrap_or_default(),
+        attempts[1],
+        "the stored proof is the accepted one"
     );
 
     let mismatch = client

@@ -59,16 +59,19 @@ impl AuthClient {
             ("login_hint", login_hint),
             ("dpop_jkt", jkt),
         ];
-        let response = self
-            .http
-            .post(par_endpoint)
-            .header(ACCEPT, "application/json")
-            .form(&form)
-            .send()
-            .await
-            .map_err(http_error)?;
-        let status = response.status();
-        let body = response.text().await.map_err(http_error)?;
+        // AT Protocol's PAR is a DPoP-protected request: the authorization
+        // server requires a proof here, not only at the token endpoint, and it
+        // may answer with `use_dpop_nonce` before accepting one.
+        let (status, body) = dpop_send(|nonce| {
+            let proof = dpop.proof("POST", par_endpoint.as_str(), nonce, None)?;
+            Ok(self
+                .http
+                .post(par_endpoint.clone())
+                .header(ACCEPT, "application/json")
+                .header("DPoP", proof)
+                .form(&form))
+        })
+        .await?;
         ensure_success(status, &body)?;
         let par = parse_token_response(&body)?;
         let request_uri = json_string(&par, "request_uri").ok_or_else(|| {
@@ -140,7 +143,6 @@ impl AuthClient {
         let dpop = DpopKey::from_bytes(dpop_bytes)?;
 
         let token_endpoint = secure_url(&state.token_endpoint, config.allow_http)?;
-        let proof = dpop.proof("POST", &state.token_endpoint, None, None)?;
         let form: Vec<(&str, String)> = vec![
             ("grant_type", "authorization_code".to_owned()),
             ("code", code.to_owned()),
@@ -148,17 +150,16 @@ impl AuthClient {
             ("client_id", state.client_id.clone()),
             ("code_verifier", state.code_verifier.clone()),
         ];
-        let response = self
-            .http
-            .post(token_endpoint)
-            .header(ACCEPT, "application/json")
-            .header("DPoP", proof)
-            .form(&form)
-            .send()
-            .await
-            .map_err(http_error)?;
-        let status = response.status();
-        let body = response.text().await.map_err(http_error)?;
+        let (status, body) = dpop_send(|nonce| {
+            let proof = dpop.proof("POST", token_endpoint.as_str(), nonce, None)?;
+            Ok(self
+                .http
+                .post(token_endpoint.clone())
+                .header(ACCEPT, "application/json")
+                .header("DPoP", proof)
+                .form(&form))
+        })
+        .await?;
         ensure_success(status, &body)?;
         let tokens = parse_token_response(&body)?;
         let access_token = json_string(&tokens, "access_token").ok_or_else(|| {
@@ -176,18 +177,16 @@ impl AuthClient {
             pds.trim_end_matches('/')
         );
         let session_endpoint = secure_url(&session_url, config.allow_http)?;
-        let proof = dpop.proof("GET", &session_url, None, Some(&access_token))?;
-        let response = self
-            .http
-            .get(session_endpoint)
-            .header(ACCEPT, "application/json")
-            .header(AUTHORIZATION, format!("DPoP {access_token}"))
-            .header("DPoP", proof)
-            .send()
-            .await
-            .map_err(http_error)?;
-        let status = response.status();
-        let body = response.text().await.map_err(http_error)?;
+        let (status, body) = dpop_send(|nonce| {
+            let proof = dpop.proof("GET", &session_url, nonce, Some(&access_token))?;
+            Ok(self
+                .http
+                .get(session_endpoint.clone())
+                .header(ACCEPT, "application/json")
+                .header(AUTHORIZATION, format!("DPoP {access_token}"))
+                .header("DPoP", proof))
+        })
+        .await?;
         ensure_success(status, &body)?;
         let session: Value = serde_json::from_str(&body).map_err(|error| {
             AuthError::InvalidResponse(format!("session response is not JSON: {error}"))
@@ -422,6 +421,47 @@ fn hex_digit(byte: u8) -> Option<u8> {
         b'A'..=b'F' => Some(byte - b'A' + 10),
         _ => None,
     }
+}
+
+/// Sends a DPoP-protected request, retrying once with the nonce an
+/// authorization server asks for.
+///
+/// A server that wants a nonce answers `400 {"error":"use_dpop_nonce"}` with a
+/// `DPoP-Nonce` header; the proof must then carry that value in its `nonce`
+/// claim. Both AT Protocol's PAR and its token endpoint do this (bsky's
+/// authorization server does), and a fresh proof is signed for each attempt
+/// because the `jti` may not be reused.
+async fn dpop_send(
+    mut build: impl FnMut(Option<&str>) -> Result<reqwest::RequestBuilder, AuthError>,
+) -> Result<(reqwest::StatusCode, String), AuthError> {
+    let mut nonce: Option<String> = None;
+    for attempt in 0..2 {
+        let response = build(nonce.as_deref())?.send().await.map_err(http_error)?;
+        let status = response.status();
+        let challenge = response
+            .headers()
+            .get("dpop-nonce")
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_owned);
+        let body = response.text().await.map_err(http_error)?;
+        if status.is_success() {
+            return Ok((status, body));
+        }
+        if attempt == 0
+            && needs_dpop_nonce(&body)
+            && let Some(challenge) = challenge
+        {
+            nonce = Some(challenge);
+            continue;
+        }
+        return Ok((status, body));
+    }
+    unreachable!("at most two attempts")
+}
+
+/// Whether an error body is the DPoP nonce challenge.
+fn needs_dpop_nonce(body: &str) -> bool {
+    body.contains("use_dpop_nonce")
 }
 
 /// The DID in a handle-resolver response.
