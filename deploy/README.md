@@ -27,6 +27,34 @@ The `.env` values are interpolated by compose. `DATABASE_URL` must point at the
 `postgres` service in the compose network. `SMUTJE_DEV_TOKEN` is the temporary
 Phase 1 dev credential; it will be replaced by real auth in Phase 4.
 
+## Port
+
+One listener serves the API, the WebSocket and the web UI. `SMUTJE_PORT`
+(default `8080`) is interpolated into the compose port mapping, the bind address
+and the healthcheck, so changing it in `.env` is enough:
+
+```sh
+SMUTJE_PORT=9000 docker compose --env-file .env -f deploy/docker-compose.yml up -d
+```
+
+## Web UI
+
+The web client is built with `trunk` during the image build and **embedded in the
+server binary**: `docker compose build` needs network access the first time, because
+trunk downloads `wasm-bindgen` and `wasm-opt`. There is no `dist/` mount and no
+`SMUTJE_WEB_DIR` to set for a normal deployment.
+
+A local server build embeds the bundle too, and fails if it is missing or older than
+the client sources:
+
+```sh
+cd bins/client && trunk build --release   # after touching client code
+cd ../.. && mbx build -p smutje-server
+```
+
+`SMUTJE_WEB_DIR` still overrides the embedded bundle at runtime, which is useful for
+iterating with `trunk serve`.
+
 ## Podman (rootless)
 
 The equivalent rootless file needs no privileged mode:
@@ -137,10 +165,10 @@ AT DIDs/handle domains and OIDC emails/domains live in the auth TOML.
 
 ## Web client
 
-The server serves the wasm client from `SMUTJE_WEB_DIR` with SPA fallback. The
-slim runtime image does not include the built assets; either build them with
-trunk (`cd bins/client && trunk build --dist dist`) and mount/copy the directory
-into the container, or extend `deploy/Containerfile` with a trunk build stage.
+The wasm client is built with trunk during the image build and embedded in the
+server binary; the slim runtime image needs no assets and no mount. The server
+serves it at `/` with SPA fallback, on the same port as the API and the WebSocket.
+`SMUTJE_WEB_DIR` overrides the embedded bundle at runtime (development only).
 Set `SMUTJE_PUBLIC_URL` to the same public HTTPS origin so web login redirects
 and the AT Protocol client metadata resolve correctly. For a separately hosted
 dev build, add its origin to `SMUTJE_CORS_ORIGINS`.

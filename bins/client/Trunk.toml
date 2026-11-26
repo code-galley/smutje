@@ -1,9 +1,11 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 #
 # Build the web client with `trunk build --release` from this directory.
-# The output lands in `dist/`; serve it with the server by pointing
-# `SMUTJE_WEB_DIR` at that directory (for example
-# `SMUTJE_WEB_DIR=bins/client/dist`).
+# The output lands in `dist/`, where `bins/server/build.rs` embeds it into the
+# server binary: a server build FAILS if the bundle is missing or older than the
+# client sources, so run trunk after touching any client code.
+# `SMUTJE_WEB_DIR` still overrides the embedded bundle at runtime for development
+# (for example `SMUTJE_WEB_DIR=bins/client/dist`).
 
 [build]
 target = "index.html"

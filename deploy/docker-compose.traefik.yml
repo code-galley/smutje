@@ -71,7 +71,7 @@ services:
       traefik.http.routers.smutje-ws.priority: "100"
 
       # --- Service ----------------------------------------------------------
-      traefik.http.services.smutje.loadbalancer.server.port: "8080"
+      traefik.http.services.smutje.loadbalancer.server.port: "${SMUTJE_PORT:-8080}"
       traefik.http.services.smutje.loadbalancer.passhostheader: "true"
 
       # --- Security headers -------------------------------------------------

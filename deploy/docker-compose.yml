@@ -24,7 +24,8 @@ services:
         condition: service_healthy
     environment:
       DATABASE_URL: ${DATABASE_URL:-postgres://smutje:smutje@postgres:5432/smutje}
-      SMUTJE_LISTEN: ${SMUTJE_LISTEN:-0.0.0.0:8080}
+      # One listener serves the API, the WebSocket and the embedded web UI.
+      SMUTJE_LISTEN: 0.0.0.0:${SMUTJE_PORT:-8080}
       SMUTJE_DEV_TOKEN: ${SMUTJE_DEV_TOKEN:-dev-token}
       SMUTJE_DEV_USER: ${SMUTJE_DEV_USER:-dev}
       SMUTJE_DATA_DIR: ${SMUTJE_DATA_DIR:-/data}
@@ -47,15 +48,16 @@ services:
       SMUTJE_ACCESS_TOKEN_TTL: ${SMUTJE_ACCESS_TOKEN_TTL:-3600}
       SMUTJE_REFRESH_TOKEN_TTL: ${SMUTJE_REFRESH_TOKEN_TTL:-2592000}
       SMUTJE_AUTH_STATE_TTL: ${SMUTJE_AUTH_STATE_TTL:-600}
+      # The web bundle is embedded in the image; this only overrides it.
       SMUTJE_WEB_DIR: ${SMUTJE_WEB_DIR:-}
       SMUTJE_CORS_ORIGINS: ${SMUTJE_CORS_ORIGINS:-}
       SMUTJE_ALLOWED_REDIRECTS: ${SMUTJE_ALLOWED_REDIRECTS:-}
     ports:
-      - "8080:8080"
+      - "${SMUTJE_PORT:-8080}:${SMUTJE_PORT:-8080}"
     volumes:
       - smutje-data:/data
     healthcheck:
-      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8080/healthz"]
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:${SMUTJE_PORT:-8080}/healthz"]
       interval: 10s
       timeout: 5s
       retries: 12
