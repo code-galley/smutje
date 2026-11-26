@@ -50,7 +50,9 @@ if [ ! -f .env ]; then
     {
         echo "POSTGRES_PASSWORD=$(openssl rand -hex 24)"
         echo "SMUTJE_DEV_TOKEN=$(openssl rand -hex 24)"
-        echo "SMUTJE_ENCRYPTION_KEY=$(openssl rand -hex 32)"
+        # `SecretCipher::from_base64`: the value is decoded, so it must be the
+        # base64 of 32 bytes (44 chars), not 32 hex characters.
+        echo "SMUTJE_ENCRYPTION_KEY=$(openssl rand -base64 32)"
         echo "RUST_LOG=info"
     } > .env
     echo "    wrote a new .env"
@@ -60,22 +62,25 @@ REMOTE
 
 echo "==> verifying inside the host"
 ssh "$HOST" "DIR='$DIR' bash -s" <<'REMOTE'
+# `--wait` returns non-zero when a container is not healthy, so a crash-looping
+# server cannot be reported as a successful deploy (it was, once: the key was the
+# wrong shape and the old loop swallowed every failed exec).
 set -euo pipefail
 cd ~/"$DIR"
-for _ in $(seq 1 60); do
-    if docker compose exec -T server curl -fsS http://127.0.0.1:8080/healthz >/dev/null 2>&1; then
-        break
-    fi
-    sleep 1
-done
-docker compose exec -T server curl -fsS http://127.0.0.1:8080/healthz >/dev/null || {
-    echo "healthz did not answer; docker compose logs server" >&2
+if ! docker compose up -d --wait; then
+    echo "the stack did not become healthy; last log lines:" >&2
+    docker compose logs server --tail=30 >&2 || true
     exit 1
-}
+fi
+docker compose ps
+docker compose exec -T server curl -fsS http://127.0.0.1:8080/healthz >/dev/null
 echo "    healthz ok"
+echo -n "    providers: "
 docker compose exec -T server curl -fsS http://127.0.0.1:8080/api/v1/auth/providers
 echo ""
-docker compose ps
+# Routing is testable before DNS exists: Traefik already answers for the Host.
+code=$(curl -sk -o /dev/null -w '%{http_code}' --resolve smutje.sys-tem.org:443:127.0.0.1     https://smutje.sys-tem.org/healthz || true)
+echo "    traefik route: ${code:-no answer} (200 once the certificate exists)"
 REMOTE
 
 echo "==> deployed. https://smutje.sys-tem.org needs a DNS record: smutje CNAME dyn.sys-tem.org"
