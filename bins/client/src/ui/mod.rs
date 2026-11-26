@@ -16,6 +16,7 @@
 
 pub mod chat_sidebar;
 pub mod composer;
+pub(crate) mod cook;
 pub mod diff;
 pub mod executor_option;
 pub mod gallery;

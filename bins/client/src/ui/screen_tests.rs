@@ -35,6 +35,7 @@ use crate::{
     state::{BottomTab, EditorTabState, MobileTab},
     theme::{ThemeChoice, size, space},
     ui::{
+        cook,
         fixtures::{self, Fixture},
         test_harness::{self, Capture, Harness},
     },
@@ -59,8 +60,11 @@ const CASES: [Case; 5] = [
         fixture: fixtures::mid_stream,
         // The transcript opens pinned to the bottom (SESSION-07), so a short
         // viewport legitimately culls the first message. Sign on text that
-        // scrolls with the newest output, not on the opening turn.
-        signatures: &["Plan: retry thrice, then fail.", "Fix sync push retries"],
+        // scrolls with the newest output, not on the opening turn — and since
+        // the cook's `CLEARANCE` shortened the phone window, the signature is
+        // the newest row (the diff patch) rather than the plan paragraph above
+        // it.
+        signatures: &["retry(|| send())", "Fix sync push retries"],
     },
     Case {
         screen: Screen::Settings,
@@ -348,8 +352,10 @@ const SESSION_STATES: [SessionState; 7] = [
         // The opening turn is culled at 390×844 (SESSION-07 pins the view to
         // the bottom, so the oldest row legitimately scrolls out); the plan's
         // assertion is on the newest output instead, which is the row a
-        // non-drawing state would actually lose.
-        signatures: &["Plan: retry thrice, then fail."],
+        // non-drawing state would actually lose. The cook's `CLEARANCE` then
+        // shortened that window further, so the signature is the diff patch —
+        // the transcript's final row — not the plan paragraph above it.
+        signatures: &["retry(|| send())"],
         absent: &[],
         below_floor: false,
         phone_scroll: false,
@@ -3315,4 +3321,241 @@ fn the_phone_exit_is_the_breadcrumb_only() {
         Screen::Session,
         "{case}: clicking the session crumb must return to the session it came from"
     );
+}
+
+// ---------------------------------------------------------------------------
+// The cook (`ui::cook`): a `SessionStatus`-driven overlay on the transcript.
+// ---------------------------------------------------------------------------
+
+/// The cook's three accessible names, exactly as `ui::cook` paints them.
+const COOK_RUNNING: &str = "Smutje is cooking";
+const COOK_WAITING: &str = "Smutje is waiting for you";
+const COOK_RESTING: &str = "Smutje is idle";
+const COOK_ALL: [&str; 3] = [COOK_RUNNING, COOK_WAITING, COOK_RESTING];
+
+/// The two FOUND-10 widths the cook is measured at; both themes run on each.
+const COOK_SIZES: [(f32, f32); 2] = [(1440.0, 900.0), (390.0, 844.0)];
+
+/// Renders `fixture`'s session route and returns the app beside the capture.
+///
+/// The app is returned because the cook is anchored to the transcript's own
+/// viewport (`ScrollAreaOutput::inner_rect`), which only the app records; a
+/// capture alone would have to guess it from the frame.
+fn render_session_with_app(
+    fixture: &Fixture,
+    size: egui::Vec2,
+    theme: ThemeChoice,
+) -> (ClientApp, Capture) {
+    let mut app = fixture.app();
+    app.router.go(Screen::Session);
+    let mut harness = Harness::new(size, theme);
+    let capture = harness.settle(|ui| app.frame_ui(ui));
+    (app, capture)
+}
+
+/// The cook is visible exactly while a turn exists, and its name is the turn's.
+///
+/// The negative half is the policy at the call site: `cook::show` happily paints
+/// the resting pose, so a caller that forgot to gate it would leave an idle
+/// screen carrying a mascot badge — which is what `COOK_RESTING`'s absence
+/// catches.
+#[test]
+fn the_cook_paints_only_while_a_turn_exists() {
+    let size = egui::vec2(1440.0, 900.0);
+    let theme = ThemeChoice::Dark;
+
+    for (fixture, present, absent) in [
+        (fixtures::mid_stream(), COOK_RUNNING, COOK_WAITING),
+        (fixtures::permission_pending(), COOK_WAITING, COOK_RUNNING),
+    ] {
+        let case = format!("{} Session 1440×900 Dark", fixture.name);
+        let (_, capture) = render_session_with_app(&fixture, size, theme);
+        assert!(
+            capture.rect_of(present).is_some(),
+            "{case}: the cook is not addressable as {present:?}: {:?}",
+            capture.texts
+        );
+        assert!(
+            capture.rect_of(absent).is_none(),
+            "{case}: the cook is addressable as {absent:?}, but its name is the turn's status"
+        );
+    }
+
+    // Resting is not a turn: no cook node of any name.
+    let (_, idle) = render_session_with_app(&fixtures::idle_finished(), size, theme);
+    for name in COOK_ALL {
+        assert!(
+            idle.rect_of(name).is_none(),
+            "idle_finished Session: the cook must not be painted while resting, but \
+             {name:?} is in the tree: {:?}",
+            idle.texts
+        );
+    }
+}
+
+/// The badge floats inside the transcript's viewport, clear of the composer
+/// and of the newest row, at both widths and in both themes.
+///
+/// At 390×844 the same rect is the phone assertion: 72 pt is comfortably above
+/// the 44 pt touch floor, and the badge must neither cover the composer nor the
+/// last row.
+#[test]
+fn the_cook_floats_in_the_corner_and_covers_neither_the_composer_nor_the_last_row() {
+    for (width, height) in COOK_SIZES {
+        let size = egui::vec2(width, height);
+        for theme in [ThemeChoice::Dark, ThemeChoice::Light] {
+            let case = format!("long_transcript Session {width}×{height} {theme:?}");
+            let (app, capture) = render_session_with_app(&fixtures::long_transcript(), size, theme);
+
+            let viewport = app
+                .transcript
+                .viewport
+                .unwrap_or_else(|| panic!("{case}: the transcript recorded no viewport"));
+            let cook = capture.rect_of(COOK_RUNNING).unwrap_or_else(|| {
+                panic!(
+                    "{case}: the running cook is not in the frame: {:?}",
+                    capture.texts
+                )
+            });
+
+            assert!(
+                (cook.width() - cook::SIZE).abs() < 0.5 && (cook.height() - cook::SIZE).abs() < 0.5,
+                "{case}: the badge is {cook:?}, not the {} pt square",
+                cook::SIZE
+            );
+            assert!(
+                cook.height() >= size::TOUCH_TARGET - 0.5,
+                "{case}: the badge reports {:.1} px, below the {} px touch floor",
+                cook.height(),
+                size::TOUCH_TARGET
+            );
+            assert!(
+                viewport.contains_rect(cook),
+                "{case}: the badge {cook:?} leaves the transcript viewport {viewport:?}"
+            );
+
+            let composer = composer_rect(&capture, &case);
+            assert!(
+                !cook.intersects(composer),
+                "{case}: the badge {cook:?} covers the composer {composer:?}"
+            );
+
+            let last = capture.rect_of("note 23").unwrap_or_else(|| {
+                panic!(
+                    "{case}: the newest row is not in the frame, so the overlap \
+                     assertion would prove nothing: {:?}",
+                    capture.texts
+                )
+            });
+            assert!(
+                last.bottom() <= cook.top(),
+                "{case}: the badge {cook:?} covers the newest row {last:?}"
+            );
+        }
+    }
+}
+
+/// With both overlays present the cook owns the corner and the jump control
+/// yields: they are in one bottom lane, and never intersect.
+#[test]
+fn the_cook_and_the_jump_control_never_overlap() {
+    for (width, height) in COOK_SIZES {
+        let size = egui::vec2(width, height);
+        for theme in [ThemeChoice::Dark, ThemeChoice::Light] {
+            let case = format!("long_transcript Session {width}×{height} {theme:?} scrolled");
+            let mut app = fixtures::long_transcript().app();
+            app.router.go(Screen::Session);
+            let mut harness = Harness::new(size, theme);
+            // One settling pass before the wheel: the area only consumes a
+            // delta for a rect it has already laid out.
+            harness.settle(|ui| app.frame_ui(ui));
+            let capture = harness.wheel(
+                egui::pos2(width * 0.5, height * 0.4),
+                egui::vec2(0.0, 400.0),
+                |ui| app.frame_ui(ui),
+            );
+
+            let cook = capture.rect_of(COOK_RUNNING).unwrap_or_else(|| {
+                panic!(
+                    "{case}: the running cook left the frame while scrolling: {:?}",
+                    capture.texts
+                )
+            });
+            let jump = capture.rect_of("↓ latest").unwrap_or_else(|| {
+                panic!(
+                    "{case}: the jump control is absent although the transcript was \
+                     scrolled away from the bottom: {:?}",
+                    capture.texts
+                )
+            });
+
+            assert!(
+                !cook.intersects(jump),
+                "{case}: the two overlays stack: cook {cook:?}, jump {jump:?}"
+            );
+            assert!(
+                jump.right() <= cook.left(),
+                "{case}: the jump control must sit left of the cook: {jump:?} {cook:?}"
+            );
+
+            let composer = composer_rect(&capture, &case);
+            assert!(
+                !cook.intersects(composer) && !jump.intersects(composer),
+                "{case}: an overlay reaches the composer ({composer:?}): cook {cook:?}, \
+                 jump {jump:?}"
+            );
+        }
+    }
+}
+
+/// The badge's trailing space really clears it, and does not make the end
+/// unreachable.
+///
+/// The tail lives inside the scroll content, so it is part of the jump target:
+/// at the bottom the newest row's bottom must sit `CLEARANCE` above the
+/// viewport's, and `at_bottom` must still be true after settling. Keeping the
+/// old `P12` while the badge floats over the corner would leave the last row
+/// under it — which is what the clearance assertion catches.
+#[test]
+fn the_cook_clearance_keeps_the_last_row_above_it_and_the_end_reachable() {
+    for (width, height) in COOK_SIZES {
+        let size = egui::vec2(width, height);
+        for theme in [ThemeChoice::Dark, ThemeChoice::Light] {
+            let case = format!("long_transcript Session {width}×{height} {theme:?}");
+            let (app, capture) = render_session_with_app(&fixtures::long_transcript(), size, theme);
+            let viewport = app
+                .transcript
+                .viewport
+                .unwrap_or_else(|| panic!("{case}: the transcript recorded no viewport"));
+
+            assert!(
+                app.transcript.at_bottom,
+                "{case}: the transcript could not reach its end after settling with the \
+                 cook visible (offset {:.1})",
+                app.transcript.offset
+            );
+            assert!(
+                capture.rect_of("↓ latest").is_none(),
+                "{case}: the jump control is painted at the bottom, so the end was not \
+                 reached: {:?}",
+                capture.texts
+            );
+
+            let last = capture.rect_of("note 23").unwrap_or_else(|| {
+                panic!(
+                    "{case}: the newest row is not in the frame: {:?}",
+                    capture.texts
+                )
+            });
+            let floor = viewport.bottom() - cook::CLEARANCE;
+            assert!(
+                last.bottom() <= floor + 0.5,
+                "{case}: the newest row's bottom {:.1} does not clear the {} pt cook \
+                 clearance (the viewport's bottom is {:.1})",
+                last.bottom(),
+                cook::CLEARANCE,
+                viewport.bottom()
+            );
+        }
+    }
 }

@@ -244,6 +244,35 @@ pub const BRAND_CREAM: Color32 = Color32::from_rgb(0xf4, 0xf1, 0xea);
 /// Brand rust from the artboard; the light theme's accent.
 pub const BRAND_RUST: Color32 = Color32::from_rgb(0xb7, 0x41, 0x0e);
 
+// ---------------------------------------------------------------------------
+// Illustration palette — the painted cook (`ui::cook`).
+//
+// These are illustration colours, not text tokens: they sit outside the
+// `Colors` contrast table on purpose and must not be folded into the token
+// system. The first five are the sample's own hexes
+// (`animation-sample/Cooking.dc.html`).
+// ---------------------------------------------------------------------------
+
+/// The cook's skin: the sample's peach.
+pub const BRAND_PEACH: Color32 = Color32::from_rgb(0xf2, 0xc8, 0xa0);
+/// The nose and the shadowed side of the peach.
+pub const BRAND_PEACH_SHADE: Color32 = Color32::from_rgb(0xe3, 0xa7, 0x7f);
+/// The pancake's batter.
+pub const BRAND_PANCAKE: Color32 = Color32::from_rgb(0xf0, 0xc2, 0x7a);
+/// The pancake's crust ring.
+pub const BRAND_PANCAKE_CRUST: Color32 = Color32::from_rgb(0xc9, 0x8a, 0x3d);
+/// The pancake's highlight.
+pub const BRAND_PANCAKE_SHINE: Color32 = Color32::from_rgb(0xff, 0xf3, 0xc4);
+/// The cheek accent, pre-blended here because a half-transparent accent would
+/// need a forbidden four-channel constructor at the paint site.
+///
+/// Derivation: the sample paints the accent (`#B7410E`) at 35 % over the peach
+/// face (`#F2C8A0`). Blending in sRGB,
+/// `0.65·(242, 200, 160) + 0.35·(183, 65, 14) = (221, 153, 109)` = `#DD996D`.
+/// The face it sits on is the same peach in both themes, so one fixed colour
+/// reads as a cheek in both.
+pub const BRAND_BLUSH: Color32 = Color32::from_rgb(0xdd, 0x99, 0x6d);
+
 /// Resolved palette for the active theme.
 ///
 /// Every field is a token from `docs/ui-design.md` §2.1 (dark) and §2.4

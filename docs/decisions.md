@@ -2799,3 +2799,64 @@ ids and the prompt-healed ids. Still log-only (no hub publish: no controller
 can be subscribed during `assemble`), still idempotent (a healed row is no
 longer orphaned on the next boot), and the 2026-11-18 "silent reset" rule is
 superseded for exactly this reason: silence is invisible to a replay.
+
+## 2026-11-26 — The cook is a status-driven overlay, not chrome and not an activity inference
+
+The session screen now paints the painted Smutje (`ui::cook`, ported from
+`animation-sample/Cooking.dc.html`) while a turn runs. It is a single
+`SessionStatus`-driven overlay, never a reading of streamed text: the 2026-11-26
+rule that the server-reported status is the only activity signal stands, and an
+inferred suffix was already removed for being true before the first token and
+false while text streamed.
+
+- **Visible only while a turn exists.** The caller shows it for
+  `CookState::Running` (`Active`) and `CookState::Waiting`
+  (`WaitingForPermission`), and not for `Resting` (`Idle`, `Migrating`,
+  `Archived`). `cook::show` would paint the resting pose if called, so the
+  policy lives at the call site: an idle screen must not carry a mascot badge.
+  `Migrating` deliberately has no invented motion.
+- **It is an overlay over the transcript, not a row.** `cook::rect(inner)` is
+  computed from the scroll area's `inner_rect` and painted after the scroll
+  area, so the badge floats and does not scroll away. The transcript's trailing
+  space is `cook::CLEARANCE` (`SIZE + EDGE_GAP + space::P8`) while it is visible,
+  replacing the fixed `space::P12`; on an idle screen the old tail is kept, so
+  there is no 100 pt hole. Because the tail is scroll content, it is also part
+  of the jump target, and the transcript can still reach `at_bottom`.
+- **The cook owns the bottom-right corner; the jump control yields.**
+  `cook::jump_rect` shifts the "↓ latest" control left of the badge in the same
+  bottom lane, so the two overlays never stack. When the cook is hidden the jump
+  control keeps its previous placement.
+- **Non-interactive, with a name.** `Sense::hover` keeps the pointer working
+  underneath; the AccessKit node is `Role::Image` labelled `Smutje is cooking`,
+  `Smutje is waiting for you`, or (the resting pose, never painted by the
+  session) `Smutje is idle`. Only `Running` requests a repaint; every still
+  state costs nothing per frame.
+- **Reduced motion is a switch with no signal yet.** `cook::animating` gates the
+  loop and `cook::reduced_motion` currently returns `false`, so the widget
+  passes `0`/static nowhere yet. A11Y-05 owns the real platform/OS signal; the
+  switch is the one place to thread it through. State changes still ease via
+  `animate_bool_with_time` (a 250 ms border tint, not a loop).
+- **The palette is illustration, not tokens.** `BRAND_PEACH`,
+  `BRAND_PEACH_SHADE`, `BRAND_PANCAKE`, `BRAND_PANCAKE_CRUST`,
+  `BRAND_PANCAKE_SHINE`, and `BRAND_BLUSH` are illustration colours in
+  `theme.rs`, deliberately outside the `Colors` contrast table and not to be
+  folded into the token system. `BRAND_BLUSH` is pre-blended there because a
+  half-transparent accent at the paint site would need a forbidden four-channel
+  constructor: the sample paints the rust accent (`#B7410E`) at 35 % over the
+  peach face (`#F2C8A0`), and sRGB blending gives
+  `0.65·(242, 200, 160) + 0.35·(183, 65, 14) = #DD996D`. The face is the same
+  peach in both themes, so one fixed colour reads as a cheek in both.
+- **Tests.** `ui::cook`'s own unit tests cover the status mapping, the still
+  poses, the loop, the pose bounds, the shared bottom lane, the clearance, and
+  the accessible names. The frame tests in `ui/screen_tests.rs` are
+  `the_cook_paints_only_while_a_turn_exists` (Active → `Smutje is cooking`,
+  Waiting → `Smutje is waiting for you`, Idle → no cook node at all),
+  `the_cook_floats_in_the_corner_and_covers_neither_the_composer_nor_the_last_row`,
+  `the_cook_and_the_jump_control_never_overlap`, and
+  `the_cook_clearance_keeps_the_last_row_above_it_and_the_end_reachable`. The
+  first runs at 1440×900 Dark; the other three at 1440×900 and 390×844 in both
+  themes. Painting the resting pose fails the idle test; keeping `P12` fails
+  the clearance test; leaving the jump control in the corner fails the overlap
+  test. The cook's clearance shortened the phone transcript window by 80 pt, so
+  the two pinned-bottom signatures that had been asserting the plan paragraph
+  now assert the newest row (the diff patch) instead.
