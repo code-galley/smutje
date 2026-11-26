@@ -42,7 +42,7 @@ SHIM := $(CURDIR)/.mbx-shim
 SERVER := $(CURDIR)/target/debug/smutje-server
 
 .DEFAULT_GOAL := help
-.PHONY: help tools web server db db-down run smoke test lint fmt clippy deny gate client executor clean
+.PHONY: help tools web server db db-down run smoke auth test lint fmt clippy deny gate client executor clean
 
 help:
 	@echo "Smutje — local end-to-end tasks"
@@ -53,6 +53,7 @@ help:
 	@echo "  make db         start Postgres on 127.0.0.1:$(PG_PORT) (idempotent)"
 	@echo "  make run        db + server, serving API, WS and UI on :$(PORT)"
 	@echo "  make smoke      build, start, assert /healthz, / and the wasm, stop"
+	@echo "  make auth       db + server + mock auth: OIDC, Matrix and AT Proto logins"
 	@echo "  make test       web + workspace tests, serially"
 	@echo "  make lint       fmt + workspace clippy at -D warnings"
 	@echo "  make deny       licence, ban, source and advisory policy"
@@ -144,6 +145,14 @@ smoke: server db
 	 [ "$$code" = "404" ] || { echo "a missing asset answered $$code, not 404"; exit 1; }; \
 	 echo "    a missing asset is a 404"; \
 	 echo "==> smoke passed"
+
+# Local login: the mock authorization server on :19000 plus the server configured
+# to trust it. The mock approves every consent, so each provider completes
+# without a real identity provider.
+auth: server db
+	@mkdir -p $(DATA_DIR)
+	@PORT=$(PORT) PG_PORT=$(PG_PORT) DATA_DIR=$(DATA_DIR) DATABASE_URL=$(DATABASE_URL) \
+		MBX=$(MBX) bash scripts/local-auth.sh
 
 test: web
 	@echo "==> workspace tests (serial; the client and the containers share state)"

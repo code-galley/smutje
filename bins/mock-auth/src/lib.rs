@@ -49,6 +49,13 @@ pub struct Config {
     pub oidc_email: String,
     /// `name` claim returned by the OIDC userinfo endpoint.
     pub oidc_name: String,
+    /// `preferred_username` claim returned by the OIDC userinfo endpoint.
+    ///
+    /// A bare localpart by default, which is what a generic provider shows and
+    /// what a `kind = "matrix"` provider deliberately refuses to treat as a
+    /// handle; set it to an MXID (`@alice:mock.local`) to exercise the Matrix
+    /// mapping.
+    pub oidc_username: String,
     /// DID resolved by the AT Protocol handle endpoint.
     pub atproto_did: String,
     /// Handle returned by the PDS session endpoint.
@@ -66,6 +73,7 @@ impl Default for Config {
             oidc_subject: "oidc-user-1".to_owned(),
             oidc_email: "alice@example.com".to_owned(),
             oidc_name: "Alice Example".to_owned(),
+            oidc_username: "alice".to_owned(),
             atproto_did: "did:plc:mockalice".to_owned(),
             atproto_handle: "alice.test".to_owned(),
             atproto_email: "alice@example.com".to_owned(),
@@ -85,6 +93,7 @@ impl Config {
             oidc_subject: env_or("MOCK_AUTH_OIDC_SUBJECT", defaults.oidc_subject),
             oidc_email: env_or("MOCK_AUTH_OIDC_EMAIL", defaults.oidc_email),
             oidc_name: env_or("MOCK_AUTH_OIDC_NAME", defaults.oidc_name),
+            oidc_username: env_or("MOCK_AUTH_OIDC_USERNAME", defaults.oidc_username),
             atproto_did: env_or("MOCK_AUTH_ATPROTO_DID", defaults.atproto_did),
             atproto_handle: env_or("MOCK_AUTH_ATPROTO_HANDLE", defaults.atproto_handle),
             atproto_email: env_or("MOCK_AUTH_ATPROTO_EMAIL", defaults.atproto_email),
@@ -365,7 +374,7 @@ async fn oidc_userinfo(State(state): State<AppState>, headers: HeaderMap) -> Res
         "sub": config.oidc_subject,
         "email": config.oidc_email,
         "name": config.oidc_name,
-        "preferred_username": "alice",
+        "preferred_username": config.oidc_username,
     }))
     .into_response()
 }

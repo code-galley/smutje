@@ -239,8 +239,22 @@ curl -X POST http://localhost:8080/api/v1/auth/oidc/keycloak/start \
 curl http://localhost:8080/api/v1/auth/providers
 ```
 
+### Local login
+
+`make auth` builds and starts a mock authorization server (OIDC, Matrix and AT
+Protocol endpoints) and the server configured to trust it:
+
+```sh
+make auth          # implies make server and make db; Ctrl-C stops the mock
+```
+
+Open the printed URL and the login screen lists **Mock OIDC**, **Matrix** and the
+AT Protocol handle form (use `alice.test`). Every consent is auto-approved, so a
+login completes without a real identity provider; the Matrix provider links
+handle `@alice:mock.local`, which is what `kind = "matrix"` normalises.
+
 The full OIDC + AT Protocol linking flow, refresh rotation, and device
-revocation run against the local mock authorization server:
+revocation run against the same mock:
 
 ```sh
 bash scripts/auth-e2e.sh
