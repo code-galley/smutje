@@ -8,6 +8,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod cancellation;
 pub mod context;
 pub mod error;
 pub mod permissions;
@@ -15,6 +16,7 @@ pub mod prompt;
 pub mod run;
 pub mod store;
 
+pub use cancellation::Cancellation;
 pub use context::{ContextBudget, estimate_messages_tokens, estimate_system_tokens};
 pub use error::{AgentError, Result};
 pub use permissions::{

@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Session view: streamed messages, tool cards, diffs, permissions, composer.
 
+use std::collections::HashSet;
+
 use egui::{CollapsingHeader, Frame, Label, Panel, RichText, ScrollArea, Ui};
 use smutje_protocol::{MessageId, MessageRole, SessionStatus};
 
 use crate::{
+    api::CancelOutcome,
     app::{ClientApp, FocusTarget},
     chat_stream::{ItemKey, MessageRef, Presentation, StreamItem, ToolRef, ToolResultRef},
     reducer::short_time,
@@ -65,6 +68,11 @@ pub struct TranscriptView {
     /// view did not move. It is not used for layout; egui owns the position.
     #[cfg_attr(not(test), allow(dead_code, reason = "read by the scroll tests"))]
     pub offset: f32,
+    /// The scroll viewport's screen rect last frame, from the area's
+    /// `ScrollAreaOutput::inner_rect`. Recorded so a frame test can assert a
+    /// painted row sits inside the visible window (the prompt-reveal test).
+    #[cfg_attr(not(test), allow(dead_code, reason = "read by the reveal test"))]
+    pub viewport: Option<egui::Rect>,
 }
 
 impl ClientApp {
@@ -130,6 +138,30 @@ impl ClientApp {
             }
         }
 
+        if let Some((session_id, result)) = task::take_ready(&mut self.cancel_pending) {
+            match result {
+                Ok(CancelOutcome::Stopped) => {
+                    if self.selected_session == Some(session_id) {
+                        // The status is left to the server's `SessionUpdated`;
+                        // the toast only confirms the request left.
+                        self.toast_info("Stopping…");
+                    }
+                }
+                Ok(CancelOutcome::AlreadyEnded) => {
+                    if self.selected_session == Some(session_id) {
+                        // Nothing was signalled: the server had no turn, and
+                        // this device had no local token either. Claiming
+                        // "Stopping…" here was the false confirmation.
+                        self.toast_info("That turn had already ended.");
+                    }
+                }
+                Err(error) => {
+                    self.note_error(&error);
+                    self.toast_error(format!("Could not stop the turn: {error}"));
+                }
+            }
+        }
+
         if let Some((_session_id, result)) = task::take_ready(&mut self.model_pending) {
             match result {
                 // The reply is the updated row: the one place a model change
@@ -154,21 +186,41 @@ impl ClientApp {
                 continue;
             };
             match promise.try_take() {
-                // 04-16/T3: a 2xx is an *acceptance*, not a resolution, so
-                // nothing is removed here. The prompt must stay in `permissions`
-                // for `PermissionResolved` to move it into `resolved` with the
-                // decision — it is the only thing that can title the settled
-                // card. Until that event lands, `permissions_ui` keeps the
-                // user's own answer on screen. If the event never arrives the
-                // prompt stays open with that answer shown: visible rather than
-                // silently settled, which is the deliberate trade.
-                Ok((_, Ok(()))) => {}
+                Ok((_, Ok(()))) => {
+                    // The POST only records the answer. The prompt stays open
+                    // until `PermissionResolved` arrives: it is the only thing
+                    // that can title the settled card, and the event is the
+                    // authority on who won. The optimistic answer below keeps
+                    // showing the user's pick until then.
+                }
                 Ok((_, Err(error))) => {
-                    // A failed POST removes nothing either: the prompt stays
-                    // open, still showing the optimistic answer, and the toast
-                    // below is the only thing that says the POST failed. A
-                    // retry or a later event can still settle it.
-                    self.toast_error(format!("Permission answer failed: {error}"));
+                    if error.status == Some(404) {
+                        // The broker holds prompts in memory, so the server
+                        // answering 404 means this request is not pending in
+                        // the process that received the answer — a restart, or
+                        // a prompt that timed out. No `PermissionResolved` is
+                        // coming for it, so drop the stale card here instead of
+                        // leaving a prompt the user can never settle.
+                        self.session
+                            .permissions
+                            .retain(|prompt| prompt.request_id != request);
+                        self.permission_answers.remove(&request);
+                        // The status is the other half of the stale prompt: a
+                        // replay can leave `waiting_for_permission` with no
+                        // card to answer, and `flush_ready` refuses to post
+                        // while it sees that status. There is nothing left to
+                        // wait for, so settle the row to `idle` and let the
+                        // queue move.
+                        if self.session.permissions.is_empty()
+                            && self.session.status() == SessionStatus::WaitingForPermission
+                            && let Some(session) = self.session.session.as_mut()
+                        {
+                            session.status = SessionStatus::Idle;
+                        }
+                        self.toast_info("That permission prompt is no longer pending.");
+                    } else {
+                        self.toast_error(format!("Permission answer failed: {error}"));
+                    }
                 }
                 Err(pending) => {
                     self.permission_pending.insert(request, pending);
@@ -177,10 +229,8 @@ impl ClientApp {
         }
 
         // Keep the optimistic map no larger than the open prompts: an answer is
-        // dropped as soon as its prompt leaves `permissions`, and only the
-        // `PermissionResolved` event removes it (04-16/T3) — a POST's success no
-        // longer does. So a long session cannot grow the map, and a prompt whose
-        // event is lost keeps its answer visible instead of losing it.
+        // dropped once its prompt leaves `permissions`, which only the
+        // `PermissionResolved` event does.
         self.permission_answers.retain(|request, _| {
             self.session
                 .permissions
@@ -362,10 +412,6 @@ impl ClientApp {
         }
 
         ui.add_space(space::P8);
-        // D-41: the prompt is chrome outside the scroll area, pinned above the
-        // composer, because the one thing a user must answer cannot be
-        // something they have to hunt for.
-        self.permissions_ui(ui, &colors);
 
         // The salt names the session: two mounted session views (Phase 5's
         // focus mode, a phone sheet) must not share the panel's state.
@@ -393,13 +439,52 @@ impl ClientApp {
         let session_id = self.selected_session;
         let mut jump = self.transcript.jump_to_latest;
         let mut last_rect = None;
+        let mut answers = Vec::new();
+        // A new ask is the one arrival allowed to move the view (2026-11-26):
+        // a request id not seen in this session's transcript arms a reveal to
+        // *its own row*, so the question the user must answer is visible even
+        // when they were reading further up and even though the card sits where
+        // it interrupted the stream rather than at the end. The arm is once per
+        // id; the flight stays pending — re-targeted, instantly, with the live
+        // viewport until the card is inside it — because the arm frame's
+        // viewport can shrink on the next one and streamed rows move under any
+        // stale target. Streamed rows never arm it: SESSION-07's stick-only
+        // rule and the jump control keep governing them.
+        let reveal_target = self.reveal_arm(ui);
+        let reveal_pending = self.transcript_reveal_pending;
+        let mut reveal_rect = None;
+        let mut reveal_is_last = false;
         let out = ScrollArea::vertical()
             .id_salt(("transcript", session_id))
             .stick_to_bottom(true)
+            // Targets apply inside the pass that sets them: a pending target
+            // (the default `animated`) marks the frame `had_explicit` for the
+            // area's own sticky follow and suppresses the stuck recompute
+            // while it waits, which is how a reveal once left the view
+            // stranded mid-transcript and how stickiness was lost on the
+            // mount that armed it. Instant landing keeps the sticky flag
+            // maintained every frame; the jump control snaps for the same
+            // reason (see the 2026-11-26 decision).
+            .animated(false)
             .auto_shrink([false, false])
             .show(ui, |ui| {
+                // The prompts are transcript items now (D-41 superseded,
+                // 2026-11-26): each card is emitted by `chat_stream::items`
+                // immediately after the part it interrupted, so it scrolls with
+                // the history instead of floating at the end. `reveal_rect`
+                // captures the armed prompt's own row for the reveal below.
                 let items = crate::chat_stream::items(&self.session);
-                self.chat_items_ui(ui, &items, Density::Roomy, &colors, &mut last_rect);
+                self.chat_items_ui(
+                    ui,
+                    &items,
+                    Density::Roomy,
+                    &colors,
+                    &mut last_rect,
+                    &mut answers,
+                    reveal_target.as_deref(),
+                    &mut reveal_rect,
+                    &mut reveal_is_last,
+                );
                 // Keep the last row clear of the composer edge. The gap is part
                 // of the jump target below: a rect that stopped at the last row
                 // would land the view 12 pt short of the end, where the offset
@@ -413,10 +498,31 @@ impl ClientApp {
                     // Never assign an infinite offset directly: that writes
                     // into the scroll state and lays the frame out at an
                     // unbounded offset before the clamp. `scroll_to_rect` sets
-                    // a target, lets the scroll area animate it, and re-arms
-                    // sticking when it arrives.
+                    // a target and re-arms sticking when it arrives — with the
+                    // instant area above, in the same pass.
                     ui.scroll_to_rect(rect, Some(egui::Align::BOTTOM));
                     jump = false;
+                } else if reveal_pending {
+                    // The arrival's ride to the armed prompt's own row. Instant
+                    // via the area flag: a pending animated target is stale the
+                    // moment it is computed (the viewport can shrink on the
+                    // next frame; a streaming turn moves the rows), so a
+                    // pending reveal re-aims every frame it is alive until the
+                    // card is inside the viewport.
+                    //
+                    // When the card is the transcript's final row, aim at the
+                    // end instead (the row plus its 12 pt tail): the row still
+                    // lands in view, and the view is genuinely at the bottom,
+                    // so a reader who was already there stays stuck and no
+                    // jump control flashes up for a prompt they can see.
+                    let target = if reveal_is_last {
+                        last_rect.or(reveal_rect)
+                    } else {
+                        reveal_rect.or(last_rect)
+                    };
+                    if let Some(rect) = target {
+                        ui.scroll_to_rect(rect, Some(egui::Align::BOTTOM));
+                    }
                 }
             });
         // `State::offset`/`max_offset` are private and there is no
@@ -429,6 +535,18 @@ impl ClientApp {
         self.transcript.at_bottom = at_bottom;
         self.transcript.offset = out.state.clamped_offset().y;
         self.transcript.jump_to_latest = jump;
+        self.transcript.viewport = Some(out.inner_rect);
+        // The flight ends the frame the armed card is inside the viewport — not
+        // the frame the transcript is at its end, because an anchored ask is no
+        // longer the last row. A user scroll already cancelled it on the way
+        // in.
+        let revealed_in_view = reveal_rect.is_some_and(|rect| {
+            rect.min.y >= out.inner_rect.min.y - 1.0 && rect.max.y <= out.inner_rect.max.y + 1.0
+        });
+        self.transcript_reveal_pending = reveal_pending && !revealed_in_view;
+        if !self.transcript_reveal_pending {
+            self.transcript_reveal_target = None;
+        }
         if !at_bottom {
             // An overlay, not a row: it must not scroll away with the content
             // it offers to leave. A real `Button`, so AccessKit carries a role
@@ -461,61 +579,81 @@ impl ClientApp {
                 self.transcript.jump_to_latest = true;
             }
         }
+
+        // Dispatch what the pass picked, after the area has let `self` go: the
+        // rows painter takes `&self`, so the answers it collected during
+        // layout post here — the same frame the click landed on, with the
+        // optimistic card following from `permission_answers`.
+        if let Some(session_id) = session_id {
+            for (request_id, decision) in answers {
+                self.answer_permission(session_id, &request_id, decision);
+            }
+        }
     }
 
-    /// Open prompts, then the ones answered this turn (SESSION-04).
+    /// Decides whether this pass is riding a prompt arrival to that prompt's
+    /// own row, returning the request id to reveal.
     ///
-    /// D-41: the prompt is chrome above the composer, outside the scroll area,
-    /// because the one thing a user must answer cannot be something they have
-    /// to hunt for. The settled cards share the slot — they are what the user
-    /// just answered, so they are read in the same place — and the reducer
-    /// clears them when the turn ends, so they cannot pin the composer.
-    ///
-    /// Called by the focus route (Phase 5) with the same state, so the submit
-    /// path and the prompt path cannot fork.
-    pub(crate) fn permissions_ui(&mut self, ui: &mut Ui, colors: &Colors) {
-        let prompts = self.session.permissions.clone();
-        let resolved = self.session.resolved.clone();
-        if prompts.is_empty() && resolved.is_empty() {
-            return;
+    /// The one arrival allowed to move the view (2026-11-26): the user
+    /// directed that a new ask appears inline and is brought into view, so a
+    /// request id not seen in this session's transcript arms the reveal. The
+    /// arm is once per id — it is marked seen the moment it arms, so a reader
+    /// who scrolls away after the reveal is never dragged back — and every
+    /// other arrival keeps SESSION-07's stick-only contract. The flight stays
+    /// pending until the caller finds the card inside the viewport (it clears
+    /// it) or the user scrolls themselves: the frame's own scroll delta is the
+    /// escape hatch, so starting to read elsewhere cancels the ride before it
+    /// moves anything. Switching sessions clears the seen bookkeeping, the
+    /// flight and its target, so returning to a session with a pending ask
+    /// reveals it once more. Volatile; never persisted.
+    fn reveal_arm(&mut self, ui: &Ui) -> Option<String> {
+        // The frame's own scroll delta: a wheel, trackpad or touch drag the
+        // user made this frame, before any widget consumed it.
+        let user_scrolled = ui.input(|input| input.smooth_scroll_delta != egui::Vec2::ZERO);
+        if user_scrolled {
+            self.transcript_reveal_pending = false;
+            self.transcript_reveal_target = None;
+            return None;
         }
         let Some(session_id) = self.selected_session else {
-            return;
+            // No open session: nothing to reveal, and the bookkeeping of
+            // whatever was open is dropped — the switch rule, applied to the
+            // leave as well.
+            self.transcript_prompts_seen = None;
+            self.transcript_reveal_pending = false;
+            self.transcript_reveal_target = None;
+            return None;
         };
-
-        for prompt in prompts {
-            if let Some(decision) = self.permission_answers.get(&prompt.request_id).copied() {
-                // The click is recorded; show it until the event lands. The
-                // event always wins: once `PermissionResolved` arrives the
-                // prompt leaves `permissions` and the settled card takes over.
-                PermissionPrompt::new(&prompt.description, "")
-                    .tool(&prompt.tool)
-                    .answered(Some("you"), decision)
-                    .show(ui, colors);
-            } else {
-                let picked = PermissionPrompt::new(&prompt.description, "")
-                    .tool(&prompt.tool)
-                    .choices(&prompt.choices)
-                    .show(ui, colors);
-                if let Some(decision) = picked {
-                    self.answer_permission(session_id, &prompt.request_id, decision);
+        let open: HashSet<String> = self
+            .session
+            .permissions
+            .iter()
+            .map(|prompt| prompt.request_id.clone())
+            .collect();
+        match &mut self.transcript_prompts_seen {
+            Some((seen_for, seen)) if *seen_for == session_id => {
+                let arrival = open.iter().find(|id| !seen.contains(*id)).cloned();
+                seen.extend(open);
+                if let Some(id) = arrival {
+                    self.transcript_reveal_target = Some(id);
+                    self.transcript_reveal_pending = true;
                 }
             }
-            ui.add_space(space::P8);
+            _ => {
+                let arrival = self
+                    .session
+                    .permissions
+                    .first()
+                    .map(|prompt| prompt.request_id.clone());
+                self.transcript_prompts_seen = Some((session_id, open));
+                self.transcript_reveal_target = arrival;
+                self.transcript_reveal_pending = self.transcript_reveal_target.is_some();
+            }
         }
-
-        for settled in resolved {
-            // An event-carried name wins; a present-but-nameless author and an
-            // absent author both read as "who is not reported".
-            let who = settled
-                .decided_by
-                .as_ref()
-                .and_then(|author| author.display_name.as_deref());
-            PermissionPrompt::new(&settled.prompt.description, "")
-                .tool(&settled.prompt.tool)
-                .answered(who, settled.decision)
-                .show(ui, colors);
-            ui.add_space(space::P8);
+        if self.transcript_reveal_pending {
+            self.transcript_reveal_target.clone()
+        } else {
+            None
         }
     }
 
@@ -581,9 +719,11 @@ impl ClientApp {
         // act on it is about to draw: a Focus button on another screen cannot
         // move this caret.
         let focus = self.take_focus(FocusTarget::SessionComposer);
+        let running = status == SessionStatus::Active || self.session.is_streaming();
         let action = crate::ui::composer::Composer::new(&mut buffer, &agent, &model)
             .session(self.selected_session)
             .focus(focus)
+            .running(running)
             .suggestions(&candidates)
             .slash(crate::ui_main::slash_commands())
             .queued(&queued)
@@ -597,6 +737,10 @@ impl ClientApp {
         // hangs off it. Drawn before the send handling below, because a slash
         // command's early return must not swallow the popup the user just opened.
         self.model_picker_ui(ui, colors, action);
+
+        if action.stop {
+            self.cancel_turn();
+        }
 
         ui.add_space(space::P2);
         if narrow {
@@ -758,6 +902,10 @@ impl ClientApp {
     ///
     /// `last_rect` is set after the final row so the caller's jump target is
     /// the bottom of what was painted — an empty transcript leaves it `None`.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the painter threads density, the reveal, answers and last-row bookkeeping"
+    )]
     pub(crate) fn chat_items_ui(
         &self,
         ui: &mut Ui,
@@ -765,6 +913,10 @@ impl ClientApp {
         density: Density,
         colors: &Colors,
         last_rect: &mut Option<egui::Rect>,
+        answers: &mut Vec<(String, smutje_protocol::PermissionDecision)>,
+        reveal: Option<&str>,
+        revealed: &mut Option<egui::Rect>,
+        revealed_is_last: &mut bool,
     ) {
         if items.is_empty() {
             ui.add_space(space::P24);
@@ -788,7 +940,21 @@ impl ClientApp {
             // make every reasoning block share one collapsed state (Pitfall 2),
             // and D-39 needs the key stable across a commit.
             ui.push_id(item.key(), |ui| {
-                self.paint_item(ui, item, density, &mut last_message, is_last_item, colors);
+                self.paint_item(
+                    ui,
+                    item,
+                    density,
+                    &mut last_message,
+                    is_last_item,
+                    colors,
+                    answers,
+                );
+                if let StreamItem::Permission { prompt, .. } = item
+                    && reveal == Some(prompt.request_id.as_str())
+                {
+                    *revealed = Some(ui.min_rect());
+                    *revealed_is_last = is_last_item;
+                }
             });
             ui.add_space(density.row_gap());
         }
@@ -796,6 +962,10 @@ impl ClientApp {
     }
 
     /// Paints one item, drawing its message header once per message.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the painter threads the reveal and answer collectors"
+    )]
     fn paint_item(
         &self,
         ui: &mut Ui,
@@ -804,6 +974,7 @@ impl ClientApp {
         last_message: &mut Option<MessageId>,
         is_last_item: bool,
         colors: &Colors,
+        answers: &mut Vec<(String, smutje_protocol::PermissionDecision)>,
     ) {
         let key = item.key();
         let starts_message = match item.message() {
@@ -959,6 +1130,41 @@ impl ClientApp {
                 ..
             } => {
                 self.compaction_marker_ui(ui, summary, *removed_messages, colors);
+            }
+            StreamItem::Permission { prompt, answer, .. } => {
+                // One card per request id, at the position `chat_stream`
+                // anchored it to. The optimistic answer a click posted is the
+                // app's, not the reducer's, so it is layered on here: it stays
+                // until the event settles the prompt (the event always wins).
+                if let Some(answer) = answer {
+                    // The settled card reads the event, always. A stale
+                    // optimistic entry must not shadow it (the reducer is the
+                    // authority on who won); `poll_session` prunes the entry,
+                    // but a frame can land before the prune.
+                    // An event-carried name wins; a present-but-nameless
+                    // author and an absent author both read as "who is not
+                    // reported".
+                    PermissionPrompt::new(&prompt.description, "")
+                        .tool(&prompt.tool)
+                        .answered(answer.decided_by, answer.decision)
+                        .show(ui, colors);
+                } else if let Some(decision) =
+                    self.permission_answers.get(&prompt.request_id).copied()
+                {
+                    // The click is recorded; show it until the event lands.
+                    PermissionPrompt::new(&prompt.description, "")
+                        .tool(&prompt.tool)
+                        .answered(Some("you"), decision)
+                        .show(ui, colors);
+                } else {
+                    let picked = PermissionPrompt::new(&prompt.description, "")
+                        .tool(&prompt.tool)
+                        .choices(&prompt.choices)
+                        .show(ui, colors);
+                    if let Some(decision) = picked {
+                        answers.push((prompt.request_id.clone(), decision));
+                    }
+                }
             }
         }
     }
@@ -1344,11 +1550,15 @@ fn truncate_text(text: &str, max_chars: usize) -> String {
 mod tests {
     use egui::vec2;
     use serde_json::json;
-    use smutje_protocol::{EventPayload, Message, Part, PartId, Session, SessionId};
+    use smutje_protocol::{
+        EventPayload, Message, Part, PartId, PermissionDecision, PermissionPrompt, Session,
+        SessionId,
+    };
     use uuid::Uuid;
 
     use super::*;
     use crate::{
+        api::ApiError,
         router::Screen,
         theme::ThemeChoice,
         ui::{
@@ -1404,13 +1614,13 @@ mod tests {
     /// Settles until the transcript reports it is at the bottom, returning the
     /// number of passes that took.
     ///
-    /// It exists because the jump animates: `scroll_to_rect` sets an offset
-    /// target and egui's default scroll animation (~1000 pt/s, clamped
-    /// 0.1–0.3 s) needs roughly 0.24 s for a 240 pt scroll while each harness
-    /// pass advances 1/60 s — about 15 passes, against the ~10 a fixed
-    /// "settle twice" would give, so a fixed count would fail on a *correct*
-    /// implementation. The bound is two simulated seconds, so a broken or
-    /// endless animation fails clearly instead of hanging.
+    /// It exists because the landing is asynchronous as far as the paint is
+    /// concerned: a scroll target set in one pass applies to the state in that
+    /// pass but the painted frame of the move can be one pass behind it, and
+    /// each harness pass advances 1/60 s. With the instant area this is one to
+    /// two passes for any landing; the bounded loop exists so a future
+    /// regression back to animated or endless scrolling fails clearly instead
+    /// of passing vacuously or hanging. The bound is two simulated seconds.
     fn settle_until_at_bottom(
         harness: &mut Harness,
         app: &mut crate::app::ClientApp,
@@ -1786,36 +1996,544 @@ mod tests {
         );
     }
 
-    /// A pending permission prompt stays above the composer.
+    /// A pending permission prompt is a row in the transcript, not chrome.
     ///
-    /// What this catches: moving `permissions_ui` into the item loop, where the
-    /// prompt would scroll away with the history. The prompt is painted before
-    /// the composer panel claims the bottom, so this holds; if that changes, the
-    /// assertion inverts (D-41).
+    /// What this catches: a return to the retired D-41 placement, where the
+    /// prompt painted between the notice and the composer panel, above every
+    /// transcript row and outside the scroll area. The user's 2026-11-26
+    /// directive supersedes that decision, so the old assertion inverts: the
+    /// prompt now paints **below** the newest stream rows, as the transcript's
+    /// final rows, and still above the composer. Exactly one prompt paints —
+    /// the row, with no second copy pinned in chrome.
     #[test]
-    fn a_pending_permission_stays_out_of_the_scroll_area() {
-        let size = vec2(1440.0, 900.0);
-        let case = "permission_pending Session 1440×900 Dark";
-        let capture = Harness::render(
-            &fixtures::permission_pending(),
-            Screen::Session,
-            size,
-            ThemeChoice::Dark,
+    fn a_pending_permission_paints_as_the_transcripts_final_row() {
+        for theme in [ThemeChoice::Dark, ThemeChoice::Light] {
+            for (width, height) in [(1440.0, 900.0), (390.0, 844.0)] {
+                let size = vec2(width, height);
+                let case = format!("permission_pending Session {width}×{height} {theme:?} inline");
+                let mut app = fixtures::permission_pending().app();
+                app.router.go(Screen::Session);
+                let mut harness = Harness::new(size, theme);
+                // The mount pass, then the landed one: the reveal rides the
+                // transcript to its end and the paint catches up a pass later
+                // (see `Harness::render_settled`).
+                let _mount = harness.settle(|ui| app.frame_ui(ui));
+                let capture = harness.settle(|ui| app.frame_ui(ui));
+
+                capture.assert_drew(&case, 1, &["Run the test suite?"]);
+
+                // One card, not two: the row inside the transcript must be the
+                // only copy, so a half-removed pinned call fails here even
+                // where both paints happen to sit plausibly. `Role::Label`
+                // only: egui files the same paint again as a `TextRun` node,
+                // which would double every count.
+                let prompts = capture
+                    .tree
+                    .as_ref()
+                    .expect("the capture carries an AccessKit tree")
+                    .nodes
+                    .iter()
+                    .filter(|(_, node)| {
+                        node.role() == egui::Role::Label
+                            && (node.label() == Some("Run the test suite?")
+                                || node.value() == Some("Run the test suite?"))
+                    })
+                    .count();
+                assert_eq!(
+                    prompts, 1,
+                    "{case}: the prompt must paint once, in the transcript: {:?}",
+                    capture.texts
+                );
+
+                let prompt = capture
+                    .label_center("Run the test suite?")
+                    .unwrap_or_else(|| {
+                        panic!("{case}: the prompt is missing: {:?}", capture.texts)
+                    });
+                // `section_label` uppercases, so the composer's own heading paints MESSAGE.
+                let composer = capture.label_center("MESSAGE").unwrap_or_else(|| {
+                    panic!(
+                        "{case}: the composer heading is missing: {:?}",
+                        capture.texts
+                    )
+                });
+                assert!(
+                    prompt.y < composer.y,
+                    "{case}: the permission row painted below the composer ({prompt:?} then {composer:?})"
+                );
+
+                // The row is inside the visible window — "the bottom of the
+                // chat" in view, both sizes: the phone transcripts are short
+                // enough to pin at the mount, the desktop one fits too, and a
+                // row painted below the fold would fail here.
+                let viewport = app
+                    .transcript
+                    .viewport
+                    .expect("the transcript reported its viewport last frame");
+                let prompt_rect = capture.rect_of("Run the test suite?").unwrap_or_else(|| {
+                    panic!(
+                        "{case}: the prompt's row rect is missing: {:?}",
+                        capture.texts
+                    )
+                });
+                assert!(
+                    prompt_rect.min.y >= viewport.min.y - 1.0
+                        && prompt_rect.max.y <= viewport.max.y + 1.0,
+                    "{case}: the revealed prompt row must be inside the scroll viewport \
+                     (prompt {prompt_rect:?}, viewport {viewport:?})"
+                );
+
+                // Below the newest stream row: the bound that inverts the old
+                // pinned placement, which painted above every visible row.
+                // Candidates descend the transcript, so whichever is visible
+                // lowest is the comparison; the newest of them is the last
+                // stream item when nothing is culled. A phone window can pin
+                // so deep that a tall prompt card occupies it alone — there
+                // the stream ordering is proven at desktop width and the
+                // containment above.
+                let last_stream_row = [
+                    "DIFF · crates/sync/src/push.rs  +4 −1",
+                    "retry(|| send())?",
+                    "I'll wrap push() in a retry with exponential backoff.",
+                ]
+                .into_iter()
+                .filter_map(|text| capture.label_center(text))
+                .max_by(|first, second| first.y.total_cmp(&second.y));
+                if let Some(last_stream_row) = last_stream_row {
+                    assert!(
+                        last_stream_row.y < prompt.y,
+                        "{case}: the prompt painted above the stream rows it should follow \
+                         ({prompt:?} then {last_stream_row:?}) — the pinned chrome is back"
+                    );
+                }
+            }
+        }
+    }
+
+    /// Settled prompts paint as rows too, in the order they were asked.
+    ///
+    /// The 2026-11-26 decision moves the whole slot into the transcript, and
+    /// the same-day anchor keeps every card at the position it interrupted. The
+    /// two settled cards were asked before the still-open one, so ask order puts
+    /// them above it. What this catches: settled cards re-pinned to chrome, or
+    /// reordered against the ask sequence. The state is real (three asks in one
+    /// turn, two already answered by another editor); desktop width only,
+    /// because three cards exceed the phone transcript's window and the matrix
+    /// covers the settled card there.
+    #[test]
+    fn settled_permissions_paint_as_rows_in_ask_order() {
+        for theme in [ThemeChoice::Dark, ThemeChoice::Light] {
+            let size = vec2(1440.0, 900.0);
+            let case = format!("permission_mixed Session 1440×900 {theme:?} inline");
+            let mut app = fixtures::permission_resolved().app();
+            app.session.permissions = vec![PermissionPrompt {
+                request_id: "perm-3".to_owned(),
+                tool: "bash".to_owned(),
+                description: "Push to origin/?".to_owned(),
+                choices: vec![PermissionDecision::AllowOnce, PermissionDecision::DenyOnce],
+                any_editor: true,
+            }];
+            if let Some(session) = app.session.session.as_mut() {
+                session.status = SessionStatus::WaitingForPermission;
+            }
+            app.router.go(Screen::Session);
+            let mut harness = Harness::new(size, theme);
+            // The mount pass, then the landed one (see
+            // `Harness::render_settled`): the reveal rides the transcript to
+            // its end and the paint follows the landed state by one pass.
+            let _mount = harness.settle(|ui| app.frame_ui(ui));
+            let capture = harness.settle(|ui| app.frame_ui(ui));
+
+            capture.assert_drew(
+                &case,
+                1,
+                &[
+                    "Push to origin/?",
+                    "For this session by Ana",
+                    "Deny once · who is not reported",
+                ],
+            );
+
+            let first = capture
+                .label_center("For this session by Ana")
+                .unwrap_or_else(|| {
+                    panic!(
+                        "{case}: the first settled card is missing: {:?}",
+                        capture.texts
+                    )
+                });
+            let second = capture
+                .label_center("Deny once · who is not reported")
+                .unwrap_or_else(|| {
+                    panic!(
+                        "{case}: the second settled card is missing: {:?}",
+                        capture.texts
+                    )
+                });
+            let open = capture.label_center("Push to origin/?").unwrap_or_else(|| {
+                panic!("{case}: the open prompt is missing: {:?}", capture.texts)
+            });
+            let composer = capture.label_center("MESSAGE").unwrap_or_else(|| {
+                panic!(
+                    "{case}: the composer heading is missing: {:?}",
+                    capture.texts
+                )
+            });
+            let last_stream_row = [
+                "DIFF · crates/sync/src/push.rs  +4 −1",
+                "retry(|| send())?",
+                "I'll wrap push() in a retry with exponential backoff.",
+            ]
+            .into_iter()
+            .filter_map(|text| capture.label_center(text))
+            .max_by(|first, second| first.y.total_cmp(&second.y))
+            .unwrap_or_else(|| panic!("{case}: no stream row painted: {:?}", capture.texts));
+
+            assert!(
+                last_stream_row.y < first.y
+                    && first.y < second.y
+                    && second.y < open.y
+                    && open.y < composer.y,
+                "{case}: the rows must run stream → settled (ask order) → open ask → composer \
+                 ({last_stream_row:?} then {first:?} then {second:?} then {open:?} then {composer:?})"
+            );
+        }
+    }
+
+    /// The card paints where the ask interrupted the stream, not at its end.
+    ///
+    /// The screenshot: an idle session whose transcript ended with the final
+    /// assistant message but whose three settled cards floated below it. The
+    /// prompt is stamped with the part it followed when `PermissionAsked`
+    /// arrives, so the row sits below that part and above every message created
+    /// afterwards. What this catches: `chat_stream::items` appending prompts
+    /// after the whole walk again.
+    #[test]
+    fn a_permission_card_paints_between_the_part_it_interrupted_and_later_messages() {
+        let mut app = fixtures::mid_stream().app();
+        let session_id = app
+            .selected_session
+            .expect("mid_stream selects its session");
+        app.session.messages.clear();
+        app.session.permissions.clear();
+        app.session.resolved.clear();
+        app.session.permission_anchors.clear();
+        app.session.permission_seq = 0;
+
+        let at = chrono::Utc::now();
+        app.session.apply(EventPayload::MessageCreated {
+            message: Message {
+                id: MessageId::from_uuid(Uuid::from_u128(501)),
+                session_id,
+                role: MessageRole::Assistant,
+                parts: vec![Part::ToolCall {
+                    id: PartId::from_uuid(Uuid::from_u128(502)),
+                    call_id: "call-1".into(),
+                    tool: "bash".into(),
+                    input: json!({ "command": "ls -la" }),
+                }],
+                author: None,
+                created_at: at,
+            },
+        });
+        app.session.apply(EventPayload::PermissionAsked {
+            prompt: PermissionPrompt {
+                request_id: "perm-anchored".into(),
+                tool: "bash".into(),
+                description: "run `ls -la`".into(),
+                choices: vec![PermissionDecision::AllowOnce, PermissionDecision::DenyOnce],
+                any_editor: true,
+            },
+        });
+        app.session.apply(EventPayload::MessageCreated {
+            message: Message {
+                id: MessageId::from_uuid(Uuid::from_u128(503)),
+                session_id,
+                role: MessageRole::Assistant,
+                parts: vec![Part::Text {
+                    id: PartId::from_uuid(Uuid::from_u128(504)),
+                    text: "The directory listing is done.".into(),
+                }],
+                author: None,
+                created_at: at + chrono::Duration::seconds(1),
+            },
+        });
+        if let Some(session) = app.session.session.as_mut() {
+            session.status = SessionStatus::WaitingForPermission;
+        }
+        app.router.go(Screen::Session);
+
+        let mut harness = Harness::new(vec2(1440.0, 900.0), ThemeChoice::Dark);
+        let _mount = harness.settle(|ui| app.frame_ui(ui));
+        let capture = harness.settle(|ui| app.frame_ui(ui));
+
+        let tool = capture
+            .label_center("ls -la")
+            .unwrap_or_else(|| panic!("the tool row is missing: {:?}", capture.texts));
+        let card = capture
+            .label_center("run `ls -la`")
+            .unwrap_or_else(|| panic!("the permission card is missing: {:?}", capture.texts));
+        let after = capture
+            .label_center("The directory listing is done.")
+            .unwrap_or_else(|| panic!("the later message is missing: {:?}", capture.texts));
+        assert!(
+            tool.y < card.y && card.y < after.y,
+            "the card must paint below the part it interrupted and above the message that \
+             streamed after it ({tool:?} then {card:?} then {after:?})"
+        );
+    }
+
+    /// A prompt arriving while the user is scrolled up brings the view to it:
+    /// the reveal is the one arrival allowed to move the view.
+    ///
+    /// The 2026-11-26 follow-up measured the first cut: the row painted in the
+    /// right slot but stayed below the fold (offset unchanged, the title
+    /// culled — only a stub AccessKit node registered), so the user saw the
+    /// chat where it was and not the ask. Now a first-seen request id arms a
+    /// one-shot scroll to the transcript's end, aligned to the bottom. The
+    /// arm is once per id — `jump_to_latest` stays the user's control — and
+    /// ordinary rows still never move a scrolled-up view.
+    #[test]
+    fn a_prompt_arrival_reveals_itself_at_the_bottom_even_when_scrolled_up() {
+        let mut app = long_session();
+        let mut harness = Harness::new(vec2(1440.0, 900.0), ThemeChoice::Dark);
+        settle(&mut harness, &mut app);
+        harness.wheel(egui::pos2(720.0, 420.0), egui::vec2(0.0, 240.0), |ui| {
+            app.frame_ui(ui)
+        });
+        settle(&mut harness, &mut app);
+        assert!(
+            !app.transcript.at_bottom,
+            "the test needs the view scrolled up before the prompt arrives"
+        );
+        assert!(
+            !app.transcript.jump_to_latest,
+            "no user jump is pending before the arrival"
         );
 
-        let prompt = capture
-            .label_center("Run the test suite?")
-            .unwrap_or_else(|| panic!("{case}: the prompt is missing: {:?}", capture.texts));
-        // `section_label` uppercases, so the composer's own heading paints MESSAGE.
-        let composer = capture.label_center("MESSAGE").unwrap_or_else(|| {
-            panic!(
-                "{case}: the composer heading is missing: {:?}",
-                capture.texts
-            )
-        });
+        // The prompt arrives mid-read.
+        app.session.permissions = vec![PermissionPrompt {
+            request_id: "perm-1".to_owned(),
+            tool: "bash".to_owned(),
+            description: "Run the test suite?".to_owned(),
+            choices: vec![PermissionDecision::AllowOnce, PermissionDecision::DenyOnce],
+            any_editor: true,
+        }];
+        if let Some(session) = app.session.session.as_mut() {
+            session.status = SessionStatus::WaitingForPermission;
+        }
+
+        // The ride lands within a pass or two: bounded, settled, at the end.
+        let passes = settle_until_at_bottom(&mut harness, &mut app, 120);
         assert!(
-            prompt.y < composer.y,
-            "{case}: the permission prompt painted below the composer ({prompt:?} then {composer:?})"
+            app.transcript.at_bottom,
+            "the arrival must bring the view to the transcript's end \
+             (reached it in {passes} passes)"
+        );
+        assert!(
+            !app.transcript.jump_to_latest,
+            "the reveal is not a jump: the flag stays the user's control"
+        );
+
+        let capture = settle(&mut harness, &mut app);
+        let prompt = capture
+            .rect_of("Run the test suite?")
+            .unwrap_or_else(|| panic!("the revealed ask must paint: {:?}", capture.texts));
+        // The composer heading is what was measured against the first cut:
+        // the transcript viewport now ends below the revealed row, and the
+        // control is gone because the view is at the bottom.
+        assert!(
+            capture.label_center("↓ latest").is_none(),
+            "the view is back at the bottom, so the jump control is gone: {:?}",
+            capture.texts
+        );
+
+        // The row is inside the visible window: the whole point of the
+        // follow-up. Bounds here are painted ones, not culled stubs.
+        let viewport = app
+            .transcript
+            .viewport
+            .expect("the transcript reported its viewport last frame");
+        assert!(
+            prompt.min.y >= viewport.min.y - 1.0 && prompt.max.y <= viewport.max.y + 1.0,
+            "the revealed prompt row must be inside the scroll viewport \
+             (prompt {prompt:?}, viewport {viewport:?})"
+        );
+
+        // The reveal is spent: scrolling away again is the user's move, and no
+        // further pass drags them back.
+        harness.wheel(egui::pos2(720.0, 420.0), egui::vec2(0.0, 240.0), |ui| {
+            app.frame_ui(ui)
+        });
+        let after_scroll = settle(&mut harness, &mut app);
+        assert!(
+            !app.transcript.at_bottom,
+            "the test needs the user to have scrolled away from the revealed ask"
+        );
+        let held = app.transcript.offset;
+        let held_capture = settle(&mut harness, &mut app);
+        assert!(
+            (app.transcript.offset - held).abs() < 1.0,
+            "an already-revealed ask must not re-yank the reader \
+             (held {held}, now {})",
+            app.transcript.offset
+        );
+        assert!(
+            held_capture.label_center("↓ latest").is_some(),
+            "the user is scrolled up again, so the jump control is the way back: {:?}",
+            after_scroll.texts
+        );
+    }
+
+    /// Returning to a session re-reveals its pending ask once: the seen
+    /// bookkeeping resets on session switch.
+    ///
+    /// `transcript_prompts_seen` keys on the selected session, and a switch to
+    /// another session empties the set for the view being mounted — checked
+    /// here because nothing else in the client resets `transcript` on a
+    /// switch; the per-session offset only lives in egui's id-salted memory.
+    /// The ask is revealed on the first visit, the user reads elsewhere (the
+    /// view sits up), and only the return is allowed to bring it back.
+    #[test]
+    fn returning_to_a_session_reveals_its_prompt_once_more() {
+        let mut app = long_session();
+        let session_a = app
+            .selected_session
+            .expect("long_session selects its session");
+        let project_id = app
+            .session
+            .session
+            .as_ref()
+            .expect("session A has metadata")
+            .project_id;
+        let mut harness = Harness::new(vec2(1440.0, 900.0), ThemeChoice::Dark);
+        settle(&mut harness, &mut app);
+
+        // A pending ask in A, already revealed by the first visit.
+        app.session.permissions = vec![PermissionPrompt {
+            request_id: "perm-1".to_owned(),
+            tool: "bash".to_owned(),
+            description: "Run the test suite?".to_owned(),
+            choices: vec![PermissionDecision::AllowOnce, PermissionDecision::DenyOnce],
+            any_editor: true,
+        }];
+        if let Some(session) = app.session.session.as_mut() {
+            session.status = SessionStatus::WaitingForPermission;
+        }
+        let passes = settle_until_at_bottom(&mut harness, &mut app, 120);
+        assert!(
+            app.transcript.at_bottom,
+            "the first visit must bring the ask into view (in {passes} passes)"
+        );
+
+        // The reader scrolls away before leaving, so a return that reveals
+        // nothing stays up and the assertion below is not vacuous.
+        harness.wheel(egui::pos2(720.0, 420.0), egui::vec2(0.0, 240.0), |ui| {
+            app.frame_ui(ui)
+        });
+        settle(&mut harness, &mut app);
+        assert!(
+            !app.transcript.at_bottom,
+            "the user read elsewhere before leaving"
+        );
+
+        // Switch to a second session with no asks, then back: the bookkeeping
+        // for A is gone, so the still-open ask reveals itself once again.
+        let session_a_state = app.session.clone();
+        let session_b = SessionId::from_uuid(Uuid::from_u128(99));
+        let mut state_b = crate::reducer::SessionState::new(Session {
+            id: session_b,
+            project_id,
+            title: "Second session".to_owned(),
+            status: SessionStatus::Active,
+            executor_device_id: None,
+            agent: None,
+            model: None,
+            created_at: chrono::Utc::now(),
+            updated_at: chrono::Utc::now(),
+        });
+        state_b.messages = vec![Message {
+            id: MessageId::from_uuid(Uuid::from_u128(9_001)),
+            session_id: session_b,
+            role: MessageRole::Assistant,
+            parts: vec![Part::Text {
+                id: PartId::from_uuid(Uuid::from_u128(9_002)),
+                text: "Second session has one short message.".to_owned(),
+            }],
+            author: None,
+            created_at: chrono::Utc::now(),
+        }];
+        app.selected_session = Some(session_b);
+        app.session = state_b;
+        settle(&mut harness, &mut app);
+
+        app.session = session_a_state;
+        app.selected_session = Some(session_a);
+
+        let passes = settle_until_at_bottom(&mut harness, &mut app, 120);
+        let capture = settle(&mut harness, &mut app);
+        assert!(
+            app.transcript.at_bottom,
+            "returning to A must reveal the pending ask again (in {passes} passes)"
+        );
+        assert!(
+            capture
+                .texts
+                .iter()
+                .any(|text| text.contains("Run the test suite?")),
+            "the ask must be in view after the reveal: {:?}",
+            capture.texts
+        );
+    }
+
+    /// A prompt arriving while the user is already at the bottom keeps the
+    /// view stuck where it is: the reveal arms, lands where they already are,
+    /// and breaks nothing.
+    ///
+    /// What this catches: the reveal's explicit scroll target fighting
+    /// `stick_to_bottom` — an arrival that would bounce the offset or leave
+    /// the area un-stuck after the append. `scroll_to_rect` suppresses the
+    /// re-stick for the arm's frame only, so the view must report itself
+    /// still at the bottom once the pass lands.
+    #[test]
+    fn a_prompt_arriving_at_the_bottom_stays_stuck() {
+        let mut app = long_session();
+        let mut harness = Harness::new(vec2(1440.0, 900.0), ThemeChoice::Dark);
+        settle(&mut harness, &mut app);
+        assert!(
+            app.transcript.at_bottom,
+            "the test needs a reader already at the bottom"
+        );
+
+        app.session.permissions = vec![PermissionPrompt {
+            request_id: "perm-1".to_owned(),
+            tool: "bash".to_owned(),
+            description: "Run the test suite?".to_owned(),
+            choices: vec![PermissionDecision::AllowOnce, PermissionDecision::DenyOnce],
+            any_editor: true,
+        }];
+        if let Some(session) = app.session.session.as_mut() {
+            session.status = SessionStatus::WaitingForPermission;
+        }
+
+        let passes = settle_until_at_bottom(&mut harness, &mut app, 120);
+        let capture = settle(&mut harness, &mut app);
+        assert!(
+            app.transcript.at_bottom,
+            "an arrival while stuck must not un-stick the view (in {passes} passes)"
+        );
+        assert!(
+            capture
+                .texts
+                .iter()
+                .any(|text| text.contains("Run the test suite?")),
+            "the ask is the newest row and must be in view: {:?}",
+            capture.texts
+        );
+        assert!(
+            capture.label_center("↓ latest").is_none(),
+            "the view never left the bottom, so no control appears: {:?}",
+            capture.texts
         );
     }
 
@@ -2344,10 +3062,10 @@ mod tests {
     /// the bottom — where it then disappears.
     ///
     /// What this catches: a control painted unconditionally (or not at all), a
-    /// flag that is set but never consumed, and a jump implemented by assigning
-    /// an infinite offset (which would not animate or re-arm sticking). The
-    /// wait is bounded by the helper, so a correct animation cannot fail it and
-    /// a broken one cannot hang it.
+    /// flag that is set but never consumed, and a jump implemented by
+    /// assigning an infinite offset (which would lay frames out unbounded).
+    /// The wait is bounded by the helper, so a correct landing cannot fail it
+    /// and a broken one cannot hang it.
     #[test]
     fn the_jump_control_returns_to_the_bottom() {
         let mut app = long_session();
@@ -2529,6 +3247,161 @@ mod tests {
                 .get(&app.selected_session.expect("a session is open"))
                 .is_none_or(|queued| queued.queue.is_empty()),
             "an unknown slash command must be posted as text, not queued"
+        );
+    }
+
+    /// T-04-05: the POST resolving before the event must not delete the prompt.
+    ///
+    /// `poll_session` polls the answer POST before `live.poll` folds the event
+    /// (`app.rs:977` then `:986`), so this drives that exact order: a ready
+    /// successful POST first, then `PermissionResolved` on the following poll.
+    /// The prompt is the only thing that can title the settled card, so the
+    /// POST-success arm records nothing; the event moves it, and until then the
+    /// optimistic answer stays on the open card.
+    #[test]
+    fn a_resolved_post_keeps_the_prompt_until_the_event() {
+        let mut app = fixtures::permission_pending().app();
+        let ctx = egui::Context::default();
+        let session_id = app.selected_session.expect("the fixture selects a session");
+
+        app.permission_answers
+            .insert("perm-1".to_owned(), PermissionDecision::AllowOnce);
+        app.permission_pending.insert(
+            "perm-1".to_owned(),
+            poll_promise::Promise::from_ready(("perm-1".to_owned(), Ok(()))),
+        );
+
+        // The frame where `poll_session` sees the successful POST. The event
+        // has not been folded yet: `live.poll` runs after this.
+        app.poll_session(&ctx);
+
+        assert_eq!(
+            app.session.permissions.len(),
+            1,
+            "the POST success must not remove the prompt the event needs: {:?}",
+            app.session.permissions
+        );
+        assert!(
+            app.session.resolved.is_empty(),
+            "no settled card exists before PermissionResolved: {:?}",
+            app.session.resolved
+        );
+        assert_eq!(
+            app.permission_answers.get("perm-1"),
+            Some(&PermissionDecision::AllowOnce),
+            "the optimistic answer must stay visible until the event"
+        );
+        assert_eq!(
+            app.session.session.as_ref().map(|session| session.id),
+            Some(session_id)
+        );
+
+        // The following live poll folds the event, then the next poll prunes
+        // the optimistic map now that the prompt is gone.
+        app.session.apply(EventPayload::PermissionResolved {
+            request_id: "perm-1".to_owned(),
+            decision: PermissionDecision::AllowOnce,
+            decided_by: None,
+        });
+        app.poll_session(&ctx);
+
+        assert!(
+            app.session.permissions.is_empty(),
+            "the event must move the prompt out of the open list: {:?}",
+            app.session.permissions
+        );
+        assert_eq!(
+            app.session.resolved.len(),
+            1,
+            "exactly one settled card: {:?}",
+            app.session.resolved
+        );
+        assert_eq!(
+            app.session.resolved[0].prompt.description, "Run the test suite?",
+            "the settled card keeps the prompt's title, which the POST must not delete"
+        );
+        assert!(
+            app.permission_answers.is_empty(),
+            "the optimistic answer is dropped once the event settles the prompt: {:?}",
+            app.permission_answers
+        );
+    }
+
+    /// A 404 on the answer route means the prompt is not pending in the process
+    /// that received the answer: a restart emptied the broker, or the prompt
+    /// timed out. No `PermissionResolved` is coming, so the stale card and its
+    /// optimistic answer must go, with a toast that says why.
+    ///
+    /// What this catches: treating the 404 as a generic failure — the prompt
+    /// stays painted and every retry answers 404 again, which is the stuck-card
+    /// half of the restart bug.
+    #[test]
+    fn a_404_answer_drops_the_stale_prompt() {
+        let mut app = fixtures::permission_pending().app();
+        let ctx = egui::Context::default();
+
+        app.permission_answers
+            .insert("perm-1".to_owned(), PermissionDecision::AllowOnce);
+        app.permission_pending.insert(
+            "perm-1".to_owned(),
+            poll_promise::Promise::from_ready((
+                "perm-1".to_owned(),
+                Err(ApiError {
+                    message: "permission request not found".to_owned(),
+                    status: Some(404),
+                }),
+            )),
+        );
+
+        app.poll_session(&ctx);
+
+        assert!(
+            app.session.permissions.is_empty(),
+            "a 404 must drop the stale prompt: {:?}",
+            app.session.permissions
+        );
+        assert!(
+            app.permission_answers.is_empty(),
+            "the optimistic answer must go with the prompt: {:?}",
+            app.permission_answers
+        );
+        assert!(
+            app.toasts
+                .iter()
+                .any(|toast| toast.text == "That permission prompt is no longer pending."),
+            "the 404 must be explained, not reported as a generic answer failure: {:?}",
+            app.toasts
+        );
+
+        // The stale status is the other half of the bug: `flush_ready` refuses
+        // to post while the row says `waiting_for_permission`, so dropping the
+        // card alone still queues every new message forever.
+        assert_eq!(
+            app.session.status(),
+            SessionStatus::Idle,
+            "the 404 must settle the stale waiting status once no prompt is left"
+        );
+
+        // A message submitted after the heal takes the send path, not the
+        // queue. The post itself is asynchronous and not observed here; the
+        // queue is the one synchronous observable that separates send from
+        // queue without a live server.
+        app.router.go(Screen::Session);
+        let mut harness = Harness::new(vec2(1440.0, 900.0), ThemeChoice::Dark);
+        let capture = settle(&mut harness, &mut app);
+        let field = capture
+            .label_center("Message")
+            .expect("the composer's TextEdit is addressable as \"Message\"");
+        harness.click(field, |ui| app.frame_ui(ui));
+        harness.type_text("after the stale prompt", |ui| app.frame_ui(ui));
+        harness.press(egui::Key::Enter, |ui| app.frame_ui(ui));
+
+        assert!(
+            app.composers
+                .get(&app.selected_session.expect("a session is open"))
+                .is_none_or(|queued| queued.queue.is_empty()),
+            "a message after the 404 must be sent, not queued: {:?}",
+            app.composers
         );
     }
 }

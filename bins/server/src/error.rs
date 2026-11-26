@@ -22,6 +22,8 @@ pub enum ApiError {
     Unavailable(String),
     /// The request conflicts with the current resource state.
     Conflict(String),
+    /// The session has no running turn to cancel or act on.
+    NoRunningTurn,
     /// An unexpected server-side failure. Details are logged, never returned.
     Internal(anyhow::Error),
 }
@@ -64,6 +66,11 @@ impl IntoResponse for ApiError {
                 message,
             ),
             Self::Conflict(message) => (StatusCode::CONFLICT, "conflict".to_string(), message),
+            Self::NoRunningTurn => (
+                StatusCode::CONFLICT,
+                "no_turn".to_string(),
+                "no agent turn is running for this session".to_string(),
+            ),
             Self::Internal(error) => {
                 tracing::error!(error = ?error, "request failed");
                 (

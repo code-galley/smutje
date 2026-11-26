@@ -92,6 +92,20 @@ impl std::fmt::Display for ApiError {
 /// Result of an API call.
 pub type ApiResult<T> = Result<T, ApiError>;
 
+/// What `POST /api/v1/sessions/{id}/cancel` achieved.
+///
+/// The route returns `204` when it signalled a server-executed turn and `409`
+/// when there was none. Both are success for the caller's desired end state,
+/// but only the first actually stopped something, so the distinction stays
+/// visible instead of collapsing into `()`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CancelOutcome {
+    /// The server signalled its running turn.
+    Stopped,
+    /// No turn was running on the server (or it is device-executed).
+    AlreadyEnded,
+}
+
 /// HTTP API client.
 #[derive(Debug, Clone)]
 pub struct Api {
@@ -268,6 +282,29 @@ impl Api {
         };
         self.post_json(&format!("/api/v1/sessions/{session}/messages"), &request)
             .await
+    }
+
+    /// `POST /api/v1/sessions/{id}/cancel`
+    ///
+    /// Stops a server-executed turn cooperatively. `409 Conflict` means no turn
+    /// was running, which is the caller's desired end state already; anything
+    /// else is an ordinary error. A device-executed turn lives in the client's
+    /// executor, not in the server's `active_turns`, so it also answers `409`
+    /// here — the caller must cancel that one locally instead.
+    pub async fn cancel_session(&self, session: SessionId) -> ApiResult<CancelOutcome> {
+        let response = self
+            .auth(
+                self.http
+                    .post(self.path(&format!("/api/v1/sessions/{session}/cancel"))),
+            )
+            .send()
+            .await
+            .map_err(network)?;
+        if response.status() == StatusCode::CONFLICT {
+            return Ok(CancelOutcome::AlreadyEnded);
+        }
+        let _ = check(response).await?;
+        Ok(CancelOutcome::Stopped)
     }
 
     /// `PATCH /api/v1/sessions/{id}`
@@ -791,4 +828,78 @@ async fn decode<T: DeserializeOwned>(response: Response) -> ApiResult<T> {
         .json::<T>()
         .await
         .map_err(|error| ApiError::decode(format!("unexpected server response: {error}")))
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use std::{
+        io::{Read, Write},
+        net::TcpListener,
+    };
+
+    use super::*;
+
+    /// A one-request HTTP server. Returns its base URL and the join handle.
+    fn serve_once(
+        status_line: &'static str,
+        body: &'static str,
+    ) -> (String, std::thread::JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind a local port");
+        let address = listener.local_addr().expect("read the local address");
+        let handle = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().expect("accept the request");
+            let mut buffer = [0_u8; 4096];
+            let _ = socket.read(&mut buffer);
+            let response = format!(
+                "HTTP/1.1 {status_line}\r\nContent-Type: application/json\r\n\
+                 Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            socket
+                .write_all(response.as_bytes())
+                .expect("write the response");
+        });
+        (format!("http://{address}"), handle)
+    }
+
+    fn session() -> SessionId {
+        SessionId::from_uuid(uuid::Uuid::from_u128(1))
+    }
+
+    fn block_on(
+        future: impl std::future::Future<Output = ApiResult<CancelOutcome>>,
+    ) -> ApiResult<CancelOutcome> {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("build a test runtime")
+            .block_on(future)
+    }
+
+    #[test]
+    fn cancel_session_accepts_no_content() {
+        let (base, server) = serve_once("204 No Content", "");
+        let result = block_on(Api::new(&base, "token").cancel_session(session()));
+        server.join().expect("the test server thread panicked");
+        assert_eq!(
+            result,
+            Ok(CancelOutcome::Stopped),
+            "204 must report a stopped turn: {result:?}"
+        );
+    }
+
+    #[test]
+    fn cancel_session_treats_conflict_as_already_stopped() {
+        let (base, server) = serve_once(
+            "409 Conflict",
+            r#"{"code":"no_turn","message":"no agent turn is running for this session"}"#,
+        );
+        let result = block_on(Api::new(&base, "token").cancel_session(session()));
+        server.join().expect("the test server thread panicked");
+        assert_eq!(
+            result,
+            Ok(CancelOutcome::AlreadyEnded),
+            "409 means nothing was signalled and the caller must say so: {result:?}"
+        );
+    }
 }

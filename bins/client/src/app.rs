@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Application shell: state, lifecycle, polling, persistence, and shortcuts.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use eframe::CreationContext;
 use egui::{Context, Key, Modifiers};
@@ -12,7 +12,7 @@ use smutje_protocol::{
 };
 
 use crate::{
-    api::{Api, ApiError, ApiResult, is_valid_base, normalize_base},
+    api::{Api, ApiError, ApiResult, CancelOutcome, is_valid_base, normalize_base},
     live::Live,
     platform,
     router::{Router, Screen},
@@ -237,12 +237,42 @@ pub struct ClientApp {
     /// Not persisted: a scroll position belongs to the mounted view, and
     /// `Persisted` is the device's preferences (D-34's precedent).
     pub transcript: crate::ui_session::TranscriptView,
+    /// Open permission prompts the transcript has already revealed once, with
+    /// the session they belong to.
+    ///
+    /// The one arrival allowed to move the view (2026-11-26): when a request
+    /// id not seen in this session's transcript paints as a row, the pass arms
+    /// a reveal that brings the transcript's end — the ask at its bottom —
+    /// into view, even for a scrolled-up reader. Every other arrival keeps
+    /// SESSION-07's contract, and an ask is armed once per id: a reader
+    /// scrolling away afterwards is not dragged back. Switching sessions
+    /// clears the bookkeeping, so returning to a session with a pending ask
+    /// reveals it once more. Volatile; never persisted.
+    pub transcript_prompts_seen: Option<(SessionId, HashSet<String>)>,
+    /// Whether a prompt reveal is still in flight.
+    ///
+    /// Set by [`ClientApp::reveal_arm`] and cleared the frame the
+    /// transcript reports itself at the bottom — or the frame the user scrolls
+    /// themselves, which is the escape hatch. It re-targets every frame it is
+    /// alive because the arm frame's viewport can shrink on the next one (a
+    /// panel's persisted height materializes then) and streamed rows extend
+    /// the end under a stale target; an instant target recomputed with the
+    /// live viewport is the only thing a streaming turn cannot outrun.
+    pub transcript_reveal_pending: bool,
+    /// The request id whose row a pending reveal is riding to.
+    ///
+    /// The row is not the transcript's end any more: an anchored ask sits where
+    /// it interrupted the stream, so the reveal targets that card's own rect.
+    /// Cleared with the pending flag and on a session switch.
+    pub transcript_reveal_target: Option<String>,
     /// Live event socket.
     pub live: Live,
     /// Message history request in flight.
     pub messages_pending: Option<Promise<(SessionId, ApiResult<Vec<Message>>)>>,
     /// Message send request in flight.
     pub send_pending: Option<Promise<(SessionId, ApiResult<PostMessageResponse>)>>,
+    /// Session cancel request in flight.
+    pub cancel_pending: Option<Promise<(SessionId, ApiResult<CancelOutcome>)>>,
     /// A session model change in flight (04-15).
     ///
     /// The reply is the updated [`Session`], not an event: the caller applies
@@ -417,9 +447,13 @@ impl ClientApp {
             new_session: NewSessionForm::default(),
             session: crate::reducer::SessionState::default(),
             transcript: crate::ui_session::TranscriptView::default(),
+            transcript_prompts_seen: None,
+            transcript_reveal_pending: false,
+            transcript_reveal_target: None,
             live: Live::default(),
             messages_pending: None,
             send_pending: None,
+            cancel_pending: None,
             model_pending: None,
             last_model_request: None,
             permission_pending: HashMap::new(),
@@ -552,6 +586,9 @@ impl ClientApp {
         self.pending_send_from_queue = false;
         self.permission_pending.clear();
         self.permission_answers.clear();
+        self.transcript_prompts_seen = None;
+        self.transcript_reveal_pending = false;
+        self.transcript_reveal_target = None;
         self.composer.clear();
     }
 
@@ -616,6 +653,15 @@ impl ClientApp {
     pub fn select_session(&mut self, ctx: &Context, session_id: SessionId) {
         self.router.go(Screen::Session);
         if self.selected_session == Some(session_id) {
+            // `new()` restores `persisted.selected_session` before the sessions
+            // arrive, so the restore path reaches this guard with the session
+            // already selected — and the early return used to skip both the
+            // history load and the event stream. The chat then stayed empty and
+            // no live event was folded until "Reload messages": the frame tests
+            // never covered the restored selection. Open whatever the session
+            // is missing, and a re-click of the current row heals a dead socket
+            // the same way.
+            self.open_session_stream(ctx, session_id);
             return;
         }
         if let Some(previous) = self.selected_session {
@@ -647,6 +693,44 @@ impl ClientApp {
         self.session = state;
         self.load_composer();
         if after.is_none() {
+            self.load_messages(session_id);
+        }
+        self.live.connect(
+            ctx,
+            &self.api.base,
+            &self.api.token,
+            session_id,
+            after,
+            self.now,
+        );
+    }
+
+    /// Opens the history and the event stream for a session that is already
+    /// selected.
+    ///
+    /// The restore path and a re-click of the current row both arrive here with
+    /// `selected_session` already set. A socket that is open, handshaking or
+    /// retrying for this session is left alone; a missing or failed one is
+    /// (re)connected, and the history is fetched only when this state has none.
+    fn open_session_stream(&mut self, ctx: &Context, session_id: SessionId) {
+        let healthy = self.live.session_id == Some(session_id)
+            && self.live.state != crate::live::LinkState::Failed;
+        if healthy {
+            return;
+        }
+        // The restore path skipped the whole body above, so the metadata and the
+        // per-session draft have to be filled here too; a re-click of a live row
+        // keeps whatever it already has.
+        if self.session.session.is_none() {
+            self.session.session = self
+                .sessions
+                .iter()
+                .find(|session| session.id == session_id)
+                .cloned();
+            self.load_composer();
+        }
+        let after = self.session.last_event_id;
+        if self.session.messages.is_empty() {
             self.load_messages(session_id);
         }
         self.live.connect(
@@ -720,23 +804,77 @@ impl ClientApp {
                 // not move the baseline the flush is measured from.
                 if entry.queue.is_empty() {
                     entry.armed_at = checkpoints;
-                    // CR-03: one rule — the first enqueue arms the same
-                    // awaiting-turn deadline a draft send arms, whichever arm
-                    // of `send_plan` queued it. A queue filled through the
-                    // `send_pending` arm (Enter, then Enter again before the
-                    // POST resolves) otherwise reaches `flush_queue` with the
-                    // status still `Idle` and no new checkpoint, and the idle
-                    // fallback posts it into the turn that POST just started;
-                    // `maybe_start` then strands it. Queueing is arm-and-hold,
-                    // not flushing: nothing is posted here. The deadline is a
-                    // liveness bound — `observe_session` clears it when the
-                    // turn goes live, and it expires on its own if no turn
-                    // starts.
+                    // The message is not posted yet, but the post it queues
+                    // behind may resolve before `live.poll` sees the new turn
+                    // (CR-03). Mark that a turn is expected, or the idle
+                    // fallback posts this message into the turn the earlier one
+                    // just started. `observe_session` clears it once the turn is
+                    // live or the deadline is spent, and the failure arm clears
+                    // it because a failed post starts no turn.
                     entry.awaiting_turn_until = Some(now + TURN_START_GRACE_SECS);
                 }
                 entry.queue.push(message);
                 self.composer.clear();
             }
+        }
+    }
+
+    /// Signals the running turn for the open session to stop.
+    ///
+    /// A session this device is executing lives in the local `ExecutorHandle`
+    /// and never reaches the server's `active_turns`, so it must be cancelled
+    /// in-process first: the server route only knows server-executed turns and
+    /// would answer `409` while the local turn kept running. Only when this
+    /// device has no token do we fall back to the HTTP route, whose outcome
+    /// (`Stopped` vs `AlreadyEnded`) decides the toast.
+    ///
+    /// The status is not flipped locally: the turn's own `SessionUpdated`
+    /// (`Idle`) is the authority, and a second Stop click while the request is
+    /// in flight would only race it.
+    pub fn cancel_turn(&mut self) {
+        let Some(session_id) = self.selected_session else {
+            return;
+        };
+        if self.cancel_pending.is_some() {
+            return;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if self
+            .executor
+            .as_ref()
+            .is_some_and(|handle| handle.cancel(session_id))
+        {
+            // The token is local and was signalled: the turn writes `Idle` and
+            // no server request is needed (or would help).
+            self.toast_info("Stopping…");
+            return;
+        }
+        let api = self.api.clone();
+        self.cancel_pending = task::spawn(async move {
+            let result = api.cancel_session(session_id).await;
+            (session_id, result)
+        });
+    }
+
+    /// Adopts the session row when it is newer than the state the transcript
+    /// replayed.
+    ///
+    /// Status changes can reach the row without an event in the log — a
+    /// device-executed turn's status write before the executor route announced
+    /// events, or a boot heal — so a replay can end at a dead turn's `active`
+    /// status. The row carries `updated_at`, the replayed session does too; the
+    /// newer one is the truth. Events still win whenever they are newer, which
+    /// is the common case.
+    pub(crate) fn reconcile_open_session_status(&mut self) {
+        let Some(session_id) = self.selected_session else {
+            return;
+        };
+        let Some(row) = self.sessions.iter().find(|row| row.id == session_id) else {
+            return;
+        };
+        match &self.session.session {
+            Some(current) if current.updated_at >= row.updated_at => {}
+            _ => self.session.session = Some(row.clone()),
         }
     }
 
@@ -941,6 +1079,41 @@ impl ClientApp {
         self.palette.open || self.dialog != Dialog::None
     }
 
+    /// Whether the open session has a turn in flight.
+    ///
+    /// `Active` alone is the verdict (it is written when the turn is accepted
+    /// and cleared when it ends); `streaming` is included because the design
+    /// names it, though today it implies `Active`. `WaitingForPermission` is
+    /// deliberately not a `Stop` state: the composer's control follows the
+    /// status chip, and the cancel route remains available for that turn.
+    fn turn_running(&self) -> bool {
+        self.selected_session.is_some()
+            && self.session.session.is_some()
+            && (self.session.status() == SessionStatus::Active || self.session.is_streaming())
+    }
+
+    /// Whether a free Escape should cancel the running turn.
+    ///
+    /// A modal (`Dialog`, the palette), the focused editor (vim insert→normal,
+    /// popups) and the composer's own mention/slash popup each own Escape;
+    /// taking it from any of them would be a real keystroke stolen. Only when
+    /// none of those would consume it does the shell treat Esc as "stop".
+    fn escape_cancels_turn(&self, ctx: &Context) -> bool {
+        if !self.turn_running() || self.owns_escape() {
+            return false;
+        }
+        if self.editor_text_focused(ctx) {
+            return false;
+        }
+        if self
+            .selected_session
+            .is_some_and(|session| crate::ui::composer::popup_open(ctx, Some(session)))
+        {
+            return false;
+        }
+        true
+    }
+
     /// Handles global keyboard shortcuts.
     pub(crate) fn handle_shortcuts(&mut self, ctx: &Context) {
         if !self.is_authed() {
@@ -960,11 +1133,14 @@ impl ClientApp {
         // D-27: Escape has one job — dismiss the topmost modal — and never
         // navigates. The client has a single `Dialog` slot, so the open dialog
         // *is* the topmost modal; the palette is an overlay above it and closes
-        // first. The key is consumed only when there is something to dismiss:
-        // consuming it unconditionally would eat the editor's Escape (vim
-        // insert→normal, the finder, the popups), which is a different owner's
-        // keystroke.
-        let escape = self.owns_escape()
+        // first. A turn is the one other owner: with no modal, no focused editor
+        // and no composer popup, Esc stops the running turn (the v1.x interrupt
+        // delivered early). The key is consumed only when one of those owners
+        // exists: consuming it unconditionally would eat the editor's Escape,
+        // which is a different owner's keystroke.
+        let dismiss = self.owns_escape();
+        let cancels = self.escape_cancels_turn(ctx);
+        let escape = (dismiss || cancels)
             && ctx.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape));
         if escape {
             if self.palette.open {
@@ -974,6 +1150,8 @@ impl ClientApp {
                     self.sync.confirm_undo = false;
                 }
                 self.dialog = Dialog::None;
+            } else if cancels {
+                self.cancel_turn();
             }
         }
 
@@ -1014,9 +1192,14 @@ impl ClientApp {
                 .sessions
                 .iter_mut()
                 .find(|session| session.id == updated.id)
+            && updated.updated_at >= existing.updated_at
         {
             *existing = updated;
         }
+        // The row fetched with the session list can be newer than the state a
+        // replay left behind (a device-executed turn's status write, a boot
+        // heal); adopt it here so a dead turn's `active` cannot keep queueing.
+        self.reconcile_open_session_status();
         if let Some(checkpoint) = &self.session.last_checkpoint
             && self.seen_checkpoint.as_deref() != Some(checkpoint.change.change_id.as_str())
         {
@@ -1286,6 +1469,10 @@ impl ClientApp {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
+    use smutje_protocol::{Event, EventId, EventPayload};
+
     use super::*;
     use crate::{
         router::Screen,
@@ -1350,6 +1537,79 @@ mod tests {
         assert!(
             app.composers[&session_id].awaiting_turn_until.is_some(),
             "the queued message must wait out the grace window"
+        );
+    }
+
+    /// CR-03: the Queue branch itself must arm the grace deadline.
+    ///
+    /// The repro is a double Enter inside one round trip: the first POST is in
+    /// flight (idle status, no event yet), the second Enter is queued by the
+    /// send-pending branch, and the POST resolves before `live.poll` sees the
+    /// turn. `poll_session` then reaches `flush_queue` with `Idle`, no new
+    /// checkpoint, and — before this fix — no `awaiting_turn`, so the idle
+    /// fallback posts the queued message into the turn the first one started.
+    #[test]
+    fn a_message_queued_behind_a_post_waits_for_the_turn() {
+        let mut app = offline_app(fixtures::mid_stream());
+        set_status(&mut app, SessionStatus::Idle);
+        app.session.streaming = false;
+        app.now = 100.0;
+        let session_id = app.selected_session.expect("a session is open");
+        let session = app
+            .session
+            .session
+            .clone()
+            .expect("mid_stream carries session metadata");
+        let message = app.session.messages[0].clone();
+
+        // The first message's POST is in flight and ready to resolve.
+        app.send_pending = Some(Promise::from_ready((
+            session_id,
+            Ok(PostMessageResponse {
+                message: message.clone(),
+                event: Event {
+                    id: EventId::new(1),
+                    session_id,
+                    created_at: message.created_at,
+                    payload: EventPayload::SessionUpdated { session },
+                },
+            }),
+        )));
+
+        // The second Enter while that POST is outstanding takes the Queue
+        // branch. The assertion on the deadline is the fix itself.
+        app.composer = "second".to_owned();
+        app.submit_composer();
+        assert_eq!(
+            app.composers[&session_id].queue.len(),
+            1,
+            "the second message must be queued behind the in-flight post"
+        );
+        assert!(
+            app.composers[&session_id].awaiting_turn_until.is_some(),
+            "the Queue branch must arm the grace, or the idle fallback fires into the turn"
+        );
+
+        // The POST resolves before any turn event: `poll_session` runs before
+        // `live.poll`, so status is still Idle here.
+        app.poll_session(&egui::Context::default());
+        assert!(app.send_pending.is_none(), "the ready post was consumed");
+        assert_eq!(
+            app.session.status(),
+            SessionStatus::Idle,
+            "no turn event has been folded yet"
+        );
+
+        // The following Idle frame: nothing may be posted.
+        app.flush_queue();
+        assert_eq!(
+            app.composers[&session_id].queue.len(),
+            1,
+            "the queued message must not flush into the turn the post just started"
+        );
+        assert!(
+            app.send_pending.is_none(),
+            "flush_queue posted nothing (a post would have taken the queue)"
         );
     }
 
@@ -1421,6 +1681,246 @@ mod tests {
         );
     }
 
+    /// Esc stops a running turn when no modal, popup, or focused editor owns
+    /// the key.
+    /// A newer session row beats a status a replay left behind.
+    ///
+    /// What this catches: the reported "already ended but still queues" state.
+    /// A device-executed turn's status write reached the row without an event
+    /// in the log, so the replayed state said `active` while the server knew
+    /// `idle`; without this reconcile the composer queues forever.
+    #[test]
+    fn a_newer_session_row_beats_a_stale_replayed_status() {
+        let mut app = offline_app(fixtures::mid_stream());
+        let session_id = app.selected_session.expect("mid_stream selects a session");
+        let mut row = app
+            .session
+            .session
+            .clone()
+            .expect("mid_stream carries session metadata");
+        assert_eq!(row.status, SessionStatus::Active);
+        row.status = SessionStatus::Idle;
+        row.updated_at += chrono::Duration::seconds(5);
+        app.sessions = vec![row];
+
+        app.reconcile_open_session_status();
+
+        assert_eq!(app.selected_session, Some(session_id));
+        assert_eq!(
+            app.session.status(),
+            SessionStatus::Idle,
+            "the fresher row must win over the replayed active status"
+        );
+    }
+
+    /// An older row never overwrites a newer turn.
+    #[test]
+    fn an_older_row_never_overwrites_a_newer_turn() {
+        let mut app = offline_app(fixtures::mid_stream());
+        let mut row = app
+            .session
+            .session
+            .clone()
+            .expect("mid_stream carries session metadata");
+        row.status = SessionStatus::Idle;
+        row.updated_at -= chrono::Duration::seconds(5);
+        app.sessions = vec![row];
+
+        app.reconcile_open_session_status();
+
+        assert_eq!(
+            app.session.status(),
+            SessionStatus::Active,
+            "a stale list row must not stop a live turn's status"
+        );
+    }
+
+    #[test]
+    fn escape_cancels_a_running_turn_when_nothing_else_is_open() {
+        let _ = crate::task::init();
+        let mut app = offline_app(fixtures::mid_stream());
+        app.router.go(Screen::Session);
+        assert!(app.turn_running(), "mid_stream seeds an active turn");
+        assert!(
+            app.escape_cancels_turn(&egui::Context::default()),
+            "with nothing else open the running turn owns Esc"
+        );
+
+        let mut harness = Harness::new(egui::vec2(1440.0, 900.0), theme::ThemeChoice::Dark);
+        harness.press(egui::Key::Escape, |ui| {
+            app.handle_shortcuts(ui.ctx());
+        });
+
+        assert!(
+            app.cancel_pending.is_some(),
+            "Esc must issue the cancel request for the running turn"
+        );
+    }
+
+    #[test]
+    fn escape_is_not_taken_from_an_open_dialog() {
+        let _ = crate::task::init();
+        let mut app = offline_app(fixtures::mid_stream());
+        app.router.go(Screen::Session);
+        app.dialog = Dialog::CreateProject;
+
+        let mut harness = Harness::new(egui::vec2(1440.0, 900.0), theme::ThemeChoice::Dark);
+        harness.press(egui::Key::Escape, |ui| {
+            app.handle_shortcuts(ui.ctx());
+        });
+
+        assert_eq!(app.dialog, Dialog::None, "the dialog still owns Esc");
+        assert!(
+            app.cancel_pending.is_none(),
+            "the running turn must not also be stopped by the dialog's Esc"
+        );
+    }
+
+    #[test]
+    fn escape_is_not_taken_from_the_composer_popup() {
+        let _ = crate::task::init();
+        let mut app = offline_app(fixtures::mid_stream());
+        app.router.go(Screen::Session);
+        let session = app.selected_session.expect("mid_stream selects a session");
+
+        let mut harness = Harness::new(egui::vec2(1440.0, 900.0), theme::ThemeChoice::Dark);
+        harness.press(egui::Key::Escape, |ui| {
+            // The popup owns Esc while it is open; this is the state
+            // `classify` reads from the composer's temp memory.
+            let id = crate::ui::composer::composer_id(Some(session));
+            ui.ctx()
+                .data_mut(|data| data.insert_temp(id.with("mention_open"), true));
+            app.handle_shortcuts(ui.ctx());
+        });
+
+        assert!(
+            app.cancel_pending.is_none(),
+            "an open mention/slash popup must keep its Esc"
+        );
+    }
+
+    #[test]
+    fn escape_does_not_cancel_an_idle_session() {
+        let _ = crate::task::init();
+        let mut app = offline_app(fixtures::mid_stream());
+        app.router.go(Screen::Session);
+        if let Some(session) = app.session.session.as_mut() {
+            session.status = SessionStatus::Idle;
+        }
+        app.session.streaming = false;
+
+        let mut harness = Harness::new(egui::vec2(1440.0, 900.0), theme::ThemeChoice::Dark);
+        harness.press(egui::Key::Escape, |ui| {
+            app.handle_shortcuts(ui.ctx());
+        });
+
+        assert!(
+            app.cancel_pending.is_none(),
+            "an idle session has no turn to stop"
+        );
+    }
+
+    /// Clicking Stop on the session screen posts the cancel route.
+    #[test]
+    fn the_stop_control_posts_the_cancel_route() {
+        let _ = crate::task::init();
+        let mut app = offline_app(fixtures::mid_stream());
+        app.router.go(Screen::Session);
+
+        let mut harness = Harness::new(egui::vec2(1440.0, 900.0), theme::ThemeChoice::Dark);
+        let capture = harness.settle(|ui| app.frame_ui(ui));
+        let stop = capture
+            .label_center("Stop")
+            .expect("a running session must show Stop above the composer");
+
+        harness.click(stop, |ui| app.frame_ui(ui));
+
+        assert!(
+            app.cancel_pending.is_some(),
+            "Stop must post the cancel route for the open session"
+        );
+    }
+
+    /// A successful cancel confirms with an info toast and does not guess the
+    /// new status: the server's `SessionUpdated(Idle)` is the authority.
+    #[test]
+    fn a_cancel_success_toasts_and_leaves_the_status_to_the_server() {
+        let mut app = offline_app(fixtures::mid_stream());
+        let session_id = app.selected_session.expect("a session is open");
+        app.cancel_pending = Some(Promise::from_ready((
+            session_id,
+            Ok(CancelOutcome::Stopped),
+        )));
+        app.now = 0.0;
+
+        app.poll_session(&egui::Context::default());
+
+        assert!(
+            app.toasts.iter().any(|toast| toast.text == "Stopping…"),
+            "a completed cancel must show the brief info toast: {:?}",
+            app.toasts
+        );
+        assert_eq!(
+            app.session.status(),
+            SessionStatus::Active,
+            "the client must not flip the status itself; the server's event does"
+        );
+    }
+
+    /// A 409 means nothing was signalled; the toast must not claim a stop.
+    #[test]
+    fn a_cancel_that_found_no_turn_says_it_had_already_ended() {
+        let mut app = offline_app(fixtures::mid_stream());
+        let session_id = app.selected_session.expect("a session is open");
+        app.cancel_pending = Some(Promise::from_ready((
+            session_id,
+            Ok(CancelOutcome::AlreadyEnded),
+        )));
+        app.now = 0.0;
+
+        app.poll_session(&egui::Context::default());
+
+        assert!(
+            app.toasts
+                .iter()
+                .any(|toast| toast.text == "That turn had already ended."),
+            "a 409 must say the turn was already over: {:?}",
+            app.toasts
+        );
+        assert!(
+            !app.toasts.iter().any(|toast| toast.text == "Stopping…"),
+            "a 409 must not claim something was stopped"
+        );
+    }
+
+    /// A device-executed turn is stopped in-process: the token is signalled and
+    /// no server POST is made (the server would answer 409 for it).
+    #[test]
+    fn cancel_turn_signals_the_local_executor_without_posting() {
+        let _ = crate::task::init();
+        let mut app = offline_app(fixtures::mid_stream());
+        let session_id = app.selected_session.expect("a session is open");
+        let registry = crate::executor::runtime::CancellationRegistry::default();
+        let token = Arc::new(smutje_agent::Cancellation::new());
+        registry
+            .lock()
+            .expect("a fresh registry is not poisoned")
+            .insert(session_id, Arc::clone(&token));
+        app.executor = Some(crate::executor::ExecutorHandle::for_test(registry));
+
+        app.cancel_turn();
+
+        assert!(token.is_cancelled(), "the local turn must be signalled");
+        assert!(
+            app.cancel_pending.is_none(),
+            "a local token must not post the server cancel route"
+        );
+        assert!(
+            app.toasts.iter().any(|toast| toast.text == "Stopping…"),
+            "the local stop still confirms"
+        );
+    }
+
     /// A shell whose event socket cannot start: an unparseable base URL makes
     /// `Live::connect` fail immediately, so a session switch performs no I/O.
     fn offline_app(fixture: fixtures::Fixture) -> ClientApp {
@@ -1478,6 +1978,37 @@ mod tests {
         assert_eq!(
             app.composer, "B's draft",
             "A's text must never appear in B's draft"
+        );
+    }
+
+    /// Regression: the startup restore selects `persisted.selected_session`
+    /// before the sessions load, so `reconcile_session` calls `select_session`
+    /// with the row already selected. The early return used to skip both the
+    /// history fetch and the event stream, which left the chat empty and never
+    /// folding live events until "Reload messages" was clicked.
+    #[test]
+    fn a_restored_selection_opens_its_event_stream() {
+        let ctx = Context::default();
+        let mut app = offline_app(fixtures::permission_pending());
+        let session_id = app
+            .selected_session
+            .expect("the fixture selects its session");
+        // What `ClientApp::new` leaves behind: the row is selected, no socket.
+        app.live.close();
+        assert_eq!(app.live.state, crate::live::LinkState::Idle);
+        assert_eq!(app.live.session_id, None);
+
+        app.select_session(&ctx, session_id);
+
+        assert_eq!(
+            app.live.session_id,
+            Some(session_id),
+            "an already-selected session must still open its event stream"
+        );
+        assert_ne!(
+            app.live.state,
+            crate::live::LinkState::Idle,
+            "the restore path must leave the link connecting (or failed), never idle"
         );
     }
 

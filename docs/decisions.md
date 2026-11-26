@@ -1588,8 +1588,8 @@ last time, and making a collapse survive a restart.
   Only `dragged()` while the pointer holds the handle, or `drag_stopped()` on the
   release frame egui recomputes the size on, lets a frame be saved; a press
   anywhere else in the app cannot. `Panel::show` returns the body's response, not
-  the handle's, so `panel_resize_id` rebuilds the handle id from the same salt
-  the panel mounted with. An `observed` that is not strictly inside `size_range`
+  the handle's, so `panel_is_being_resized` reads it back by the same salt the
+  panel mounted with (`RESIZE_ID_SALT`). An `observed` that is not strictly inside `size_range`
   is refused as well, so a drag that ends clamped at the edge is not stored.
   `dirty_persist` is set on every write, because `persist_if_dirty` is the only
   path to disk. `ui_main::tests::a_click_on_a_clamped_panel_does_not_overwrite_the_stored_width`
@@ -2473,3 +2473,329 @@ tokens by model B's window. Every test passed because every fixture folded one
   `focus_after_model_switch` (A 84k/200k, then B 5k/100k) prints `5% · $0.710`,
   and reverting the caller to the session sum prints `89% · $0.710` — the
   observed must-fail in `05-07-SUMMARY.md`.
+
+## 2026-11-26 — A boot that heals a session also closes its open permission prompts
+
+The permission broker holds pending prompts in memory only. `assemble` already
+resets sessions a previous process left `active`, `waiting_for_permission` or
+`migrating` to `idle`, deliberately silently (no `SessionUpdated` at boot), but
+that reset alone leaves the event log with a `PermissionAsked` and no
+`PermissionResolved`. A client replaying the log therefore paints a prompt card
+whose answer the new process cannot find, so `POST …/permissions/{id}` returns
+404 and the card sticks.
+
+- **Boot healing now appends a `DenyOnce` resolution for every unresolved
+  prompt** in a session it is about to reset. The turn is dead and the broker
+  starts empty, so nothing can answer it; the resolution event is the only
+  thing that can settle a replayed card. `DenyOnce` is the safe choice and what
+  the broker itself falls back to when an answer is lost.
+- **The scan runs before the reset, over the same predicate.** The new
+  `PgStore::orphaned_session_ids` reads the still-mid-turn ids before
+  `reset_orphaned_sessions` flips them to `idle`. Both predicates, and the
+  one-shot migration, must change together.
+- **No hub publish from the repair.** `assemble` runs before any controller can
+  subscribe, and the database event log is what a replay reads. The status
+  reset itself still publishes nothing; that decision is unchanged.
+- **A 404 on the answer route is the client's "no longer pending".** The card
+  and its optimistic answer are dropped and an info toast says so, instead of
+  the generic answer-failure toast that leaves the user retrying a prompt no
+  process is holding. This also covers a prompt that timed out on the server
+  before any restart.
+
+The residual is by design: a prompt cannot survive a restart, so the answer the
+user was about to give is lost and the tool call is denied. Recorded in
+`.planning/phases/04-session-interaction-and-shell/deferred-items.md`.
+
+### 2026-11-26 — A healed log must record the status, and the candidate query is a filter
+
+The first cut of the boot repair above appended only `PermissionResolved`, but
+the client replays `SessionUpdated`, not the session row. A session whose log
+ended at an old `SessionUpdated(waiting_for_permission)` still looked like it was
+waiting after the card disappeared, and `flush_ready` kept queueing new messages
+forever. The repair now appends a `SessionUpdated` carrying the current
+(post-reset) row for every session where it closed at least one prompt, so a
+replay ends at the true `idle`.
+
+- **The scan must also see sessions that are already `idle`.** `orphaned_
+  session_ids` only knows active/waiting/migrating rows, which misses legacy
+  state and any future path that idles a session without settling its prompt.
+  `PgStore::dangling_permission_ask_session_ids` adds the rows whose most recent
+  permission event is an ask, and the boot path unions the two sets.
+- **The window query is a candidate filter, not the source of truth.** Asks are
+  sequential, so "newest permission event is an ask" is the cheap necessary
+  condition. The per-session event scan (keeping only genuinely unresolved
+  requests) is still the authority; a false positive costs one scan and appends
+  nothing.
+- **The cost, honestly:** one window query over `event_log` per boot, then one
+  full event-log scan per candidate session. The second is the same scan the
+  original repair already did for orphaned rows.
+- **The repair stays idempotent.** After the first boot the newest permission
+  event is the appended resolution and the row is `idle`, so a second boot
+  appends neither a resolution nor a status.
+- **Still no hub publish.** This remains a boot-time log append; `assemble`
+  runs before any controller can subscribe.
+
+## 2026-11-26 — Permission prompts are transcript rows; D-41's prompt placement is superseded by directive
+
+D-41 (`.planning/phases/03-session-transcript/03-CONTEXT.md`) drew open,
+user-actionable state as chrome: the pending permission prompt was pinned
+between the transcript and the composer, outside the `ScrollArea`, on the
+reason that "the one thing a user must answer cannot be something they have to
+hunt for". The user has overridden that explicitly — prompts should appear
+inline from now on — so this is a deliberate change to a recorded decision,
+not a regression. What stands of D-41: history is items (as amended by D-43),
+and the todo list stays a context-panel snapshot. Only the prompt's placement
+changes. `docs/ui-design.md` never stated the pinned behaviour; §6 already
+says prompts "appear inline in chat on every controller", so the screen is now
+consistent with the contract and the visual language is untouched.
+
+- **The prompt sits with the tool call it interrupts.**
+  `chat_stream::items` emits a `StreamItem::Permission` immediately after the
+  part it interrupted, so the order is a property of the item list rather than
+  of a second painter (this superseded the first implementation, where
+  `permission_rows_ui` appended the rows after every message). Open prompts come
+  from `session.permissions` with their anchors, settled cards from
+  `session.resolved`, and a prompt whose anchored part is gone falls back to the
+  transcript's end. `last_rect` follows the last painted row, prompt rows
+  included, so `stick_to_bottom` and the jump control behave as they do for
+  messages. The pinned call and its D-41 comment are deleted; exactly one prompt
+  paints.
+- **"Cannot hunt for it" is answered by the scroll contract, not by pinning.**
+  At the bottom, `stick_to_bottom(true)` keeps the newest rows — the prompt
+  among them — in view the way streamed tokens always have. Scrolled up, the
+  jump control is the way back, and its target now ends at the prompt.
+- **A prompt never arms the reader's jump flag.** The choice then was arming
+  `jump_to_latest` when a prompt appears versus leaving the jump control; the
+  recorded rules pick the second. D-27, as recorded, governs Esc and modals
+  only — no scroll rule exists under it — but UI-design §6's "controller
+  reconnect replays missed events without a visible jump" and SESSION-07's
+  stick-only-when-already-at-bottom contract both govern ordinary content. A
+  prompt's own arrival reveals itself once (amended below, same day); the
+  jump flag stays the user's control.
+- **Answers dispatch after the pass, not during paint.** The rows painter
+  collects picks and `session_view` posts them once the scroll area has let
+  `self` go — the same frame the click landed on, with `permission_answers`
+  showing the optimistic card as before.
+- **The diagnostic stays chrome.** "The executor is waiting for a permission
+  answer that is not in this stream." keeps its notice-banner slot, the
+  composer panel is untouched, and the "N permission(s) pending" status label
+  beside it stays. The trade-off, named honestly: scrolled up, the floating
+  jump control can now overlap prompt-card content near the viewport's bottom
+  right instead of floating beside chrome — the overlay has always floated
+  over transcript rows, so this is the existing behaviour reaching more rows,
+  not a new one.
+- **The frame guard inverted.** `a_pending_permission_stays_out_of_the_scroll_area`
+  — written to catch exactly this move — is now
+  `a_pending_permission_paints_as_the_transcripts_final_row`: the prompt
+  paints below the newest stream row, above the composer, exactly once
+  (`Role::Label`-counted, since egui files one paint as both a `Label` and a
+  `TextRun` node), at 1440×900 and 390×844 in both themes.
+
+### 2026-11-26 — An arriving ask is the one arrival that moves the view, and the landing is instant
+
+Same-day follow-up from the same user: inline was the right slot, but the ask
+"do[es] not appear at the bottom of the chat and stay in the position they
+should have been in" — a prompt must be *brought* to the bottom of the chat
+when it arrives. Measured before fixing, on a transcript taller than the
+viewport (mid_stream plus 40 notes, view 240 pt up at 1440×900): after the ask
+arrived the recorded offset was unchanged (5615.94 → 5615.94), the ask's title
+did not paint below the fold, and only a stub AccessKit node registered at a
+position past the scroll clip — so the row was exactly where it belonged and
+the viewport simply never went to it.
+
+- **The reveal is per-visit, armed once.** `ClientApp::reveal_arm` keeps the
+  open request ids the transcript has shown for the selected session
+  (`transcript_prompts_seen`); an id not seen there arms a pending reveal that
+  rides the pass to the transcript's end, aligned to the bottom. Ordinary
+  stream rows and settled cards never arm it — SESSION-07's stick-only
+  contract and the jump control still govern them. The arm is once per id, so
+  a reader who scrolls away afterwards is never dragged back; the frame's own
+  scroll delta (`smooth_scroll_delta`) cancels a live reveal before it moves
+  anything, which is the escape hatch; switching sessions clears both the
+  seen set and the flight (nothing else in the client resets `transcript` on
+  a switch — the per-session offset only lives in egui's id-salted memory),
+  so returning to a session with a pending ask reveals it once more.
+- **Measured, twice over, why the landing is instant**
+  (`ScrollArea::animated(false)`): a target computed on the mount frame is
+  stale by the next one — the viewport shrinks under it (at 1440×900 the
+  scroll area measured 693 pt tall before the persisted panel preferences
+  materialized and 496 pt after; 544 → 310 at 390×844), and a streaming turn
+  grows the end beneath any fixed target. The first cut's animated ride
+  landed 193 pt short at 1440 with the jump overlay wedged on; and while an
+  `offset_target` is pending, egui suppresses both its own sticky end-follow
+  and the stuck recompute, so the mount that armed while the content was
+  short never re-stuck at all (measured: offset frozen at 0 while the
+  transcript outgrew the viewport). Instant targets land inside the pass that
+  sets them, the sticky flag stays maintained every frame, and a reveal
+  cannot be outrun.
+- **The jump control snaps now, by the same flag.** Its `scroll_to_rect`
+  rides the same instant path. The glide was the area default, and keeping it
+  pending was the measured defect; a click that means "land me at the
+  bottom" loses little by not easing, and the bound-and-settle helper still
+  guards regressions. The trade-off is named here rather than smuggled.
+- **The paint follows the state by one pass.** egui applies a scroll target
+  after building the content `Ui`, so the pass that lands still paints the
+  old offset. Prompt-bearing renders observe the landed frame on a second
+  settle (`Harness::render_settled`); with the landing the ask's title sits
+  inside the scroll viewport at both sizes (390×844: y 272–298 inside
+  `[116, 426]` once the view has landed at the transcript's end).
+- **Tests.** `a_prompt_arriving_scrolled_up_leaves_the_view_and_reaches_the_prompt`
+  asserted the old no-move rule; it now asserts the opposite as
+  `a_prompt_arrival_reveals_itself_at_the_bottom_even_when_scrolled_up`: the
+  view at the bottom, the ask painted and inside the viewport, the control
+  gone, and an already-revealed ask not re-yanking.
+  `scrolling_up_stops_the_follow_and_new_output_does_not_move_the_view` still
+  pins that ordinary rows never move a scrolled-up view;
+  `returning_to_a_session_reveals_its_prompt_once_more` pins the switch
+  reset; `a_prompt_arriving_at_the_bottom_stays_stuck` pins that an arrival
+  while reading the bottom breaks neither stick nor the reveal. The row
+  placement is unchanged.
+
+
+### 2026-11-26 — A prompt anchors where it was asked, and an idle turn clears it
+
+Same-day follow-up from a screenshot of the running client: an **idle** session
+whose transcript ended with the assistant's final message, with three settled
+cards ("use tool `list`", "run `ls -la`", "write index.html") stacked *below*
+that message. Two independent defects produced it, and the screenshot is the
+evidence for both.
+
+- **The settled pile never cleared on a non-jj project.** The reducer cleared
+  `SessionState::resolved` only in the `SyncCheckpoint` arm, but the server
+  emits `SyncCheckpoint` only when the session is synced and the project is a
+  jj repo. This repository emits none, so the cards survived every turn. The
+  `SessionUpdated` arm now clears `resolved` (and the anchor map) when the
+  incoming status is `Idle`: an idle session cannot be showing "what you just
+  answered", and an answer belongs to the turn that asked it. `SyncCheckpoint`
+  keeps its clear and `MAX_SETTLED_PERMISSIONS` keeps its cap; both remain as
+  belt and braces. `Active` and `WaitingForPermission` deliberately keep the
+  cards — the turn is still live there, and `the_permission_answer_settles_the_card`
+  depends on reading the settled card before the session idles.
+- **The card was painted after every stream item.** `permission_rows_ui` ran
+  once after `chat_items_ui`, so *all* prompts — open and settled — floated at
+  the transcript's end. The row now belongs to the derived stream:
+  `PermissionAsked` stamps the last part of the last message at that moment
+  (`PermissionAnchor { message, part, seq }`, keyed by request id in
+  `permission_anchors`); `PermissionResolved` moves the anchor onto
+  `ResolvedPermission::anchor` and drops the map entry, and `chat_stream::items`
+  emits `StreamItem::Permission` immediately after that part's row, in `seq`
+  (ask) order. A prompt with no anchor keeps the old placement at the end.
+  Applying events in order makes this deterministic under replay, so a cold
+  open and a live turn compute the same position.
+- **No protocol change.** The ask still carries no position, exactly like the
+  compaction marker; the client infers it from the transcript it has already
+  folded. `ItemKey::Permission` hashes the request id so the row keeps one egui
+  id across the open → settled move without making `ItemKey` own a `String`.
+- **The reveal follows the card, not the end.** `reveal_arm` now returns the
+  request id it armed (`transcript_reveal_target`), `chat_items_ui` captures
+  that card's rect while painting, and the scroll area targets it with
+  `Align::BOTTOM` until the card is inside the recorded viewport. When the card
+  is the transcript's final item the target is the end (card plus its 12 pt
+  tail), so a reader already at the bottom stays stuck instead of flashing the
+  jump control; the once-per-id, cancel-on-scroll, reset-on-switch rules are
+  unchanged. Ordinary rows never arm it.
+- **Tests.** `an_anchored_prompt_paints_right_after_its_part`,
+  `settled_prompts_on_one_part_keep_their_ask_order`,
+  `a_settled_card_keeps_the_anchor_it_was_asked_at`, and
+  `settled_cards_survive_a_live_turn_but_not_an_idle_session` pin the state.
+  The frame test that would have caught the screenshot is
+  `a_permission_card_paints_between_the_part_it_interrupted_and_later_messages`:
+  a tool call P, an ask after it, an assistant message M created after the ask;
+  the card must paint below P's row and above M's. The mixed settled/open frame
+  test is now `settled_permissions_paint_as_rows_in_ask_order` (the settled asks
+  happened first, so they sit above the later open ask).
+- **The fixture moved with the behaviour.** `seed_permission_resolved` anchors
+  its two cards to the last part of `mid_stream` (message 12's `FileDiff`,
+  seq 0 and 1) instead of leaving them unanchored, so the representative state
+  exercises the anchored path rather than the legacy end placement.
+
+## 2026-11-26 — Cancelling a running turn, delivered early
+
+The roadmap parked the `esc` interrupt as part of the v1.x protocol batch. The
+behaviour is useful now, so it ships early without the wire-format half of that
+batch.
+
+- **The route is additive.** `POST /api/v1/sessions/{session_id}/cancel`
+  returns `204 No Content` for a signalled turn and `409 Conflict` with
+  `{"code":"no_turn", …}` when the session has none. The route, the request
+  body (none), and the responses are the only API surface.
+- **No status and no version change.** A stopped turn is `Idle`. There is no
+  `cancelled` status, so protocol version stays where it was and old clients
+  keep working unchanged.
+- **Cooperative token, no new dependency.** `smutje_agent::Cancellation` is an
+  `AtomicBool` plus `tokio::sync::Notify`. The loop checks it at each step
+  boundary (before the model call and before executing tools) and races
+  `stream.next()` against `cancelled()`, so a mid-stream stop is prompt without
+  `tokio-util`. `AgentLoop::new` defaults to a fresh, never-cancelled token;
+  only the server opts in with `with_cancellation`.
+- **Partial output stays.** A cancel commits the assistant message as it stood
+  (text, reasoning, any tool calls already streamed) before returning
+  `AgentError::Cancelled`. The server treats that error as a clean stop: it
+  writes `Idle` and appends no `Agent error:` line. A client replays the same
+  partial deltas it saw live.
+- **Prompts deny on cancel.** A turn parked in `ServerPermissionBroker::ask`
+  cannot observe the token until the prompt settles, so the cancel route calls
+  `deny_pending(session_id, DenyOnce)` first. It removes every prompt for that
+  session, appends and publishes the `PermissionResolved`, and tells the
+  awakened `ask` not to log a second resolution. `DenyOnce` is the safe answer:
+  the tool never ran, and it is the broker's existing lost-answer fallback.
+- **Client.** The composer shows a danger `Stop` beside `Send` only while the
+  session is `Active` (or streaming), and Esc stops the running turn when
+  nothing else owns the key: no dialog, palette, focused editor, or
+  mention/slash popup. The status is never flipped locally; the server's
+  `SessionUpdated` is the authority. `cancel_session` now returns
+  `CancelOutcome::{Stopped, AlreadyEnded}` rather than `()`: `204` means the
+  server signalled a turn ("Stopping…"), `409` means it signalled nothing
+  ("That turn had already ended."). Collapsing both to success and always
+  toasting "Stopping…" was the false confirmation.
+- **Device-executed turns cancel in-process.** When `act_as_executor` is on,
+  the server assigns the session to this device; the turn runs in the client's
+  executor and the server's `maybe_start` skips it, so it is never in the
+  server's `active_turns` and its cancel route answers `409 no_turn`. The
+  executor runtime therefore keeps a per-session registry of
+  `smutje_agent::Cancellation` tokens (`ExecutorHandle::cancel`), and
+  `cancel_turn` asks that handle first: a local token is signalled and no HTTP
+  request is made, so Stop actually reaches the turn. The token is removed
+  when its task ends (success, error, or cancel), so a later Stop on a finished
+  session falls back to the server route instead of claiming a stop. Cancelled
+  turns write `Idle` and append no error line, like the server's own path. The
+  server route remains authoritative only for server-executed turns; a
+  controller on another device still cannot stop a device-executed turn yet
+  (backlog: a server-relayed executor cancel).
+- **Tests.** Agent: `a_cancelled_turn_stops_before_the_first_model_call` and
+  `cancelling_mid_stream_stops_and_keeps_the_partial_message` (a provider that
+  yields one event then parks). Server:
+  `cancelling_a_running_turn_signals_its_token`,
+  `cancelling_without_a_running_turn_is_conflict_with_no_turn_code`, and
+  `deny_pending_unblocks_a_parked_permission_prompt`. Client:
+  `stop_is_shown_only_while_a_turn_is_running`,
+  `escape_cancels_a_running_turn_when_nothing_else_is_open`,
+  `escape_is_not_taken_from_an_open_dialog`,
+  `escape_is_not_taken_from_the_composer_popup`,
+  `escape_does_not_cancel_an_idle_session`,
+  `the_stop_control_posts_the_cancel_route`,
+  `a_cancel_success_toasts_and_leaves_the_status_to_the_server`,
+  `a_cancel_that_found_no_turn_says_it_had_already_ended`,
+  `cancel_turn_signals_the_local_executor_without_posting`,
+  `a_registered_turn_can_be_cancelled_and_a_finished_one_cannot`, and
+  `cancel_session_treats_conflict_as_already_stopped`.
+- **This supersedes the 2026-11-17 "`esc interrupt` is gone" decision.** The
+  copy rule existed because no route backed the key; the route exists now, so
+  the agent-chat key hints advertise `esc interrupt` again. The placeholder's
+  `! for shell` removal is unrelated and stays.
+
+## 2026-11-26 — The boot heal records the status of every session it resets
+
+The heal already appended a `SessionUpdated` for sessions whose permission
+prompt it closed, because a replay would otherwise stop at the stale
+`waiting_for_permission`. The same is true of every session the status reset
+touches: a dead turn's `active`/`migrating` row is healed to `idle`, but a
+controller replays events, not the row, so it kept the dead turn's status and
+queued every new message — Stop then honestly reported "already ended" over a
+status that still said running.
+
+So the boot now appends the post-reset row for the union of the status-reset
+ids and the prompt-healed ids. Still log-only (no hub publish: no controller
+can be subscribed during `assemble`), still idempotent (a healed row is no
+longer orphaned on the next boot), and the 2026-11-18 "silent reset" rule is
+superseded for exactly this reason: silence is invisible to a replay.

@@ -141,7 +141,15 @@ impl AgentStore for ServerAgentStore {
 
 struct PendingPermission {
     session_id: SessionId,
-    sender: oneshot::Sender<PermissionDecision>,
+    sender: oneshot::Sender<PermissionAnswer>,
+}
+
+/// What an answered prompt tells the waiting `ask` to do.
+struct PermissionAnswer {
+    decision: PermissionDecision,
+    /// The resolver already appended `PermissionResolved` (the cancel path).
+    /// `ask` must not append a second one.
+    logged: bool,
 }
 
 /// Routes permission prompts to controllers and waits for the first answer.
@@ -193,7 +201,12 @@ impl ServerPermissionBroker {
             Some(PendingPermission {
                 session_id: expected,
                 sender,
-            }) if expected == session_id => sender.send(decision).is_ok(),
+            }) if expected == session_id => sender
+                .send(PermissionAnswer {
+                    decision,
+                    logged: false,
+                })
+                .is_ok(),
             Some(other) => {
                 // Put it back if the session does not match.
                 self.pending.lock().await.insert(
@@ -207,6 +220,55 @@ impl ServerPermissionBroker {
             }
             None => false,
         }
+    }
+
+    /// Resolves every pending prompt of `session_id` with `decision`.
+    ///
+    /// Cancelling a turn signals its token, but a turn parked in [`ask`] only
+    /// sees that after the prompt is answered. This removes the session's
+    /// prompts, appends and publishes a `PermissionResolved` for each, then
+    /// wakes the waiting asks. Returns how many prompts were closed.
+    pub async fn deny_pending(&self, session_id: SessionId, decision: PermissionDecision) -> usize {
+        let removed: Vec<(String, PendingPermission)> = {
+            let mut pending = self.pending.lock().await;
+            let ids: Vec<String> = pending
+                .iter()
+                .filter(|(_, prompt)| prompt.session_id == session_id)
+                .map(|(request_id, _)| request_id.clone())
+                .collect();
+            ids.into_iter()
+                .filter_map(|request_id| {
+                    pending
+                        .remove(&request_id)
+                        .map(|prompt| (request_id, prompt))
+                })
+                .collect()
+        };
+
+        let removed_count = removed.len();
+        for (request_id, PendingPermission { sender, .. }) in removed {
+            if let Ok(event) = self
+                .store
+                .append_event(
+                    session_id,
+                    EventPayload::PermissionResolved {
+                        request_id,
+                        decision,
+                        decided_by: None,
+                    },
+                )
+                .await
+            {
+                self.hub.publish(event);
+            }
+            // A closed receiver means the ask was already abandoned; the log
+            // entry above is still what a replayed client needs.
+            let _ = sender.send(PermissionAnswer {
+                decision,
+                logged: true,
+            });
+        }
+        removed_count
     }
 
     /// Number of prompts waiting for an answer.
@@ -279,36 +341,48 @@ impl PermissionBroker for ServerPermissionBroker {
             self.hub.publish(event);
         }
 
-        let decision = if self.timeout.is_zero() {
-            receiver.await.unwrap_or(PermissionDecision::DenyOnce)
+        let answer = if self.timeout.is_zero() {
+            receiver.await.unwrap_or(PermissionAnswer {
+                decision: PermissionDecision::DenyOnce,
+                logged: false,
+            })
         } else {
             match tokio::time::timeout(self.timeout, receiver).await {
-                Ok(Ok(decision)) => decision,
-                Ok(Err(_)) => PermissionDecision::DenyOnce,
+                Ok(Ok(answer)) => answer,
+                Ok(Err(_)) => PermissionAnswer {
+                    decision: PermissionDecision::DenyOnce,
+                    logged: false,
+                },
                 Err(_) => {
                     tracing::warn!(%request_id, "permission prompt timed out");
                     self.pending.lock().await.remove(&request_id);
-                    PermissionDecision::DenyOnce
+                    PermissionAnswer {
+                        decision: PermissionDecision::DenyOnce,
+                        logged: false,
+                    }
                 }
             }
         };
 
-        if let Ok(event) = self
-            .store
-            .append_event(
-                request.session_id,
-                EventPayload::PermissionResolved {
-                    request_id: request_id.clone(),
-                    decision,
-                    decided_by: None,
-                },
-            )
-            .await
+        // The cancel path (`deny_pending`) already logged this resolution; the
+        // ordinary answer path logs it here, where the decision is final.
+        if !answer.logged
+            && let Ok(event) = self
+                .store
+                .append_event(
+                    request.session_id,
+                    EventPayload::PermissionResolved {
+                        request_id: request_id.clone(),
+                        decision: answer.decision,
+                        decided_by: None,
+                    },
+                )
+                .await
         {
             self.hub.publish(event);
         }
         self.set_status(request.session_id, SessionStatus::Active)
             .await;
-        decision
+        answer.decision
     }
 }

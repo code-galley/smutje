@@ -53,7 +53,7 @@ const SAMPLE_EDIT_PATCH: &str = "\
 
 use crate::{
     app::ClientApp,
-    reducer::{CompactionMarker, LiveDiff, ResolvedPermission},
+    reducer::{CompactionMarker, LiveDiff, PermissionAnchor, ResolvedPermission},
     state::{EditorTabState, Persisted, QueuedMessage, SettingsCategory},
 };
 
@@ -511,6 +511,11 @@ fn seed_permission_resolved(app: &mut ClientApp) {
                 device_id: None,
                 display_name: Some("Ana".to_owned()),
             }),
+            anchor: Some(PermissionAnchor {
+                message: MessageId::from_uuid(uuid::Uuid::from_u128(12)),
+                part: PartId::from_uuid(uuid::Uuid::from_u128(4)),
+                seq: 0,
+            }),
         },
         ResolvedPermission {
             prompt: PermissionPrompt {
@@ -522,6 +527,11 @@ fn seed_permission_resolved(app: &mut ClientApp) {
             },
             decision: PermissionDecision::DenyOnce,
             decided_by: None,
+            anchor: Some(PermissionAnchor {
+                message: MessageId::from_uuid(uuid::Uuid::from_u128(12)),
+                part: PartId::from_uuid(uuid::Uuid::from_u128(4)),
+                seq: 1,
+            }),
         },
     ];
 }

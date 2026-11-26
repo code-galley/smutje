@@ -13,6 +13,14 @@ re_verification:
     - "The queue never flushes into the turn a just-resolved post started: the first enqueue in the SendPlan::Queue branch arms awaiting_turn_until (04-16/T4; the test proves both the held frame and the eventual flush)"
   gaps_remaining: []
   regressions: []
+post_merge_note: >
+  This report was merged with upstream's 2026-11-26 batch, which fixed the same
+  phone touch floor independently and replaced D-41's pinned permission prompt
+  with anchored transcript rows. The tree kept this branch's production code and
+  its seven-tab walk, and kept the upstream panel-resize handle check alongside
+  this phase's `size_range` refusal. The claims above still hold on the merged
+  tree (the four gaps' tests are green), but the command table is pre-merge.
+
 human_verification:
   - test: "Browser (wasm) pass — 04-UAT test 9: serve the build, sign in, open a session, stream a turn, queue a message, answer a permission, drag a panel"
     expected: "Same behaviour as desktop, no missing glyphs, no console errors"

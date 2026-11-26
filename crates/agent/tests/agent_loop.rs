@@ -12,9 +12,10 @@ use std::{
 
 use async_trait::async_trait;
 use chrono::Utc;
+use futures_util::StreamExt as _;
 use smutje_agent::{
-    AgentLoop, AgentRuntime, AgentStore, LoopSettings, NewAgentMessage, PermissionBroker,
-    PermissionEngine, PermissionRequest,
+    AgentError, AgentLoop, AgentRuntime, AgentStore, Cancellation, LoopSettings, NewAgentMessage,
+    PermissionBroker, PermissionEngine, PermissionRequest,
 };
 use smutje_config::{
     ConfigLoader, LoadedConfig, PermissionAction, PermissionConfig, PermissionRule,
@@ -23,7 +24,10 @@ use smutje_protocol::{
     Author, Event, EventId, EventPayload, Message, MessageId, MessageRole, ModelInfo, Part, PartId,
     PermissionDecision, ProjectId, Session, SessionId, SessionStatus,
 };
-use smutje_providers::{FinishReason, MockProvider, ProviderRegistry, StreamEvent, ToolCall};
+use smutje_providers::{
+    ChatRequest, FinishReason, MockProvider, Provider, ProviderError, ProviderRegistry,
+    ProviderStream, StreamEvent, ToolCall,
+};
 use smutje_sandbox::LocalSandbox;
 use smutje_tools::{MemoryTodoStore, ToolRegistry};
 use tokio::sync::Mutex as AsyncMutex;
@@ -220,6 +224,51 @@ fn permissions() -> PermissionConfig {
         PermissionRule::Action(PermissionAction::Ask),
     );
     rules
+}
+
+/// A provider whose first event arrives and whose stream then never ends, so a
+/// test can cancel while the loop is parked in `stream.next()`.
+struct HangingProvider {
+    model: ModelInfo,
+    started: Arc<tokio::sync::Notify>,
+}
+
+#[async_trait]
+impl Provider for HangingProvider {
+    fn id(&self) -> &str {
+        "mock"
+    }
+
+    async fn list_models(&self) -> Result<Vec<ModelInfo>, ProviderError> {
+        Ok(vec![self.model.clone()])
+    }
+
+    fn stream(&self, _request: ChatRequest) -> ProviderStream {
+        let started = self.started.clone();
+        let first = async move {
+            started.notify_one();
+            Ok::<StreamEvent, ProviderError>(StreamEvent::TextDelta("partial".into()))
+        };
+        Box::pin(
+            futures_util::stream::once(first).chain(futures_util::stream::pending::<
+                Result<StreamEvent, ProviderError>,
+            >()),
+        )
+    }
+}
+
+fn idle_session(model: &str) -> Session {
+    Session {
+        id: SessionId::from_uuid(Uuid::new_v4()),
+        project_id: ProjectId::from_uuid(Uuid::new_v4()),
+        title: "cancel test".into(),
+        status: SessionStatus::Idle,
+        executor_device_id: None,
+        agent: Some("build".into()),
+        model: Some(model.to_owned()),
+        created_at: Utc::now(),
+        updated_at: Utc::now(),
+    }
 }
 
 fn config_for(root: &Path) -> LoadedConfig {
@@ -535,4 +584,145 @@ async fn edit_diagnostics_are_appended_to_the_tool_result() {
         .expect("write tool result");
     assert!(write_result.contains("Language server diagnostics"));
     assert!(write_result.contains("mismatched types"));
+}
+
+#[tokio::test]
+async fn a_cancelled_turn_stops_before_the_first_model_call() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let session = idle_session("mock/mock-model");
+    let store = Arc::new(MemoryStore::new(session.clone()));
+    store.seed_user_message("do some work").await;
+
+    let provider = Arc::new(mock_provider());
+    let mut registry = ProviderRegistry::new();
+    registry.register(provider.clone());
+
+    let runtime = AgentRuntime {
+        providers: Arc::new(registry),
+        tools: Arc::new(ToolRegistry::builtin()),
+        permissions: Arc::new(PermissionEngine::new(
+            PermissionConfig::default(),
+            Arc::new(RecordingBroker::new(PermissionDecision::AllowOnce)),
+        )),
+        store: store.clone(),
+        sandbox: Arc::new(LocalSandbox::new(root)),
+        config: Arc::new(config_for(root)),
+        todos: Arc::new(MemoryTodoStore::default()),
+        settings: LoopSettings {
+            default_model: Some("mock/mock-model".into()),
+            ..LoopSettings::default()
+        },
+        diagnostics: None,
+    };
+
+    let cancellation = Arc::new(Cancellation::new());
+    cancellation.cancel();
+    let result = AgentLoop::new(runtime, session, "test-project", root)
+        .with_cancellation(cancellation)
+        .run()
+        .await;
+
+    assert!(
+        matches!(result, Err(AgentError::Cancelled)),
+        "a cancelled turn must return AgentError::Cancelled, got {result:?}"
+    );
+    assert!(
+        provider.requests().is_empty(),
+        "a turn cancelled at the step boundary must not call the model"
+    );
+}
+
+#[tokio::test]
+async fn cancelling_mid_stream_stops_and_keeps_the_partial_message() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let session = idle_session("mock/hang");
+    let store = Arc::new(MemoryStore::new(session.clone()));
+    store.seed_user_message("say something long").await;
+
+    let started = Arc::new(tokio::sync::Notify::new());
+    let provider = Arc::new(HangingProvider {
+        model: ModelInfo {
+            provider: "mock".into(),
+            id: "hang".into(),
+            name: "Hanging".into(),
+            context_window: 32_000,
+            max_output_tokens: 4_096,
+            supports_tools: true,
+            supports_reasoning: false,
+            cost: None,
+        },
+        started: started.clone(),
+    });
+    let mut registry = ProviderRegistry::new();
+    registry.register(provider);
+
+    let runtime = AgentRuntime {
+        providers: Arc::new(registry),
+        tools: Arc::new(ToolRegistry::builtin()),
+        permissions: Arc::new(PermissionEngine::new(
+            PermissionConfig::default(),
+            Arc::new(RecordingBroker::new(PermissionDecision::AllowOnce)),
+        )),
+        store: store.clone(),
+        sandbox: Arc::new(LocalSandbox::new(root)),
+        config: Arc::new(config_for(root)),
+        todos: Arc::new(MemoryTodoStore::default()),
+        settings: LoopSettings {
+            default_model: Some("mock/hang".into()),
+            ..LoopSettings::default()
+        },
+        diagnostics: None,
+    };
+
+    let cancellation = Arc::new(Cancellation::new());
+    let signal = cancellation.clone();
+    let agent =
+        AgentLoop::new(runtime, session, "test-project", root).with_cancellation(cancellation);
+    let handle = tokio::spawn(async move { agent.run().await });
+
+    tokio::time::timeout(std::time::Duration::from_secs(5), started.notified())
+        .await
+        .expect("the model stream never started");
+
+    // Wait until the first delta reached the store, so the cancel lands while
+    // the loop is parked in `stream.next()` rather than before the event is
+    // recorded.
+    let mut saw_delta = false;
+    for _ in 0..500 {
+        if store.events.lock().await.iter().any(|event| {
+            matches!(
+                &event.payload,
+                EventPayload::PartDelta { delta, .. } if delta == "partial"
+            )
+        }) {
+            saw_delta = true;
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    assert!(saw_delta, "the first delta was never committed");
+
+    signal.cancel();
+    let result = tokio::time::timeout(std::time::Duration::from_secs(5), handle)
+        .await
+        .expect("a mid-stream cancel must stop the turn promptly")
+        .expect("the turn task panicked");
+    assert!(
+        matches!(result, Err(AgentError::Cancelled)),
+        "a mid-stream cancel must return AgentError::Cancelled, got {result:?}"
+    );
+
+    let messages = store.messages.lock().await;
+    assert!(
+        messages.iter().any(|message| {
+            message.role == MessageRole::Assistant
+                && message
+                    .parts
+                    .iter()
+                    .any(|part| matches!(part, Part::Text { text, .. } if text == "partial"))
+        }),
+        "the partial assistant output must stay in the transcript: {messages:?}"
+    );
 }

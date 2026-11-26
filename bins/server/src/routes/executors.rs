@@ -11,7 +11,7 @@ use axum::{
     extract::{Path, State},
 };
 use smutje_protocol::{
-    DeviceId, ExecutorHeartbeatRequest, ExecutorHeartbeatResponse, ExecutorList,
+    DeviceId, EventPayload, ExecutorHeartbeatRequest, ExecutorHeartbeatResponse, ExecutorList,
     RegisterExecutorRequest, Session, SetSessionExecutorRequest,
 };
 use smutje_storage::{
@@ -272,6 +272,23 @@ pub async fn set_status(
         .store
         .set_session_status(session_id, request.status)
         .await?;
+    // Controllers read status from the event stream, never from this response.
+    // A device-executed turn's Active -> Idle was stored but never announced,
+    // so every controller kept showing the session as running after the turn
+    // ended and queued the next message. Mirror the server turn's status
+    // writer: append, then publish.
+    if let Ok(event) = state
+        .store
+        .append_event(
+            session_id,
+            EventPayload::SessionUpdated {
+                session: session.clone(),
+            },
+        )
+        .await
+    {
+        state.hub.publish(event);
+    }
     Ok(Json(session))
 }
 

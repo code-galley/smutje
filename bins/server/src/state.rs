@@ -2,15 +2,16 @@
 //! Shared application state and the live event hub.
 
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     sync::{Arc, Mutex as StdMutex},
 };
 
 use anyhow::Context as _;
+use smutje_agent::Cancellation;
 use smutje_auth::{AuthClient, AuthConfig};
-use smutje_protocol::{Event, User};
+use smutje_protocol::{Event, EventId, EventPayload, PermissionDecision, SessionId, User};
 use smutje_providers::MockProvider;
-use smutje_storage::{PgStore, SecretCipher, UserRepository};
+use smutje_storage::{EventRepository, PgStore, SecretCipher, SessionRepository, UserRepository};
 use smutje_tools::MemoryTodoStore;
 use tokio::sync::broadcast;
 use uuid::Uuid;
@@ -62,8 +63,88 @@ pub struct AppState {
     pub mock: Option<Arc<MockProvider>>,
     /// Sessions with a turn currently running, to avoid concurrent loops.
     pub active_sessions: Arc<StdMutex<HashSet<smutje_protocol::SessionId>>>,
+    /// Cancellation tokens for the turns in `active_sessions`.
+    ///
+    /// Kept beside the set rather than inside it because the token must be
+    /// handed to the spawned turn while the set only ever answers "is this
+    /// session busy?". A missing token is what the cancel route reports as
+    /// `409 no_turn`.
+    pub active_turns: Arc<StdMutex<HashMap<smutje_protocol::SessionId, Arc<Cancellation>>>>,
     /// Devices currently registered as executors.
     pub executors: crate::executors::SharedExecutors,
+}
+
+/// Returns the request ids of prompts that have no later resolution.
+///
+/// Only the event log survives a restart, so a prompt asked and never resolved
+/// is exactly what a replayed client still paints. Order is the ask order; a
+/// resolution removes its request wherever it sits.
+fn unresolved_permission_requests(events: &[Event]) -> Vec<String> {
+    let mut open: Vec<String> = Vec::new();
+    for event in events {
+        match &event.payload {
+            EventPayload::PermissionAsked { prompt } => open.push(prompt.request_id.clone()),
+            EventPayload::PermissionResolved { request_id, .. } => {
+                open.retain(|id| id != request_id);
+            }
+            _ => {}
+        }
+    }
+    open
+}
+
+/// Appends a `DenyOnce` resolution for every prompt a previous run left open.
+///
+/// The broker's pending prompts live only in memory, and the turn that asked
+/// was killed by the restart, so nothing can ever answer them in this process.
+/// The event log still holds the `PermissionAsked`, though, and a client that
+/// replays the log renders the card again; the resolution event is the only
+/// thing that can settle it. `DenyOnce` is the safe decision: the action never
+/// ran, and it is what the broker itself falls back to on a lost answer.
+///
+/// No hub publish: this runs during `assemble`, before any controller can
+/// subscribe, and the appended event log is what a replayed client reads.
+///
+/// Returns the number of prompts closed and the sessions that had at least one,
+/// so `assemble` can append the post-reset `SessionUpdated` for exactly those
+/// sessions.
+async fn close_orphaned_permissions(
+    store: &PgStore,
+    session_ids: &[SessionId],
+) -> anyhow::Result<(u64, Vec<SessionId>)> {
+    let mut resolved = 0;
+    let mut healed = Vec::new();
+    for &session_id in session_ids {
+        let mut after: Option<EventId> = None;
+        let mut events = Vec::new();
+        loop {
+            let page = store.list_events(session_id, after, Some(500)).await?;
+            if page.is_empty() {
+                break;
+            }
+            after = page.last().map(|event| event.id);
+            events.extend(page);
+        }
+        let open = unresolved_permission_requests(&events);
+        if open.is_empty() {
+            continue;
+        }
+        healed.push(session_id);
+        for request_id in open {
+            store
+                .append_event(
+                    session_id,
+                    EventPayload::PermissionResolved {
+                        request_id,
+                        decision: PermissionDecision::DenyOnce,
+                        decided_by: None,
+                    },
+                )
+                .await?;
+            resolved += 1;
+        }
+    }
+    Ok((resolved, healed))
 }
 
 impl AppState {
@@ -86,12 +167,56 @@ impl AppState {
         // mid-turn is unreachable — and the client queues on those statuses.
         // Heal it here, before the in-memory `active_sessions` set and the
         // permission broker build a world in which those turns are still alive.
+        //
+        // Read the ids first: the reset below flips them to `idle`. Two sets can
+        // hold a prompt the dead process never settled: the rows still
+        // mid-turn, and rows that are already `idle` but whose newest
+        // permission event is an ask (legacy state, or any path that idled a
+        // session without resolving its prompt). The second query is a cheap
+        // candidate filter; the per-session scan below is the authority.
+        let orphaned = store.orphaned_session_ids().await?;
+        let mut candidates = orphaned.clone();
+        for id in store.dangling_permission_ask_session_ids().await? {
+            if !candidates.contains(&id) {
+                candidates.push(id);
+            }
+        }
+        let (closed, healed) = close_orphaned_permissions(&store, &candidates).await?;
+        if closed > 0 {
+            tracing::warn!(
+                prompts = closed,
+                sessions = healed.len(),
+                "closed permission prompts left open by a previous run"
+            );
+        }
         let reset = store.reset_orphaned_sessions().await?;
         if reset > 0 {
             tracing::warn!(
                 sessions = reset,
                 "reset sessions left mid-turn by a previous run"
             );
+        }
+        // A client replays `SessionUpdated`, not the session row, so a repaired
+        // log must end at the true status. Append the post-reset row for every
+        // session this boot healed — the status-reset rows and the ones whose
+        // prompt was closed: without this the replay stops at the stale
+        // `active`/`waiting_for_permission` status and the client queues
+        // forever, even though the turn died with the previous process.
+        // Still a log-only boot repair — no hub publish, because no controller
+        // can be subscribed yet.
+        let mut announced = orphaned;
+        for id in healed {
+            if !announced.contains(&id) {
+                announced.push(id);
+            }
+        }
+        for session_id in announced {
+            let Some(session) = store.get_session(session_id).await? else {
+                continue;
+            };
+            store
+                .append_event(session_id, EventPayload::SessionUpdated { session })
+                .await?;
         }
         let executor_timeout = settings.executor_timeout;
         let dev_user = store
@@ -170,6 +295,7 @@ impl AppState {
             cipher,
             mock,
             active_sessions: Arc::new(StdMutex::new(HashSet::new())),
+            active_turns: Arc::new(StdMutex::new(HashMap::new())),
             executors: Arc::new(crate::executors::ExecutorRegistry::new(executor_timeout)),
         })
     }
@@ -259,5 +385,74 @@ mod tests {
         assert_eq!(hub.publish(event.clone()), 2);
         assert_eq!(first.recv().await.unwrap(), event);
         assert_eq!(second.recv().await.unwrap(), event);
+    }
+
+    fn asked_event(id: i64, request_id: &str) -> Event {
+        Event {
+            id: EventId::new(id),
+            session_id: SessionId::from_uuid(Uuid::from_u128(1)),
+            created_at: Utc::now(),
+            payload: EventPayload::PermissionAsked {
+                prompt: smutje_protocol::PermissionPrompt {
+                    request_id: request_id.to_owned(),
+                    tool: "bash".into(),
+                    description: "Run the test suite?".into(),
+                    choices: vec![
+                        smutje_protocol::PermissionDecision::AllowOnce,
+                        smutje_protocol::PermissionDecision::DenyOnce,
+                    ],
+                    any_editor: true,
+                },
+            },
+        }
+    }
+
+    fn resolved_event(id: i64, request_id: &str) -> Event {
+        Event {
+            id: EventId::new(id),
+            session_id: SessionId::from_uuid(Uuid::from_u128(1)),
+            created_at: Utc::now(),
+            payload: EventPayload::PermissionResolved {
+                request_id: request_id.to_owned(),
+                decision: PermissionDecision::AllowOnce,
+                decided_by: None,
+            },
+        }
+    }
+
+    #[test]
+    fn an_ask_without_a_resolution_stays_open() {
+        let events = vec![asked_event(1, "perm-1")];
+        assert_eq!(unresolved_permission_requests(&events), vec!["perm-1"]);
+    }
+
+    #[test]
+    fn a_later_resolution_closes_its_ask() {
+        let events = vec![asked_event(1, "perm-1"), resolved_event(2, "perm-1")];
+        assert!(unresolved_permission_requests(&events).is_empty());
+    }
+
+    #[test]
+    fn two_asks_one_resolved_leaves_only_the_other() {
+        let events = vec![
+            asked_event(1, "perm-1"),
+            asked_event(2, "perm-2"),
+            resolved_event(3, "perm-1"),
+        ];
+        assert_eq!(unresolved_permission_requests(&events), vec!["perm-2"]);
+    }
+
+    #[test]
+    fn ask_order_is_preserved_across_a_resolution() {
+        let events = vec![
+            asked_event(1, "perm-1"),
+            asked_event(2, "perm-2"),
+            resolved_event(3, "perm-1"),
+            asked_event(4, "perm-3"),
+        ];
+        assert_eq!(
+            unresolved_permission_requests(&events),
+            vec!["perm-2", "perm-3"]
+        );
     }
 }

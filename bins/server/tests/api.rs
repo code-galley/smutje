@@ -12,14 +12,17 @@ use axum::{
 };
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
+use smutje_agent::{Cancellation, PermissionBroker, PermissionRequest};
 use smutje_protocol::{
-    DeviceCapabilities, EventPayload, Platform, SessionId, SessionStatus, UserId,
+    DeviceCapabilities, Event, EventPayload, PermissionDecision, PermissionPrompt, Platform,
+    SessionId, SessionStatus, UserId,
 };
 use smutje_server::{Settings, build_app, state::AppState, turn};
 use smutje_storage::{
-    DeviceRepository, NewDevice, NewProject, NewSession, PgStore, ProjectRepository,
-    SessionRepository, UserRepository,
+    DeviceRepository, EventRepository, NewDevice, NewProject, NewSession, PgStore,
+    ProjectRepository, SessionRepository, UserRepository,
 };
+use std::{sync::Arc, time::Duration};
 use testcontainers::ContainerAsync;
 use testcontainers::runners::AsyncRunner;
 use testcontainers_modules::postgres::Postgres;
@@ -567,6 +570,330 @@ async fn a_restart_does_not_leave_a_server_session_busy() {
         SessionStatus::Active,
         "a device owns its session's status; the server must not rewrite it"
     );
+
+    // The client replays events, not the row: the heal must be in the log, or a
+    // controller stays on the dead turn's status and queues every message.
+    let events = harness
+        .store
+        .list_events(active, None, Some(500))
+        .await
+        .unwrap();
+    let last = events
+        .last()
+        .expect("the boot must record the healed status");
+    match &last.payload {
+        EventPayload::SessionUpdated { session } => assert_eq!(
+            session.status,
+            SessionStatus::Idle,
+            "the boot's last word on a healed session must be idle"
+        ),
+        other => panic!("expected the healed session_updated, got {other:?}"),
+    }
+}
+
+/// A boot that heals a session must also close the permission prompts the dead
+/// process left open. The broker's pending map is memory-only, so a client that
+/// replays the `PermissionAsked` paints a card that can never be answered — the
+/// new process 404s it. The `DenyOnce` resolution is the only event that can
+/// settle that card.
+#[tokio::test]
+async fn a_restart_resolves_permission_prompts_left_open() {
+    let Some(harness) = harness().await else {
+        return;
+    };
+
+    let (status, project) = call(
+        &harness.app,
+        Method::POST,
+        "/api/v1/projects",
+        Some(TOKEN),
+        Some(json!({ "name": "restart-permissions" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{project}");
+    let project_id = project["id"].as_str().unwrap().to_string();
+
+    let (status, created) = call(
+        &harness.app,
+        Method::POST,
+        "/api/v1/sessions",
+        Some(TOKEN),
+        Some(json!({ "project_id": project_id, "title": "waiting" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let session_id = created["id"]
+        .as_str()
+        .unwrap()
+        .parse::<SessionId>()
+        .unwrap();
+
+    // Seed what the real ask path leaves behind: the status row, its
+    // `SessionUpdated`, then the prompt. No resolution is appended.
+    harness
+        .store
+        .set_session_status(session_id, SessionStatus::WaitingForPermission)
+        .await
+        .unwrap();
+    let session = harness
+        .store
+        .get_session(session_id)
+        .await
+        .unwrap()
+        .unwrap();
+    harness
+        .store
+        .append_event(
+            session_id,
+            EventPayload::SessionUpdated {
+                session: session.clone(),
+            },
+        )
+        .await
+        .unwrap();
+    harness
+        .store
+        .append_event(
+            session_id,
+            EventPayload::PermissionAsked {
+                prompt: PermissionPrompt {
+                    request_id: "perm-open".to_owned(),
+                    tool: "bash".to_owned(),
+                    description: "Run the test suite?".to_owned(),
+                    choices: vec![PermissionDecision::AllowOnce, PermissionDecision::DenyOnce],
+                    any_editor: true,
+                },
+            },
+        )
+        .await
+        .unwrap();
+
+    let settings = Settings::for_tests(harness.database_url.clone(), TOKEN);
+    let _restarted = AppState::from_store(harness.store.clone(), settings)
+        .await
+        .expect("the second boot must build state");
+
+    let session = harness
+        .store
+        .get_session(session_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        session.status,
+        SessionStatus::Idle,
+        "the status reset stays exactly as it was"
+    );
+
+    let events = harness
+        .store
+        .list_events(session_id, None, Some(500))
+        .await
+        .unwrap();
+    assert!(
+        events.iter().any(|event| event.payload
+            == EventPayload::PermissionResolved {
+                request_id: "perm-open".to_owned(),
+                decision: PermissionDecision::DenyOnce,
+                decided_by: None,
+            }),
+        "the boot must append a DenyOnce resolution for the open prompt: {events:?}"
+    );
+    let last = events.last().expect("the log keeps the boot status");
+    let EventPayload::SessionUpdated { session: updated } = &last.payload else {
+        panic!(
+            "the healed log must end with a SessionUpdated: {:?}",
+            last.payload
+        );
+    };
+    assert_eq!(
+        updated.status,
+        SessionStatus::Idle,
+        "the replayed status must be the post-reset one, not the stale waiting status"
+    );
+
+    // A second boot must not append a second resolution.
+    let settings = Settings::for_tests(harness.database_url.clone(), TOKEN);
+    let _again = AppState::from_store(harness.store.clone(), settings)
+        .await
+        .expect("the third boot must build state");
+    let after_second_boot = harness
+        .store
+        .list_events(session_id, None, Some(500))
+        .await
+        .unwrap();
+    assert_eq!(
+        after_second_boot.len(),
+        events.len(),
+        "a second boot must append nothing: {:?}",
+        after_second_boot
+    );
+}
+
+/// An `idle` row can still carry an unresolved ask: legacy state from before
+/// the boot repair existed, or any path that idles a session without settling
+/// its prompt. `orphaned_session_ids` only sees active/waiting/migrating rows,
+/// so these sessions were never healed and a replay kept the card and the stale
+/// `waiting_for_permission` status.
+///
+/// The repair must reach them too, and must end the logged status at the row's
+/// true `idle` so the client's `flush_ready` can run instead of queueing every
+/// new message forever.
+#[tokio::test]
+async fn a_restart_heals_an_idle_session_with_a_dangling_permission_ask() {
+    let Some(harness) = harness().await else {
+        return;
+    };
+
+    let (status, project) = call(
+        &harness.app,
+        Method::POST,
+        "/api/v1/projects",
+        Some(TOKEN),
+        Some(json!({ "name": "restart-idle-permission" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{project}");
+    let project_id = project["id"].as_str().unwrap().to_string();
+
+    let (status, created) = call(
+        &harness.app,
+        Method::POST,
+        "/api/v1/sessions",
+        Some(TOKEN),
+        Some(json!({ "project_id": project_id, "title": "legacy-idle" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let session_id = created["id"]
+        .as_str()
+        .unwrap()
+        .parse::<SessionId>()
+        .unwrap();
+
+    // Seed the legacy shape: the row ends `idle`, the log ends with an ask, and
+    // an older `SessionUpdated(waiting)` is still what a replay would stop at.
+    harness
+        .store
+        .set_session_status(session_id, SessionStatus::WaitingForPermission)
+        .await
+        .unwrap();
+    let waiting = harness
+        .store
+        .get_session(session_id)
+        .await
+        .unwrap()
+        .unwrap();
+    harness
+        .store
+        .append_event(
+            session_id,
+            EventPayload::SessionUpdated {
+                session: waiting.clone(),
+            },
+        )
+        .await
+        .unwrap();
+    harness
+        .store
+        .set_session_status(session_id, SessionStatus::Idle)
+        .await
+        .unwrap();
+    harness
+        .store
+        .append_event(
+            session_id,
+            EventPayload::PermissionAsked {
+                prompt: PermissionPrompt {
+                    request_id: "perm-legacy".to_owned(),
+                    tool: "bash".to_owned(),
+                    description: "Run the test suite?".to_owned(),
+                    choices: vec![PermissionDecision::AllowOnce, PermissionDecision::DenyOnce],
+                    any_editor: true,
+                },
+            },
+        )
+        .await
+        .unwrap();
+
+    let idle = harness
+        .store
+        .get_session(session_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        idle.status,
+        SessionStatus::Idle,
+        "the legacy session must start idle, or the orphaned-reset path would hide the bug"
+    );
+
+    let settings = Settings::for_tests(harness.database_url.clone(), TOKEN);
+    let _restarted = AppState::from_store(harness.store.clone(), settings)
+        .await
+        .expect("the second boot must build state");
+
+    let after = harness
+        .store
+        .get_session(session_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        after.status,
+        SessionStatus::Idle,
+        "healing a dangling ask must not move an idle row"
+    );
+
+    let events = harness
+        .store
+        .list_events(session_id, None, Some(500))
+        .await
+        .unwrap();
+    let resolution = events
+        .iter()
+        .position(|event| {
+            event.payload
+                == EventPayload::PermissionResolved {
+                    request_id: "perm-legacy".to_owned(),
+                    decision: PermissionDecision::DenyOnce,
+                    decided_by: None,
+                }
+        })
+        .expect("the boot must append a DenyOnce resolution for the dangling ask");
+    let last = events.last().expect("the log keeps the boot status");
+    assert!(
+        events.len() - 1 > resolution,
+        "the status event must come after the resolution: {events:?}"
+    );
+    let EventPayload::SessionUpdated { session: updated } = &last.payload else {
+        panic!(
+            "the healed log must end with a SessionUpdated, not {:?}",
+            last.payload
+        );
+    };
+    assert_eq!(
+        updated.status,
+        SessionStatus::Idle,
+        "the replayed status must be idle so the client stops queueing"
+    );
+
+    // A second boot has no dangling ask left, so it appends nothing at all.
+    let settings = Settings::for_tests(harness.database_url.clone(), TOKEN);
+    let _again = AppState::from_store(harness.store.clone(), settings)
+        .await
+        .expect("the third boot must build state");
+    let after_second_boot = harness
+        .store
+        .list_events(session_id, None, Some(500))
+        .await
+        .unwrap();
+    assert_eq!(
+        after_second_boot.len(),
+        events.len(),
+        "a second boot must append nothing: {:?}",
+        after_second_boot
+    );
 }
 
 #[tokio::test]
@@ -702,6 +1029,274 @@ async fn updating_a_session_model_sets_clears_and_announces_it() {
     let (status, reloaded) = call(app, Method::GET, &uri, Some(TOKEN), None).await;
     assert_eq!(status, StatusCode::OK, "{reloaded}");
     assert_eq!(reloaded["model"], Value::Null);
+}
+
+/// Waits for the next hub event that satisfies `matches`, ignoring the rest.
+///
+/// This blocks on the broadcast stream rather than polling the database; the
+/// timeout is only a liveness bound for a test that would otherwise hang.
+async fn next_event(
+    events: &mut tokio::sync::broadcast::Receiver<Event>,
+    waiting_for: &str,
+    mut matches: impl FnMut(&Event) -> bool,
+) -> Event {
+    loop {
+        let event = tokio::time::timeout(Duration::from_secs(60), events.recv())
+            .await
+            .unwrap_or_else(|_| panic!("timed out waiting for {waiting_for}"))
+            .unwrap_or_else(|error| {
+                panic!("event stream closed while waiting for {waiting_for}: {error}")
+            });
+        if matches(&event) {
+            return event;
+        }
+    }
+}
+
+/// ROADMAP phase 04 success criterion 6 (plan 04-15): a model chosen for an
+/// existing session applies to the next turn, never to a turn already running.
+///
+/// The first turn is suspended at a permission prompt *between* its two model
+/// calls — the prompt is the deterministic rendezvous, not a sleep. While it
+/// waits, the session's model is changed from `mock/alpha` to `mock/beta` and
+/// the change is persisted and announced. The running turn must finish both
+/// calls on `alpha`; a second turn must resolve `beta`.
+#[tokio::test]
+async fn a_model_changed_mid_turn_applies_to_the_next_turn_not_the_running_one() {
+    // Call 1 asks for a tool; the permission prompt before the tool suspends
+    // the turn after one model call. Call 2 answers with text.
+    let dir = tempfile::tempdir().unwrap();
+    let script = dir.path().join("mid-turn-model.json");
+    std::fs::write(
+        &script,
+        r#"{
+            "models": [{"id": "alpha"}, {"id": "beta"}],
+            "turns": [
+                [{"type": "tool_call", "id": "call-1", "name": "read", "input": {"path": "notes.txt"}}],
+                [{"type": "text", "text": "first turn done"}],
+                [{"type": "text", "text": "second turn done"}]
+            ]
+        }"#,
+    )
+    .unwrap();
+
+    let Some(harness) = harness_with_settings(None, |settings| {
+        settings.mock_script = Some(script.clone());
+        // The prompt must wait for this test to answer it; nobody auto-approves.
+        settings.auto_approve = false;
+        settings.permission_timeout = Duration::ZERO;
+    })
+    .await
+    else {
+        return;
+    };
+    let app = &harness.app;
+
+    let (status, project) = call(
+        app,
+        Method::POST,
+        "/api/v1/projects",
+        Some(TOKEN),
+        Some(json!({ "name": "mid-turn-model" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{project}");
+    let project_id = project["id"].as_str().unwrap().to_string();
+
+    let (status, created) = call(
+        app,
+        Method::POST,
+        "/api/v1/sessions",
+        Some(TOKEN),
+        Some(json!({ "project_id": project_id, "title": "mid-turn model" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let session_id: SessionId = created["id"].as_str().unwrap().parse().unwrap();
+    let uri = format!("/api/v1/sessions/{session_id}");
+
+    let (status, chosen) = call(
+        app,
+        Method::PATCH,
+        &uri,
+        Some(TOKEN),
+        Some(json!({ "model": "mock/alpha" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{chosen}");
+    assert_eq!(chosen["model"], "mock/alpha");
+
+    let mock = harness
+        .state
+        .mock
+        .clone()
+        .expect("the scripted mock provider is configured");
+    let mut events = harness.state.hub.subscribe();
+
+    let messages_uri = format!("/api/v1/sessions/{session_id}/messages");
+    let (status, posted) = call(
+        app,
+        Method::POST,
+        &messages_uri,
+        Some(TOKEN),
+        Some(json!({ "text": "start the first turn" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{posted}");
+
+    // The turn is now parked after its first model call, waiting for a human.
+    let prompted = next_event(&mut events, "the first turn's permission prompt", |event| {
+        matches!(&event.payload, EventPayload::PermissionAsked { .. })
+    })
+    .await;
+    let EventPayload::PermissionAsked { prompt } = prompted.payload else {
+        unreachable!("the predicate only accepts permission prompts")
+    };
+
+    let in_flight = mock.requests();
+    assert_eq!(
+        in_flight.len(),
+        1,
+        "the turn must be suspended between its two model calls"
+    );
+    assert_eq!(
+        in_flight[0].model, "alpha",
+        "a turn that started on the session's model must use it from the first call"
+    );
+
+    // Change the session's model while the turn is in flight.
+    let (status, changed) = call(
+        app,
+        Method::PATCH,
+        &uri,
+        Some(TOKEN),
+        Some(json!({ "model": "mock/beta" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{changed}");
+    assert_eq!(changed["model"], "mock/beta", "the choice must persist");
+
+    let announced = next_event(&mut events, "the mid-turn model announcement", |event| {
+        matches!(
+            &event.payload,
+            EventPayload::SessionUpdated { session }
+                if session.id == session_id && session.model.as_deref() == Some("mock/beta")
+        )
+    })
+    .await;
+    match announced.payload {
+        EventPayload::SessionUpdated { session } => {
+            assert_eq!(session.model.as_deref(), Some("mock/beta"));
+        }
+        other => panic!("expected session_updated, got {other:?}"),
+    }
+
+    // Let the parked turn continue; it must finish its second call on alpha.
+    let permission_uri = format!(
+        "/api/v1/sessions/{session_id}/permissions/{}",
+        prompt.request_id
+    );
+    let (status, _) = call(
+        app,
+        Method::POST,
+        &permission_uri,
+        Some(TOKEN),
+        Some(json!({ "decision": "allow_once" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    next_event(&mut events, "the first turn to return to idle", |event| {
+        matches!(
+            &event.payload,
+            EventPayload::SessionUpdated { session }
+                if session.id == session_id && session.status == SessionStatus::Idle
+        )
+    })
+    .await;
+
+    // The idle event is published from the spawned turn; on the current-thread
+    // runtime its cleanup (removing the session from `active_sessions`) runs
+    // synchronously right after. A single yield hands the scheduler back so the
+    // second turn's acceptance check cannot see a stale marker.
+    tokio::task::yield_now().await;
+    assert!(
+        !harness
+            .state
+            .active_sessions
+            .lock()
+            .unwrap()
+            .contains(&session_id),
+        "the first turn must have released the session before the next one starts"
+    );
+
+    let first_turn_calls = mock.requests();
+    assert_eq!(
+        first_turn_calls.len(),
+        2,
+        "the first turn makes exactly two model calls"
+    );
+    assert_eq!(
+        first_turn_calls[0].model, "alpha",
+        "the first call of the running turn used the model it started with"
+    );
+    assert_eq!(
+        first_turn_calls[1].model, "alpha",
+        "changing the session mid-turn must never reach the running turn's later calls"
+    );
+
+    // The next turn resolves the model that was chosen mid-flight.
+    let (status, posted) = call(
+        app,
+        Method::POST,
+        &messages_uri,
+        Some(TOKEN),
+        Some(json!({ "text": "start the second turn" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{posted}");
+
+    next_event(&mut events, "the second turn to return to idle", |event| {
+        matches!(
+            &event.payload,
+            EventPayload::SessionUpdated { session }
+                if session.id == session_id && session.status == SessionStatus::Idle
+        )
+    })
+    .await;
+
+    let all_calls = mock.requests();
+    assert_eq!(
+        all_calls.len(),
+        3,
+        "the second turn must make one model call"
+    );
+    assert_eq!(
+        all_calls[2].model, "beta",
+        "the next turn must resolve the model chosen while the previous turn ran"
+    );
+
+    let (status, messages) = call(app, Method::GET, &messages_uri, Some(TOKEN), None).await;
+    assert_eq!(status, StatusCode::OK, "{messages}");
+    assert!(
+        messages["items"].as_array().unwrap().iter().any(|message| {
+            message["parts"].as_array().is_some_and(|parts| {
+                parts.iter().any(|part| {
+                    part["text"]
+                        .as_str()
+                        .is_some_and(|text| text.contains("second turn done"))
+                })
+            })
+        }),
+        "the second turn must actually answer: {messages}"
+    );
+
+    let (status, reloaded) = call(app, Method::GET, &uri, Some(TOKEN), None).await;
+    assert_eq!(status, StatusCode::OK, "{reloaded}");
+    assert_eq!(
+        reloaded["model"], "mock/beta",
+        "the mid-turn choice stays persisted after the turn ends"
+    );
 }
 
 #[tokio::test]
@@ -926,6 +1521,205 @@ async fn provider_credentials_lifecycle() {
     )
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+/// `POST /api/v1/sessions/{id}/cancel` signals the token `maybe_start` stored
+/// for a running turn and answers 204.
+#[tokio::test]
+async fn cancelling_a_running_turn_signals_its_token() {
+    let Some(harness) = harness().await else {
+        return;
+    };
+    let app = &harness.app;
+
+    let (status, project) = call(
+        app,
+        Method::POST,
+        "/api/v1/projects",
+        Some(TOKEN),
+        Some(json!({ "name": "cancel" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{project}");
+    let project_id = project["id"].as_str().unwrap().to_string();
+
+    let (status, created) = call(
+        app,
+        Method::POST,
+        "/api/v1/sessions",
+        Some(TOKEN),
+        Some(json!({ "project_id": project_id, "title": "cancel" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let session_id: SessionId = created["id"].as_str().unwrap().parse().unwrap();
+
+    // The real turn task is not running in this harness; the route only reads
+    // the map, so one token inserted directly is the exact input it sees.
+    let token = Arc::new(Cancellation::new());
+    harness
+        .state
+        .active_turns
+        .lock()
+        .unwrap()
+        .insert(session_id, token.clone());
+
+    let (status, body) = call(
+        app,
+        Method::POST,
+        &format!("/api/v1/sessions/{session_id}/cancel"),
+        Some(TOKEN),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    assert!(
+        token.is_cancelled(),
+        "the route must signal the token stored for the running turn"
+    );
+}
+
+/// No running turn is a conflict with a stable machine-readable code, not a
+/// silent 204 that would claim a stop happened.
+#[tokio::test]
+async fn cancelling_without_a_running_turn_is_conflict_with_no_turn_code() {
+    let Some(harness) = harness().await else {
+        return;
+    };
+    let app = &harness.app;
+
+    let (status, project) = call(
+        app,
+        Method::POST,
+        "/api/v1/projects",
+        Some(TOKEN),
+        Some(json!({ "name": "cancel-missing" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{project}");
+    let project_id = project["id"].as_str().unwrap().to_string();
+
+    let (status, created) = call(
+        app,
+        Method::POST,
+        "/api/v1/sessions",
+        Some(TOKEN),
+        Some(json!({ "project_id": project_id, "title": "idle" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let session_id = created["id"].as_str().unwrap();
+
+    let (status, body) = call(
+        app,
+        Method::POST,
+        &format!("/api/v1/sessions/{session_id}/cancel"),
+        Some(TOKEN),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["code"], "no_turn");
+}
+
+/// A turn parked in the broker only sees its token after the prompt answers,
+/// so cancel must also resolve the session's pending prompts. The resolution
+/// is logged exactly once (the broker marks it as already logged for `ask`).
+#[tokio::test]
+async fn deny_pending_unblocks_a_parked_permission_prompt() {
+    let Some(harness) = harness_with_settings(None, |settings| {
+        settings.auto_approve = false;
+        settings.permission_timeout = Duration::ZERO;
+    })
+    .await
+    else {
+        return;
+    };
+    let app = &harness.app;
+
+    let (status, project) = call(
+        app,
+        Method::POST,
+        "/api/v1/projects",
+        Some(TOKEN),
+        Some(json!({ "name": "cancel-prompt" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{project}");
+    let project_id = project["id"].as_str().unwrap().to_string();
+
+    let (status, created) = call(
+        app,
+        Method::POST,
+        "/api/v1/sessions",
+        Some(TOKEN),
+        Some(json!({ "project_id": project_id, "title": "parked" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let session_id: SessionId = created["id"].as_str().unwrap().parse().unwrap();
+
+    let broker = harness.state.broker.clone();
+    let ask = tokio::spawn(async move {
+        broker
+            .ask(PermissionRequest::new(
+                session_id,
+                "bash",
+                vec!["ls".into()],
+                "run ls",
+            ))
+            .await
+    });
+
+    let mut registered = false;
+    for _ in 0..500 {
+        if harness.state.broker.pending_count().await == 1 {
+            registered = true;
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    assert!(registered, "the permission prompt was never registered");
+
+    let resolved = harness
+        .state
+        .broker
+        .deny_pending(session_id, PermissionDecision::DenyOnce)
+        .await;
+    assert_eq!(resolved, 1, "the one pending prompt must be closed");
+
+    let decision = tokio::time::timeout(Duration::from_secs(5), ask)
+        .await
+        .expect("deny_pending must unblock the parked ask")
+        .expect("the ask task panicked");
+    assert_eq!(decision, PermissionDecision::DenyOnce);
+
+    assert_eq!(
+        harness.state.broker.pending_count().await,
+        0,
+        "the prompt must leave the pending map"
+    );
+    let events = harness
+        .store
+        .list_events(session_id, None, Some(500))
+        .await
+        .unwrap();
+    let resolutions = events
+        .iter()
+        .filter(|event| {
+            matches!(
+                &event.payload,
+                EventPayload::PermissionResolved {
+                    decision: PermissionDecision::DenyOnce,
+                    ..
+                }
+            )
+        })
+        .count();
+    assert_eq!(
+        resolutions, 1,
+        "the cancel path must append the resolution exactly once: {events:?}"
+    );
 }
 
 #[tokio::test]

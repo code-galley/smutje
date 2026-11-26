@@ -229,9 +229,6 @@ impl ClientApp {
         colors: &Colors,
         stacked_sidebar: Option<chat_sidebar::ChatSidebar>,
     ) {
-        // D-41: the prompt is chrome above the composer and outside the scroll
-        // area, exactly as on the session screen — the same two functions, so
-        // the submit path and the prompt path cannot fork.
         Panel::bottom(("focus-composer", self.selected_session)).show(ui, |ui| {
             // §4.2's live status line. It is **chrome, not a row**: it is not a
             // `StreamItem`, so the item walk and D-47's scan are untouched, and
@@ -248,7 +245,10 @@ impl ClientApp {
                 );
                 ui.add_space(space::P4);
             }
-            self.permissions_ui(ui, colors);
+            // D-41 was superseded upstream (2026-11-26): a prompt is a
+            // transcript row anchored where it interrupted, so this route
+            // paints it through the same item walk as the session screen. The
+            // composer is the only chrome pinned here.
             self.composer_ui(ui, colors);
         });
 
@@ -260,13 +260,26 @@ impl ClientApp {
         // view does not offer it: it always sticks to the newest row, which is
         // the whole point of a focus mode.
         let mut last_rect = None;
+        let mut answers: Vec<(String, smutje_protocol::PermissionDecision)> = Vec::new();
+        let mut revealed = None;
+        let mut revealed_is_last = false;
         ScrollArea::vertical()
             .id_salt(("focus-transcript", self.selected_session))
             .stick_to_bottom(true)
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 let items = crate::chat_stream::items(&self.session);
-                self.chat_items_ui(ui, &items, Density::Compact, colors, &mut last_rect);
+                self.chat_items_ui(
+                    ui,
+                    &items,
+                    Density::Compact,
+                    colors,
+                    &mut last_rect,
+                    &mut answers,
+                    None,
+                    &mut revealed,
+                    &mut revealed_is_last,
+                );
                 // Keep the last row clear of the composer edge, at this route's
                 // density.
                 ui.add_space(Density::Compact.row_gap());
@@ -281,6 +294,15 @@ impl ClientApp {
                     sidebar.show(ui, colors);
                 }
             });
+
+        // Dispatch what the pass picked after the area has let `self` go, the
+        // same seam the session route uses: the painter takes `&self`, so the
+        // answer posts here, in the frame the click landed on.
+        if let Some(session_id) = self.selected_session {
+            for (request_id, decision) in answers {
+                self.answer_permission(session_id, &request_id, decision);
+            }
+        }
     }
 }
 
@@ -1005,12 +1027,15 @@ mod tests {
         }
     }
 
-    /// D-41 in focus mode: a pending prompt is chrome **above** the composer.
+    /// A pending prompt paints **in the column, above the composer**.
     ///
-    /// What this catches: a prompt scrolled into the transcript (it would
-    /// disappear with the history) and a prompt painted below the input. The
-    /// session screen's own proof, `the_permission_answer_settles_the_card`,
-    /// renders `Screen::Session`, so it cannot be this route's evidence.
+    /// D-41's pinned placement was superseded upstream (2026-11-26): a prompt is
+    /// a transcript row anchored where it interrupted, so this route gets it
+    /// through the same item walk as the session screen. What this catches: a
+    /// prompt painted below the input, or one that never reaches this route at
+    /// all because the focus column forgot to collect answers. The session
+    /// screen's own proof, `the_permission_answer_settles_the_card`, renders
+    /// `Screen::Session`, so it cannot be this route's evidence.
     #[test]
     fn a_permission_prompt_paints_above_the_composer_in_focus_mode() {
         let capture = focus(&fixtures::permission_pending(), DESKTOP);
@@ -1272,9 +1297,14 @@ mod tests {
         }
         let idle_frame = Harness::new(DESKTOP, ThemeChoice::Dark).settle(|ui| idle.frame_ui(ui));
         silent(&idle_frame, "idle with an unanswered call");
+        // Two shapes, not one: the composer's Stop control is also tied to a
+        // turn in flight (the 2026-11-26 cancellation work), so an idle frame
+        // loses the activity dot **and** the Stop button. A dot left behind on
+        // an idle frame would read 41 here and fail; the sentence is checked by
+        // `silent` above.
         assert_eq!(
             with_dot,
-            nontext(&idle_frame) + 1,
+            nontext(&idle_frame) + 2,
             "an idle session's unanswered call is a lost result, not activity: \
              with {with_dot}, without {} ({} shapes, {} texts)",
             nontext(&idle_frame),

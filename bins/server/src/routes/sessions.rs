@@ -7,8 +7,8 @@ use axum::{
     http::StatusCode,
 };
 use smutje_protocol::{
-    CreateSessionRequest, ListSessionsQuery, Session, SessionId, SessionList, UpdateSessionRequest,
-    UserId,
+    CreateSessionRequest, ListSessionsQuery, PermissionDecision, Session, SessionId, SessionList,
+    UpdateSessionRequest, UserId,
 };
 use smutje_storage::{NewSession, ProjectRepository, SessionRepository};
 
@@ -91,6 +91,38 @@ pub async fn update(
         .set_session_model(session_id, model)
         .await?;
     Ok(Json(session))
+}
+
+/// `POST /api/v1/sessions/{session_id}/cancel`
+///
+/// Signals the running turn's cooperative token and settles every prompt that
+/// turn is parked on. The status is left to the turn: cancellation is `Idle`,
+/// not a new status, and the partial output already streamed stays.
+pub async fn cancel(
+    State(state): State<AppState>,
+    Extension(context): Extension<AuthContext>,
+    Path(session_id): Path<SessionId>,
+) -> Result<StatusCode, ApiError> {
+    load_owned_session(&state, session_id, context.user.id).await?;
+
+    let token = state
+        .active_turns
+        .lock()
+        .ok()
+        .and_then(|turns| turns.get(&session_id).cloned());
+    let Some(token) = token else {
+        return Err(ApiError::NoRunningTurn);
+    };
+
+    token.cancel();
+    // A turn parked in the broker only observes the token after its prompt
+    // answers, so close the prompts too. `DenyOnce` is the safe decision: the
+    // tool never ran, and it is what a lost answer already falls back to.
+    state
+        .broker
+        .deny_pending(session_id, PermissionDecision::DenyOnce)
+        .await;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// Loads a session and verifies the development user owns its project.

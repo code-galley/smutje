@@ -11,6 +11,18 @@ re_verification:
   gaps_remaining: []
   regressions: []
 
+post_merge_note: >
+  Merged with upstream's 2026-11-26 feature batch after this report was written
+  (turn cancellation, permission prompts as anchored transcript rows, executor
+  status announcements). The merge changed two things this report relies on:
+  D-41's pinned prompt is superseded, so prompts now paint as transcript rows and
+  `permissions_ui` no longer exists (the focus route paints them through the same
+  item walk); and the composer shows a Stop control while a turn runs, which is
+  why the idle activity-line test now expects a two-shape delta. The phase's
+  scores are unchanged — every must-have still holds on the merged tree — but the
+  gate numbers in the body are the pre-merge ones; the merged tree was re-gated
+  separately (see the merge commit).
+
 human_verification:
   - test: "Both-theme legibility and composition of the focus frame at 1440×900 and 390×844 (populated and sparse)"
     expected: "The eye reads the band as a header, the column as one conversation, and the sheet as a fact sheet; contrast and rhythm hold in Dark and Light"
@@ -167,7 +179,7 @@ This is not "a test name proves less than it claims"; it is a claim whose data s
 | session header `FOCUS` button | `Screen::AgentChat` | `router.go` on click | WIRED | `ui_session.rs:327-337`; found by accessible name at 1440 **and** 390 and clicked in `focus_mode_opens_from_the_session_header_and_escape_does_not_close_it` |
 | palette `AgentChat` row | `Screen::AgentChat` | `run_palette` | WIRED | `ui_main.rs:1704`, `the_palette_navigates_to_its_screen` — `ok` |
 | focus route | `chat_stream::items` → `chat_items_ui(Compact)` | `ui_agent_chat.rs:268-269` | WIRED | one call, one painter; the D-47 scan requires the painter call |
-| focus route | `permissions_ui` / `composer_ui` | `:250-251` | WIRED | the same methods the session route calls; the composer test drives them end to end |
+| focus route | prompts via `chat_items_ui`, `composer_ui` | `:246-262` | WIRED | prompts are transcript rows now, so the route passes `answers`/`reveal` to the one painter; `composer_ui` is the same method the session route calls (the merge removed `permissions_ui`) |
 | `ChatSidebar` | `SessionState.last_usage` + `usage.cost_usd` + `SettingsState.models` + executor + `live_diffs` | `agent_chat_route:58-105` | WIRED | occupancy from `last_usage`, money from `usage`, one `window` shared with the header |
 | activity line | `chat_stream::in_flight` → `ui::message::live_status` | `:243-250`, `:354` | WIRED | `live_status`'s only route caller; the only other caller is `ui/gallery.rs:516` |
 | collapsed row | `expanded_tool_run_ui` | `:1082` | WIRED | the same function the roomy route paints |

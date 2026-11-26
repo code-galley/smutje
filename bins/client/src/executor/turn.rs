@@ -9,9 +9,11 @@
 use std::{path::PathBuf, sync::Arc};
 
 use anyhow::{Context as _, Result, bail};
-use smutje_agent::{AgentLoop, AgentRuntime, LoopSettings, PermissionEngine};
+use smutje_agent::{
+    AgentError, AgentLoop, AgentRuntime, Cancellation, LoopSettings, PermissionEngine,
+};
 use smutje_config::ConfigLoader;
-use smutje_protocol::SessionId;
+use smutje_protocol::{ExecutorSetStatusRequest, SessionId, SessionStatus};
 use smutje_providers::{
     AnthropicConfig, AnthropicProvider, AuthStyle, OpenAiCompatConfig, OpenAiCompatibleProvider,
     Provider, ProviderRegistry, ollama, openai,
@@ -24,7 +26,15 @@ use crate::{
 };
 
 /// Runs the agent loop for one session on this device.
-pub async fn run_turn(api: Api, session_id: SessionId) -> Result<()> {
+///
+/// `cancellation` is the token the executor's registry holds for the session;
+/// a Stop on this device flips it instead of calling the server cancel route,
+/// which only knows server-executed turns.
+pub async fn run_turn(
+    api: Api,
+    session_id: SessionId,
+    cancellation: Arc<Cancellation>,
+) -> Result<()> {
     // The client API lists rather than fetches single rows, so the session is
     // found through its project. The assignment came from the server, so the
     // session is guaranteed to exist.
@@ -85,9 +95,32 @@ pub async fn run_turn(api: Api, session_id: SessionId) -> Result<()> {
         diagnostics: None,
     };
 
-    let agent = AgentLoop::new(runtime, session, project.name, workspace);
-    agent.run().await.context("running the agent loop")?;
-    Ok(())
+    let agent =
+        AgentLoop::new(runtime, session, project.name, workspace).with_cancellation(cancellation);
+    match agent.run().await {
+        Ok(_) => Ok(()),
+        Err(AgentError::Cancelled) => {
+            // A cancel is a clean stop, not an error. The loop writes `Idle`
+            // itself on the way out, but a token flipped during setup (before
+            // the loop starts) never reaches that write, so do it here for the
+            // cancelled case at least; the controller must not sit on `Active`.
+            if let Err(error) = api
+                .executor_set_status(
+                    session_id,
+                    &ExecutorSetStatusRequest {
+                        status: SessionStatus::Idle,
+                    },
+                )
+                .await
+            {
+                tracing_warn(&format!(
+                    "could not reset session {session_id} to idle after cancel: {error}"
+                ));
+            }
+            Ok(())
+        }
+        Err(error) => Err(error).context("running the agent loop"),
+    }
 }
 
 /// Builds a provider registry from the secrets the server delivered.

@@ -34,6 +34,10 @@ pub fn build_app(state: AppState) -> Router {
             get(routes::sessions::get).patch(routes::sessions::update),
         )
         .route(
+            "/api/v1/sessions/{session_id}/cancel",
+            post(routes::sessions::cancel),
+        )
+        .route(
             "/api/v1/sessions/{session_id}/messages",
             get(routes::messages::list).post(routes::messages::create),
         )

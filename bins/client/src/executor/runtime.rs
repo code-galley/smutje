@@ -7,20 +7,28 @@
 //! for itself, which is what keeps "exactly one active executor" true.
 
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     sync::{
-        Arc,
+        Arc, Mutex as SyncMutex,
         atomic::{AtomicBool, Ordering},
     },
     time::Duration,
 };
 
+use smutje_agent::Cancellation;
 use smutje_protocol::{
     DeviceCapabilities, ExecutorHeartbeatRequest, RegisterExecutorRequest, SessionId,
 };
 use tokio::sync::Mutex;
 
 use crate::api::Api;
+
+/// Cancellation tokens for the turns this executor is running, keyed by session.
+///
+/// A `std::sync::Mutex` because [`ExecutorHandle::cancel`] runs on the UI
+/// thread and must not become async: the critical section is a map lookup and
+/// a flag store, never held across an `await`.
+pub type CancellationRegistry = Arc<SyncMutex<HashMap<SessionId, Arc<Cancellation>>>>;
 
 /// What the UI shows about this device's executor role.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -40,6 +48,7 @@ pub struct ExecutorStatusSnapshot {
 pub struct ExecutorHandle {
     status: Arc<Mutex<ExecutorStatusSnapshot>>,
     stop: Arc<AtomicBool>,
+    cancellations: CancellationRegistry,
 }
 
 impl ExecutorHandle {
@@ -55,9 +64,11 @@ impl ExecutorHandle {
             ..ExecutorStatusSnapshot::default()
         }));
         let stop = Arc::new(AtomicBool::new(false));
+        let cancellations: CancellationRegistry = Arc::default();
         let handle = Self {
             status: Arc::clone(&status),
             stop: Arc::clone(&stop),
+            cancellations: Arc::clone(&cancellations),
         };
 
         let task_status = Arc::clone(&status);
@@ -65,7 +76,15 @@ impl ExecutorHandle {
         // The promise is deliberately dropped: this task runs for the life of
         // the role and reports through `status`, not through a return value.
         let started = crate::task::spawn(async move {
-            run(api, runtime, max_sessions, task_status, task_stop).await;
+            run(
+                api,
+                runtime,
+                max_sessions,
+                task_status,
+                task_stop,
+                cancellations,
+            )
+            .await;
         });
         drop(started?);
         Some(handle)
@@ -76,6 +95,27 @@ impl ExecutorHandle {
         self.stop.store(true, Ordering::Relaxed);
     }
 
+    /// Signals the local turn for `session_id`, if this executor is running one.
+    ///
+    /// Returns whether a token existed. A device-executed turn never reaches
+    /// the server's `active_turns`, so its cancel route answers `409`; this is
+    /// the in-process stop that actually reaches it.
+    #[must_use]
+    pub fn cancel(&self, session_id: SessionId) -> bool {
+        let token = self
+            .cancellations
+            .lock()
+            .ok()
+            .and_then(|registry| registry.get(&session_id).cloned());
+        match token {
+            Some(token) => {
+                token.cancel();
+                true
+            }
+            None => false,
+        }
+    }
+
     /// The latest status, for the settings screen.
     #[must_use]
     pub fn snapshot(&self) -> ExecutorStatusSnapshot {
@@ -83,6 +123,17 @@ impl ExecutorHandle {
             .try_lock()
             .map(|status| status.clone())
             .unwrap_or_default()
+    }
+
+    /// A handle over a bare registry, for tests that need to signal a token
+    /// without starting the background task.
+    #[cfg(test)]
+    pub(crate) fn for_test(cancellations: CancellationRegistry) -> Self {
+        Self {
+            status: Arc::new(Mutex::new(ExecutorStatusSnapshot::default())),
+            stop: Arc::new(AtomicBool::new(false)),
+            cancellations,
+        }
     }
 }
 
@@ -93,6 +144,7 @@ async fn run(
     max_sessions: u32,
     status: Arc<Mutex<ExecutorStatusSnapshot>>,
     stop: Arc<AtomicBool>,
+    cancellations: CancellationRegistry,
 ) {
     let request = RegisterExecutorRequest {
         capabilities: DeviceCapabilities::desktop_executor(),
@@ -130,7 +182,7 @@ async fn run(
                     status.error = None;
                     status.running = response.sessions.clone();
                 }
-                claim_assignments(&api, &response.sessions, &running).await;
+                claim_assignments(&api, &response.sessions, &running, &cancellations).await;
             }
             Err(error) => {
                 // A refused heartbeat usually means the server forgot us, so
@@ -159,6 +211,7 @@ async fn claim_assignments(
     api: &Api,
     assigned: &[SessionId],
     running: &Arc<Mutex<HashSet<SessionId>>>,
+    cancellations: &CancellationRegistry,
 ) {
     let assigned: HashSet<SessionId> = assigned.iter().copied().collect();
     let mut current = running.lock().await;
@@ -169,11 +222,22 @@ async fn claim_assignments(
             continue;
         }
         current.insert(session);
+        let cancellation = Arc::new(Cancellation::new());
+        if let Ok(mut registry) = cancellations.lock() {
+            registry.insert(session, Arc::clone(&cancellation));
+        }
         let api = api.clone();
         let running = Arc::clone(running);
+        let task_cancellations = Arc::clone(cancellations);
         let spawned = crate::task::spawn(async move {
-            if let Err(error) = super::turn::run_turn(api, session).await {
+            if let Err(error) = super::turn::run_turn(api, session, cancellation).await {
                 eprintln!("smutje executor: session {session} failed: {error}");
+            }
+            // The token must leave the registry with the task, or a later
+            // Stop on the same session would signal a turn that is already
+            // over and never post the server route.
+            if let Ok(mut registry) = task_cancellations.lock() {
+                registry.remove(&session);
             }
             running.lock().await.remove(&session);
         });
@@ -181,6 +245,9 @@ async fn claim_assignments(
             Some(promise) => drop(promise),
             None => {
                 current.remove(&session);
+                if let Ok(mut registry) = cancellations.lock() {
+                    registry.remove(&session);
+                }
             }
         }
     }
@@ -209,5 +276,39 @@ mod tests {
                 "a single missed heartbeat at {timeout}s must not retire the executor"
             );
         }
+    }
+
+    /// A device-executed turn is cancelled through this registry, not through
+    /// the server route; the token must flip while it is registered and the
+    /// handle must stop claiming it once the task removes it.
+    #[test]
+    fn a_registered_turn_can_be_cancelled_and_a_finished_one_cannot() {
+        let session = SessionId::from_uuid(uuid::Uuid::from_u128(9));
+        let registry: CancellationRegistry = Arc::default();
+        let token = Arc::new(Cancellation::new());
+        registry
+            .lock()
+            .expect("a fresh registry is not poisoned")
+            .insert(session, Arc::clone(&token));
+        let handle = ExecutorHandle::for_test(Arc::clone(&registry));
+
+        assert!(!token.is_cancelled());
+        assert!(
+            handle.cancel(session),
+            "a registered session must report a signalled token"
+        );
+        assert!(
+            token.is_cancelled(),
+            "cancelling must flip the shared turn token"
+        );
+
+        registry
+            .lock()
+            .expect("the registry is not poisoned")
+            .remove(&session);
+        assert!(
+            !handle.cancel(session),
+            "a session whose task ended must not claim a local turn"
+        );
     }
 }

@@ -5,7 +5,8 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result, anyhow, bail};
 use smutje_agent::{
-    AgentLoop, AgentRuntime, AgentStore, LoopSettings, NewAgentMessage, PermissionEngine,
+    AgentError, AgentLoop, AgentRuntime, AgentStore, Cancellation, LoopSettings, NewAgentMessage,
+    PermissionEngine,
 };
 use smutje_config::ConfigLoader;
 use smutje_protocol::{EventPayload, Part, PartId, Session, SessionId, SessionStatus};
@@ -45,6 +46,14 @@ pub async fn maybe_start(state: &AppState, session: &Session) {
         }
     }
 
+    // The cancel route needs the token before the spawned task builds its
+    // runtime, and the spawn removes it in the same cleanup that releases
+    // `active_sessions`.
+    let cancellation = Arc::new(Cancellation::new());
+    if let Ok(mut turns) = state.active_turns.lock() {
+        turns.insert(session_id, cancellation.clone());
+    }
+
     // An accepted turn is `Active` from this moment, not from the moment the
     // agent loop starts: the spawned task loads config, builds the provider
     // registry, initialises tooling, fetches sync state and creates a sandbox
@@ -65,7 +74,7 @@ pub async fn maybe_start(state: &AppState, session: &Session) {
 
     let state = state.clone();
     tokio::spawn(async move {
-        if let Err(error) = run_turn(&state, session_id).await {
+        if let Err(error) = run_turn(&state, session_id, cancellation).await {
             tracing::error!(%session_id, %error, "agent turn failed");
             append_reply(&state, session_id, format!("Agent error: {error}")).await;
             let _ = state
@@ -76,10 +85,17 @@ pub async fn maybe_start(state: &AppState, session: &Session) {
         if let Ok(mut active) = state.active_sessions.lock() {
             active.remove(&session_id);
         }
+        if let Ok(mut turns) = state.active_turns.lock() {
+            turns.remove(&session_id);
+        }
     });
 }
 
-async fn run_turn(state: &AppState, session_id: SessionId) -> Result<()> {
+async fn run_turn(
+    state: &AppState,
+    session_id: SessionId,
+    cancellation: Arc<Cancellation>,
+) -> Result<()> {
     let session = state
         .store
         .get_session(session_id)
@@ -157,7 +173,8 @@ async fn run_turn(state: &AppState, session_id: SessionId) -> Result<()> {
     };
 
     let workspace_for_agent = workspace.clone();
-    let agent = AgentLoop::new(runtime, session, project.name, workspace_for_agent);
+    let agent = AgentLoop::new(runtime, session, project.name, workspace_for_agent)
+        .with_cancellation(cancellation);
     let result = agent.run().await;
     match &result {
         Ok(result) => {
@@ -167,6 +184,16 @@ async fn run_turn(state: &AppState, session_id: SessionId) -> Result<()> {
                 text = %preview(&result.text),
                 "agent turn finished"
             );
+        }
+        Err(AgentError::Cancelled) => {
+            // A cancel is not a failure: the partial output already streamed
+            // stays, the session is idle (the loop's own cleanup wrote it), and
+            // no `Agent error:` line is appended.
+            tracing::info!(%session_id, "agent turn cancelled");
+            let _ = state
+                .agent_store
+                .set_session_status(session_id, SessionStatus::Idle)
+                .await;
         }
         Err(error) => {
             tracing::warn!(%session_id, %error, "agent turn stopped");
