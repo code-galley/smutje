@@ -229,12 +229,9 @@ impl AuthClient {
         let status = response.status();
         let body = response.text().await.map_err(http_error)?;
         ensure_success(status, &body)?;
-        let did = body.trim().to_owned();
-        if !did.starts_with("did:") {
-            return Err(AuthError::InvalidResponse(
-                "handle resolver did not return a DID".to_owned(),
-            ));
-        }
+        let did = did_from_resolver_body(&body).ok_or_else(|| {
+            AuthError::InvalidResponse("handle resolver did not return a DID".to_owned())
+        })?;
         Ok((did, Some(input.to_owned())))
     }
 
@@ -424,5 +421,46 @@ fn hex_digit(byte: u8) -> Option<u8> {
         b'a'..=b'f' => Some(byte - b'a' + 10),
         b'A'..=b'F' => Some(byte - b'A' + 10),
         _ => None,
+    }
+}
+
+/// The DID in a handle-resolver response.
+///
+/// Two shapes are legal: `https://<handle>/.well-known/atproto-did` answers with
+/// the bare DID as text, while the AppView's
+/// `com.atproto.identity.resolveHandle` answers `{"did":"did:plc:…"}`. The
+/// deployment uses the latter because it resolves custom-domain handles too, so
+/// accepting only text rejected a perfectly good answer (2026-11-26).
+fn did_from_resolver_body(body: &str) -> Option<String> {
+    let trimmed = body.trim();
+    if trimmed.starts_with("did:") {
+        return Some(trimmed.to_owned());
+    }
+    let value: serde_json::Value = serde_json::from_str(trimmed).ok()?;
+    value
+        .get("did")
+        .and_then(serde_json::Value::as_str)
+        .filter(|did| did.starts_with("did:"))
+        .map(str::to_owned)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::did_from_resolver_body;
+
+    #[test]
+    fn a_handle_resolver_may_answer_text_or_json() {
+        assert_eq!(
+            did_from_resolver_body("did:plc:abc\n"),
+            Some("did:plc:abc".to_owned()),
+            "the .well-known endpoint answers with the bare DID"
+        );
+        assert_eq!(
+            did_from_resolver_body(r#"{"did":"did:plc:abc"}"#),
+            Some("did:plc:abc".to_owned()),
+            "com.atproto.identity.resolveHandle answers with JSON"
+        );
+        assert_eq!(did_from_resolver_body(r#"{"did":"nope"}"#), None);
+        assert_eq!(did_from_resolver_body("not a did"), None);
     }
 }
