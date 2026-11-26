@@ -364,6 +364,88 @@ async fn messages_and_events_are_ordered_and_resumable() {
     assert!(appended.id > second_event.id);
 }
 
+/// A NUL byte in tool output must not abort the turn at the store boundary.
+///
+/// Postgres refuses `\u0000` inside `jsonb` ("unsupported Unicode escape
+/// sequence"). A `/proc` read, a binary file or a terminal stream can put one in
+/// a tool result, and the turn then failed with a store error instead of
+/// finishing. Every string written into `parts` or `payload` is sanitised, and
+/// what is read back is what subscribers saw.
+#[tokio::test]
+async fn nul_bytes_in_tool_output_are_sanitised_not_fatal() {
+    let Some(harness) = harness().await else {
+        return;
+    };
+    let store = &harness.store;
+    let user = seed_user(store).await;
+    let project = store
+        .create_project(user, NewProject::named("nul"))
+        .await
+        .unwrap();
+    let session = store
+        .create_session(NewSession {
+            project_id: project.id,
+            title: None,
+            agent: None,
+            model: None,
+        })
+        .await
+        .unwrap();
+
+    let (message, event) = store
+        .append_message_with_event(
+            session.id,
+            NewMessage {
+                role: MessageRole::Tool,
+                parts: vec![smutje_protocol::Part::ToolResult {
+                    id: smutje_protocol::PartId::from_uuid(Uuid::new_v4()),
+                    call_id: "call-1".into(),
+                    tool: "bash".into(),
+                    output: "before\0after".into(),
+                    is_error: false,
+                    metadata: None,
+                }],
+                author: None,
+            },
+        )
+        .await
+        .unwrap();
+    let output = |parts: &[smutje_protocol::Part]| {
+        parts.iter().find_map(|part| match part {
+            smutje_protocol::Part::ToolResult { output, .. } => Some(output.clone()),
+            _ => None,
+        })
+    };
+    assert_eq!(
+        output(&message.parts).as_deref(),
+        Some("before\u{FFFD}after"),
+        "the stored tool output replaces the NUL"
+    );
+    let EventPayload::MessageCreated { message: published } = &event.payload else {
+        panic!("wrong payload");
+    };
+    assert!(
+        !output(&published.parts).unwrap_or_default().contains('\0'),
+        "the published event carries the sanitised text too"
+    );
+
+    // An arbitrary event payload goes through the same path.
+    let appended = store
+        .append_event(
+            session.id,
+            EventPayload::SessionCompacted {
+                summary: "a\0b".into(),
+                removed_messages: 1,
+            },
+        )
+        .await
+        .unwrap();
+    let EventPayload::SessionCompacted { summary, .. } = appended.payload else {
+        panic!("wrong payload");
+    };
+    assert_eq!(summary, "a\u{FFFD}b");
+}
+
 #[tokio::test]
 async fn appending_to_a_missing_session_fails() {
     let Some(harness) = harness().await else {

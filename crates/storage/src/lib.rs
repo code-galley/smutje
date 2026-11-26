@@ -730,8 +730,8 @@ impl MessageRepository for PgStore {
         .bind(Uuid::new_v4())
         .bind(session_id.as_uuid())
         .bind(role_to_str(new.role))
-        .bind(serde_json::to_value(&new.parts)?)
-        .bind(new.author.as_ref().map(serde_json::to_value).transpose()?)
+        .bind(json_sanitized(&new.parts)?)
+        .bind(new.author.as_ref().map(json_sanitized).transpose()?)
         .fetch_one(&mut *tx)
         .await?;
         let message = map_message(&row)?;
@@ -744,7 +744,7 @@ impl MessageRepository for PgStore {
              RETURNING id, created_at",
         )
         .bind(session_id.as_uuid())
-        .bind(serde_json::to_value(&payload)?)
+        .bind(json_sanitized(&payload)?)
         .fetch_one(&mut *tx)
         .await?;
 
@@ -791,7 +791,7 @@ impl MessageRepository for PgStore {
              RETURNING id, session_id, role, parts, author, created_at",
         )
         .bind(id.as_uuid())
-        .bind(serde_json::to_value(&parts)?)
+        .bind(json_sanitized(&parts)?)
         .fetch_optional(&mut *tx)
         .await?
         .ok_or(StorageError::NotFound("message"))?;
@@ -1045,6 +1045,9 @@ impl EventRepository for PgStore {
         if !session_exists(&self.pool, session_id).await? {
             return Err(StorageError::NotFound("session"));
         }
+        // The payload is sanitised **before** it is stored and returned, so the
+        // live subscribers see exactly what a reload would.
+        let payload: EventPayload = sanitized(&payload)?;
         let row = sqlx::query(
             "INSERT INTO event_log (session_id, payload) VALUES ($1, $2) \
              RETURNING id, created_at",
@@ -1145,6 +1148,40 @@ fn map_session(row: &PgRow) -> Result<Session> {
         created_at: row.try_get("created_at")?,
         updated_at: row.try_get("updated_at")?,
     })
+}
+
+/// A JSON value whose strings can be stored in `jsonb`.
+///
+/// Postgres refuses a `\u0000` escape inside `jsonb` ("unsupported Unicode
+/// escape sequence"), and tool output legitimately contains NUL bytes — a
+/// `/proc` read, a binary file, a terminal stream. One NUL in a tool result used
+/// to abort the whole turn at the store boundary, so every string written into
+/// `parts` or `payload` goes through here first and the byte becomes U+FFFD.
+fn json_sanitized<T: serde::Serialize>(value: &T) -> Result<serde_json::Value> {
+    let mut json = serde_json::to_value(value)?;
+    strip_nuls(&mut json);
+    Ok(json)
+}
+
+/// [`json_sanitized`] for a value that is handed back to the caller.
+fn sanitized<T>(value: &T) -> Result<T>
+where
+    T: serde::Serialize + serde::de::DeserializeOwned,
+{
+    let mut json = serde_json::to_value(value)?;
+    strip_nuls(&mut json);
+    Ok(serde_json::from_value(json)?)
+}
+
+fn strip_nuls(value: &mut serde_json::Value) {
+    match value {
+        serde_json::Value::String(text) if text.contains('\0') => {
+            *text = text.replace('\0', "\u{FFFD}");
+        }
+        serde_json::Value::Array(items) => items.iter_mut().for_each(strip_nuls),
+        serde_json::Value::Object(map) => map.values_mut().for_each(strip_nuls),
+        _ => {}
+    }
 }
 
 fn map_message(row: &PgRow) -> Result<Message> {
