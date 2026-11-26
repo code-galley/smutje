@@ -194,6 +194,42 @@ mod tests {
         );
     }
 
+    /// A timed-out shell must not leave its background children running.
+    ///
+    /// The child leads its own process group, so the timeout kills the group.
+    /// Without that, `sh -c 'server &'` returned `timed_out` while the server
+    /// kept running — which is what led an agent to hunt the process down
+    /// through `/proc`.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_timed_out_command_takes_its_grandchildren_with_it() {
+        let (_dir, sandbox) = sandbox();
+        let mut request = ExecRequest::new("sleep 30 & echo $!; sleep 30");
+        request.timeout = Duration::from_millis(300);
+        let started = Instant::now();
+        let output = sandbox.exec(request).await.unwrap();
+        assert!(output.timed_out);
+        // A surviving grandchild inherits stdout, so the reader waits for it and
+        // the call hangs for as long as the orphan lives. The group kill closes
+        // both at once.
+        assert!(
+            started.elapsed() < Duration::from_secs(3),
+            "the timeout waited for a background child: {:?}",
+            started.elapsed()
+        );
+        let child: i32 = output
+            .stdout
+            .lines()
+            .next()
+            .unwrap_or_default()
+            .trim()
+            .parse()
+            .expect("the background pid");
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        let alive = nix::sys::signal::kill(nix::unistd::Pid::from_raw(child), None).is_ok();
+        assert!(!alive, "the grandchild {child} survived the timeout");
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     async fn truncates_output() {

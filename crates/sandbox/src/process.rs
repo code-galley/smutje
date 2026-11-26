@@ -20,10 +20,17 @@ pub(crate) async fn run_command(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
+    // A shell that starts a background process must not be able to outlive its
+    // timeout: give the child its own process group so the whole tree can be
+    // killed below. Without this, a timed-out `sh -c 'server &'` left the server
+    // running and an agent had to hunt it down through `/proc`.
+    #[cfg(unix)]
+    command.process_group(0);
 
     let mut child = command
         .spawn()
         .map_err(|error| SandboxError::Spawn(error.to_string()))?;
+    let child_id = child.id();
 
     let stdout = child
         .stdout
@@ -42,6 +49,7 @@ pub(crate) async fn run_command(
         Ok(Ok(status)) => (status.code(), false),
         Ok(Err(error)) => return Err(SandboxError::Io(error)),
         Err(_elapsed) => {
+            kill_process_group(child_id);
             let _ = child.kill().await;
             let _ = child.wait().await;
             (None, true)
@@ -59,6 +67,26 @@ pub(crate) async fn run_command(
         truncated: stdout_truncated || stderr_truncated,
     })
 }
+
+/// Kills the process group led by `pid`, if there is one.
+///
+/// Only the timeout path uses this: a command that exits on its own may have
+/// deliberately started a background process, and that is the agent's choice.
+/// A command that ran out of time has no such choice to honour.
+#[cfg(unix)]
+fn kill_process_group(pid: Option<u32>) {
+    let Some(pid) = pid.and_then(|pid| i32::try_from(pid).ok()) else {
+        return;
+    };
+    // The child leads its own group (`process_group(0)`), so its pgid is its pid.
+    let _ = nix::sys::signal::kill(
+        nix::unistd::Pid::from_raw(-pid),
+        nix::sys::signal::Signal::SIGKILL,
+    );
+}
+
+#[cfg(not(unix))]
+fn kill_process_group(_pid: Option<u32>) {}
 
 async fn join_reader(
     task: tokio::task::JoinHandle<std::io::Result<(String, bool)>>,

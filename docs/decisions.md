@@ -3178,3 +3178,21 @@ row's identity is the server's; its secret is the user's.
   `clearing_a_key_that_is_not_stored_reports_it_and_reloads`,
   `a_user_row_never_calls_the_credentials_endpoints`, plus the phone-floor pass
   over `Set key` / `Save key` / `Clear stored key` / `Confirm clear` / `Keep key`.
+
+## 2026-11-26 — A timed-out command dies with its process group
+
+`run_command` killed only the direct child, so `sh -c 'server &'` returned
+`timed_out` while the server kept running; worse, the orphan inherited stdout, so
+the call then blocked until the orphan exited (30 s in the regression test). An
+agent had to hunt such processes down through `/proc` — the kill loop that
+prompted this.
+
+- **The child leads its own process group** (`process_group(0)` on Unix) and the
+  timeout kills `-pgid`, then reaps the direct child. A background child cannot
+  outlive the command that started it.
+- **A command that exits on its own is untouched.** `nohup server &` followed by
+  an exit is a deliberate choice the agent made; only running out of time
+  revokes the choice.
+- **Limit:** cancellation (the future dropped, e.g. a stopped turn) still relies
+  on `kill_on_drop` for the direct child; the group is not killed on that path
+  yet. Recorded rather than implied.

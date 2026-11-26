@@ -5653,6 +5653,7 @@ name = "smutje-sandbox"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "nix",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
