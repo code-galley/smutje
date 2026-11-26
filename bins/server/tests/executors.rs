@@ -8,15 +8,16 @@
 use std::time::Duration;
 
 use axum::{
-    Router,
+    Extension, Json, Router,
     body::Body,
+    extract::{Path, State},
     http::{Method, Request, StatusCode, header},
 };
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
 use smutje_protocol::{
-    DeviceCapabilities, EventPayload, ExecutorState, ExecutorTarget, MessageRole, Part, PartId,
-    Platform, SessionId, SessionStatus,
+    DeviceCapabilities, EventPayload, ExecutorSetStatusRequest, ExecutorState, ExecutorTarget,
+    MessageRole, Part, PartId, Platform, SessionId, SessionStatus,
 };
 use smutje_server::{Settings, build_app, handoff, state::AppState};
 use smutje_storage::{
@@ -681,6 +682,75 @@ async fn a_secret_is_never_rendered_in_debug_output() {
         base_url: None,
     };
     assert!(!format!("{secret:?}").contains("sk-leak-me"));
+}
+
+#[tokio::test]
+async fn a_status_write_from_an_executor_is_announced_to_controllers() {
+    let Some(harness) = harness().await else {
+        return;
+    };
+    let (_, session_id) = session(&harness.state).await;
+    let device = harness
+        .state
+        .store
+        .create_device(
+            harness.state.dev_user.id,
+            NewDevice {
+                name: "announcing".to_owned(),
+                platform: Platform::Linux,
+                capabilities: DeviceCapabilities::desktop_executor(),
+            },
+        )
+        .await
+        .expect("device");
+    harness
+        .state
+        .executors
+        .register(
+            device.id,
+            DeviceCapabilities::desktop_executor(),
+            vec!["shell".to_owned()],
+            1,
+        )
+        .await;
+    harness
+        .state
+        .store
+        .set_session_executor(session_id, Some(device.id))
+        .await
+        .expect("assign");
+
+    let mut events = harness.state.hub.subscribe();
+    let response = smutje_server::routes::executors::set_status(
+        State(harness.state.clone()),
+        Extension(smutje_server::auth_service::AuthContext {
+            user: harness.state.dev_user.clone(),
+            device: Some(device),
+            token_id: None,
+        }),
+        Path(session_id),
+        Json(ExecutorSetStatusRequest {
+            status: SessionStatus::Idle,
+        }),
+    )
+    .await
+    .expect("the executor status write must succeed");
+
+    assert_eq!(response.0.status, SessionStatus::Idle);
+    // Controllers learn the status from the event stream: a stored-only write
+    // left every controller showing the device-executed turn as running after
+    // it ended, so the next message queued forever.
+    let announced = events
+        .try_recv()
+        .expect("a status write from an executor must be announced");
+    match announced.payload {
+        EventPayload::SessionUpdated { session } => assert_eq!(
+            session.status,
+            SessionStatus::Idle,
+            "the announced status must be the one written"
+        ),
+        other => panic!("expected session_updated, got {other:?}"),
+    }
 }
 
 #[tokio::test]
