@@ -103,6 +103,7 @@ pub fn default_server_url() -> String {
 
 /// Origin of the page the client is served from, if any.
 #[must_use]
+#[cfg(target_arch = "wasm32")]
 pub fn current_origin() -> Option<String> {
     #[cfg(target_arch = "wasm32")]
     {
@@ -117,6 +118,10 @@ pub fn current_origin() -> Option<String> {
 }
 
 /// URL the identity provider should redirect back to.
+///
+/// Web only: the native client binds a loopback listener instead
+/// (`crate::login_listener`).
+#[cfg(target_arch = "wasm32")]
 #[must_use]
 pub fn app_redirect() -> Option<String> {
     current_origin().map(|origin| format!("{}/", origin.trim_end_matches('/')))

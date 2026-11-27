@@ -10,6 +10,8 @@ mod editor_util;
 #[cfg(not(target_arch = "wasm32"))]
 mod executor;
 mod live;
+#[cfg(not(target_arch = "wasm32"))]
+mod login_listener;
 mod platform;
 mod reducer;
 // The route seam lands in plan 02-01 and its consumers — the shell dispatch

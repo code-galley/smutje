@@ -3196,3 +3196,26 @@ prompted this.
 - **Limit:** cancellation (the future dropped, e.g. a stopped turn) still relies
   on `kill_on_drop` for the direct child; the group is not killed on that path
   yet. Recorded rather than implied.
+
+## 2026-11-27 — Native sign-in completes through a loopback redirect
+
+Desktop sign-in dead-ended at a browser page that printed a token to copy by hand,
+while the web client completed the same login from its own URL. The server already
+accepts loopback redirects (`localhost`, `127.0.0.1`, `::1` bypass
+`SMUTJE_ALLOWED_REDIRECTS`), so the native client now does what RFC 8252
+recommends:
+
+- **`login_listener` binds `127.0.0.1:0`** and hands `http://127.0.0.1:<port>/` to
+  the server as `app_redirect`. Both OIDC and AT Protocol use it; the callback's
+  `login_code` arrives on the socket and is exchanged automatically, the same
+  code path the web client takes.
+- **One listener per attempt, 300 s deadline, stopped on drop.** The browser page
+  answers with a plain "Signed in — you can close this tab" rather than a token.
+  The server's one-time code still expires in 120 s, which starts when the
+  callback fires, not when the attempt begins.
+- **`platform::app_redirect`/`current_origin` are wasm-only now**, because a
+  desktop app has no page to return to.
+- **The Makefile's `gate` target runs `fmt` before the bundle.** rustfmt rewrites
+  client sources; building the bundle first made it one second older than its
+  inputs and tripped the server's stale-bundle gate — a defect the gate itself
+  caught.

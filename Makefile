@@ -170,9 +170,13 @@ lint: fmt clippy
 deny:
 	$(MBX) deny check
 
-gate: web
+# `fmt` must run **before** the bundle: rustfmt rewrites client sources, which
+# would make an earlier bundle older than its inputs and trip the server's
+# stale-bundle gate.
+gate:
 	@echo "==> fmt"
 	@$(MBX) fmt --all
+	@$(MAKE) --no-print-directory web
 	@echo "==> clippy"
 	@$(MBX) clippy --workspace --all-targets -- -D warnings
 	@echo "==> tests (serial)"

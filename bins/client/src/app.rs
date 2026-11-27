@@ -209,6 +209,9 @@ pub struct ClientApp {
     pub me_pending: Option<Promise<ApiResult<MeResponse>>>,
     /// Login screen state.
     pub login: LoginState,
+    /// Loopback socket waiting for the native sign-in callback.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub login_listener: Option<crate::login_listener::LoginListener>,
 
     /// Projects visible to the account.
     pub projects: Vec<smutje_protocol::Project>,
@@ -438,6 +441,8 @@ impl ClientApp {
             me: None,
             me_pending: None,
             login: LoginState::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            login_listener: None,
             projects: Vec::new(),
             projects_pending: None,
             selected_project: None,

@@ -83,9 +83,12 @@ impl ClientApp {
 
     /// Starts an OIDC login for a provider id.
     pub fn start_oidc(&mut self, provider: String) {
+        let Some(app_redirect) = self.begin_login_redirect() else {
+            return;
+        };
         let request = OidcLoginStartRequest {
             device: Some(self.device_info()),
-            app_redirect: platform::app_redirect(),
+            app_redirect,
         };
         let api = self.api.clone();
         self.login.error = None;
@@ -102,16 +105,69 @@ impl ClientApp {
             self.login.error = Some("Enter your AT Protocol handle first".to_owned());
             return;
         }
+        let Some(app_redirect) = self.begin_login_redirect() else {
+            return;
+        };
         let request = AtProtoLoginStartRequest {
             handle,
             device: Some(self.device_info()),
-            app_redirect: platform::app_redirect(),
+            app_redirect,
         };
         let api = self.api.clone();
         self.login.error = None;
         self.login.notice = None;
         self.login.busy = true;
         self.login.start_pending = task::spawn(async move { api.atproto_start(&request).await });
+    }
+
+    /// Prepares the URL the provider should return to.
+    ///
+    /// On the web that is the page itself. On native there is no page, so a
+    /// loopback listener is bound and its URL handed to the server; the callback
+    /// then arrives here and [`ClientApp::poll_login_callback`] exchanges it —
+    /// no token to copy out of a browser page.
+    fn begin_login_redirect(&mut self) -> Option<Option<String>> {
+        #[cfg(target_arch = "wasm32")]
+        {
+            Some(platform::app_redirect())
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            match crate::login_listener::LoginListener::start() {
+                Ok(listener) => {
+                    let redirect = listener.redirect();
+                    self.login_listener = Some(listener);
+                    Some(Some(redirect))
+                }
+                Err(error) => {
+                    self.login.error =
+                        Some(format!("Could not open a local sign-in listener: {error}"));
+                    None
+                }
+            }
+        }
+    }
+
+    /// Exchanges a code the loopback listener received.
+    pub fn poll_login_callback(&mut self) {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let Some(result) = self
+                .login_listener
+                .as_ref()
+                .and_then(|listener| listener.poll())
+            else {
+                return;
+            };
+            self.login_listener = None;
+            match result {
+                Ok(code) => self.exchange_code(code),
+                Err(error) => {
+                    self.login.busy = false;
+                    self.login.error = Some(error);
+                }
+            }
+        }
     }
 
     /// Exchanges a one-time login code from the browser redirect.
@@ -283,6 +339,8 @@ impl ClientApp {
             }
         }
 
+        self.poll_login_callback();
+
         if let Some(result) = task::take_ready(&mut self.login.start_pending) {
             self.login.busy = false;
             match result {
@@ -298,6 +356,11 @@ impl ClientApp {
                 Err(error) => {
                     self.note_error(&error);
                     self.login.error = Some(error.to_string());
+                    // The browser was never opened; stop waiting on the socket.
+                    #[cfg(not(target_arch = "wasm32"))]
+                    {
+                        self.login_listener = None;
+                    }
                 }
             }
         }
@@ -564,7 +627,7 @@ impl ClientApp {
         #[cfg(not(target_arch = "wasm32"))]
         hint(
             ui,
-            "Desktop sign-in opens your browser. The callback page prints an access token; paste it above.",
+            "Desktop sign-in opens your browser and continues here automatically when you approve it.",
             &colors,
         );
     }
