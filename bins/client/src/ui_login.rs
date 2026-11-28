@@ -100,11 +100,20 @@ impl ClientApp {
 
     /// Starts an AT Protocol login with the typed handle.
     pub fn start_atproto(&mut self) {
-        let handle = self.login.at_handle.trim().to_owned();
+        // The handle as a Matrix/Bluesky client shows it may start with `@`; the
+        // protocol's handles never do, and the resolver rejects that form. The
+        // field is rewritten so the user sees what was actually sent.
+        let handle = self
+            .login
+            .at_handle
+            .trim()
+            .trim_start_matches('@')
+            .to_owned();
         if handle.is_empty() {
             self.login.error = Some("Enter your AT Protocol handle first".to_owned());
             return;
         }
+        self.login.at_handle = handle.clone();
         let Some(app_redirect) = self.begin_login_redirect() else {
             return;
         };

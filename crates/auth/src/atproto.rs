@@ -210,6 +210,10 @@ impl AuthClient {
         input: &str,
         config: &AtProtoConfig,
     ) -> Result<(String, Option<String>), AuthError> {
+        // People paste the handle as their client shows it (`@name.bsky.social`).
+        // An AT Protocol handle never carries the `@`, and a resolver answers that
+        // form with "Unable to resolve handle", so normalise before asking.
+        let input = normalized_handle(input);
         if input.starts_with("did:") {
             return Ok((input.to_owned(), None));
         }
@@ -464,6 +468,11 @@ fn needs_dpop_nonce(body: &str) -> bool {
     body.contains("use_dpop_nonce")
 }
 
+/// An AT Protocol handle without the `@` a client may show in front of it.
+fn normalized_handle(input: &str) -> &str {
+    input.trim().trim_start_matches('@')
+}
+
 /// The DID in a handle-resolver response.
 ///
 /// Two shapes are legal: `https://<handle>/.well-known/atproto-did` answers with
@@ -486,7 +495,17 @@ fn did_from_resolver_body(body: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::did_from_resolver_body;
+    use super::{did_from_resolver_body, normalized_handle};
+
+    #[test]
+    fn a_pasted_at_sign_is_not_part_of_the_handle() {
+        assert_eq!(normalized_handle("@alice.bsky.social"), "alice.bsky.social");
+        assert_eq!(
+            normalized_handle("  @alice.bsky.social "),
+            "alice.bsky.social"
+        );
+        assert_eq!(normalized_handle("alice.bsky.social"), "alice.bsky.social");
+    }
 
     #[test]
     fn a_handle_resolver_may_answer_text_or_json() {
