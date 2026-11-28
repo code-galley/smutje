@@ -77,14 +77,20 @@ pub(crate) fn ensure_success(status: reqwest::StatusCode, body: &str) -> Result<
         .ok()
         .and_then(|value| {
             let error = value.get("error")?.as_str()?;
-            Some(
-                match value.get("error_description").and_then(|v| v.as_str()) {
-                    Some(description) if !description.is_empty() => {
-                        format!("{error}: {description}")
-                    }
-                    _ => error.to_owned(),
-                },
-            )
+            // OAuth uses `error_description`; AT Protocol's XRPC errors use
+            // `message`. Reading only the first turned "Could not resolve handle
+            // `alice.test`" into a bare "InvalidRequest", which reads like a bug
+            // in the client rather than a typo in the handle.
+            let description = value
+                .get("error_description")
+                .and_then(|v| v.as_str())
+                .or_else(|| value.get("message").and_then(|v| v.as_str()));
+            Some(match description {
+                Some(description) if !description.is_empty() => {
+                    format!("{error}: {description}")
+                }
+                _ => error.to_owned(),
+            })
         })
         .unwrap_or_else(|| status.to_string());
     Err(AuthError::OAuth(detail))
@@ -169,5 +175,31 @@ mod tests {
         assert!(secure_url("http://example.com", false).is_err());
         assert!(secure_url("http://example.com", true).is_ok());
         assert!(secure_url("https://example.com", false).is_ok());
+    }
+
+    #[test]
+    fn an_atproto_error_keeps_its_message() {
+        let error = ensure_success(
+            reqwest::StatusCode::BAD_REQUEST,
+            r#"{"error":"InvalidRequest","message":"Could not resolve handle `alice.test`"}"#,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("InvalidRequest"), "{error}");
+        assert!(
+            error.contains("Could not resolve handle"),
+            "the upstream reason must survive: {error}"
+        );
+    }
+
+    #[test]
+    fn an_oauth_error_prefers_its_description() {
+        let error = ensure_success(
+            reqwest::StatusCode::BAD_REQUEST,
+            r#"{"error":"use_dpop_nonce","error_description":"nonce required"}"#,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("nonce required"), "{error}");
     }
 }
