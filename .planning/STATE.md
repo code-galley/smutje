@@ -5,7 +5,7 @@ milestone_name: milestone
 status: phase_complete
 stopped_at: Executed 05-06 (gate green at 777 passed / 1 ignored; nine decisions; acceptance table); awaiting the orchestrator's independent verification — CHAT-05 not flipped, phase not marked complete
 last_updated: "2026-11-20T23:30:57.479Z"
-last_activity: 2026-11-21
+last_activity: 2026-11-30
 progress:
   total_phases: 9
   completed_phases: 5
@@ -138,6 +138,12 @@ None yet.
 - Phase 1: the web glyph behaviour is contested in the research; the `has_glyphs` test decides, with a subset CJK face pre-authorised as contingency.
 - Phase 6: the Settings JSON edit model is a decision, not a research result, and `PROJECT.md`'s Active line must be amended in the same phase it ships.
 - Phase 8: highest uncertainty in the milestone; do not plan beyond the spike before it clears.
+
+### Quick Tasks Completed
+
+| # | Description | Date | Commit | Directory |
+|---|-------------|------|--------|-----------|
+| 261130-p2u | Ask the GPU for its own wgpu limits (Pi `max_texture_dimension_2d` 8192 vs 4096) | 2026-11-30 | d3119b6 | [261130-p2u-fix-the-client-s-wgpu-device-request-fai](./quick/261130-p2u-fix-the-client-s-wgpu-device-request-fai/) |
 
 ## Deferred Items
 
