@@ -26,6 +26,14 @@ ignore = [
   # not a ride-along on a UAT gap closure. Recorded in docs/decisions.md
   # (2026-11-20) and .planning/phases/04-.../deferred-items.md.
   { id = "RUSTSEC-2026-0543", reason = "chrono is unmaintained with no safe upgrade; replacement changes protocol wire types, tracked as its own phase in docs/decisions.md" },
+  # Shipped, but unreachable in this build: the advisory only covers the
+  # AVX-512 backend, which needs nightly plus `avx512ifma`/`avx512vl` target
+  # features (or `-C target-cpu=native`). The workspace pins stable 1.95.0 and
+  # sets no target-cpu flags, so serial/fiat/AVX2 backends compile instead and
+  # none are affected. ed25519-dalek 2.x pins curve25519-dalek ^4.1.3, so the
+  # patched 5.1 needs the ed25519-dalek 3 breaking upgrade. Recorded in
+  # docs/decisions.md (2026-11-30).
+  { id = "RUSTSEC-2026-0620", reason = "curve25519-dalek AVX-512 backend is never compiled (stable toolchain, no target-cpu=+avx512); upgrade needs breaking ed25519-dalek 3, tracked in docs/decisions.md" },
 ]
 
 [licenses]

@@ -3219,3 +3219,44 @@ recommends:
   client sources; building the bundle first made it one second older than its
   inputs and tripped the server's stale-bundle gate — a defect the gate itself
   caught.
+
+## 2026-11-30 — The client asks the GPU for its own wgpu limits
+
+The native client on the Raspberry Pi failed before the first frame with
+`Wgpu(RequestDeviceError(... LimitsExceeded(... max_texture_dimension_2d,
+requested: 8192, allowed: 4096)))`. `egui-wgpu` 0.37's default device descriptor
+hardcodes `max_texture_dimension_2d: 8192` — its way of guaranteeing a depth
+buffer for a 4K+ surface — and a 4096-capable adapter rejects the request.
+
+- **The fix is to request `adapter.limits()`, not to lower the renderer.** The
+  default descriptor's closure is wrapped so the label, features, memory hints
+  and everything else survive, and only `required_limits` becomes what the
+  selected adapter reports. A desktop GPU still gets 8192+; the Pi gets 4096;
+  neither can over-ask. Switching the native build to `glow` would also have
+  hidden the error, but it changes every desktop's renderer to fix one class of
+  hardware.
+- **The renderer is now named explicitly (`Renderer::Wgpu`).** It was implicit:
+  `eframe`'s default features enable `wgpu`, the client also enables `glow`, and
+  `Renderer::default()` prefers `wgpu` when both are compiled. Naming it, and
+  naming the `wgpu` feature on the dependency, keeps the choice reviewable.
+- **The clamp is unit-tested with a Pi-shaped adapter** (4096) against egui's
+  8192 descriptor. The real device request cannot be tested without a GPU, so
+  the remaining check is manual: start the rebuilt aarch64 binary on the Pi.
+
+## 2026-11-30 — RUSTSEC-2026-0620 is ignored: the affected backend never compiles
+
+`mbx deny check` at the close of quick task 261130-p2u flagged
+`curve25519-dalek 4.1.3` (via `ed25519-dalek 2.2.0`, used by `crates/auth`'s
+DPoP signing). The advisory covers **only the AVX-512 backend**: 4.0.0–4.1.3 are
+affected when built on nightly with `avx512ifma`/`avx512vl` (or
+`-C target-cpu=native` on an AVX-512 host).
+
+- **This build cannot reach it.** `rust-toolchain.toml` pins stable 1.95.0 and
+  the Makefile/Dockerfiles set no `target-cpu` flags, so the serial/fiat/AVX2
+  backends compile; the advisory says those are unaffected.
+- **No safe upgrade exists yet in this tree.** The patched `curve25519-dalek`
+  5.1 requires `ed25519-dalek` 3, a breaking API change to `crates/auth`'s DPoP
+  signing path — not a ride-along on a client startup fix.
+- **Remove the ignore when `ed25519-dalek` 3 lands.** That upgrade (and its
+  rand_core/verifying-key changes) should delete the entry in the same commit
+  that removes the last `curve25519-dalek` 4.x dependency.
