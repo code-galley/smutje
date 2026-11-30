@@ -62,6 +62,38 @@ fn app_icon() -> Option<egui::IconData> {
     })
 }
 
+/// Replace a device descriptor's requested limits with the adapter's own.
+///
+/// egui-wgpu's default descriptor asks for a 8192 px 2D texture so a depth
+/// buffer can cover a 4K-plus surface. That is a hard failure on hardware
+/// whose adapter tops out at 4096 (the Raspberry Pi's V3D, for example):
+/// wgpu rejects the device request with `LimitsExceeded` before the first
+/// frame. Asking for exactly what the adapter reports can never exceed the
+/// hardware, and egui still gets the largest texture it can create.
+#[cfg(not(target_arch = "wasm32"))]
+fn limits_from_adapter(
+    descriptor: eframe::wgpu::DeviceDescriptor<'static>,
+    adapter_limits: eframe::wgpu::Limits,
+) -> eframe::wgpu::DeviceDescriptor<'static> {
+    eframe::wgpu::DeviceDescriptor {
+        required_limits: adapter_limits,
+        ..descriptor
+    }
+}
+
+/// wgpu options whose device request follows the selected adapter's limits.
+#[cfg(not(target_arch = "wasm32"))]
+fn wgpu_options() -> eframe::egui_wgpu::WgpuConfiguration {
+    let mut configuration = eframe::egui_wgpu::WgpuConfiguration::default();
+    if let eframe::egui_wgpu::WgpuSetup::CreateNew(setup) = &mut configuration.wgpu_setup {
+        let default_descriptor = std::sync::Arc::clone(&setup.device_descriptor);
+        setup.device_descriptor = std::sync::Arc::new(move |adapter| {
+            limits_from_adapter(default_descriptor(adapter), adapter.limits())
+        });
+    }
+    configuration
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 fn main() -> eframe::Result {
     // `--executor` runs the same executor role the settings switch starts,
@@ -86,6 +118,8 @@ fn main() -> eframe::Result {
     }
     let options = eframe::NativeOptions {
         viewport,
+        renderer: eframe::Renderer::Wgpu,
+        wgpu_options: wgpu_options(),
         ..Default::default()
     };
     eframe::run_native(
@@ -167,4 +201,30 @@ fn main() {
             )
             .await;
     });
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use eframe::wgpu;
+
+    #[test]
+    fn the_device_request_asks_for_the_adapter_limits() {
+        // egui-wgpu asks for 8192; a Pi-class adapter allows only 4096.
+        let egui_default = wgpu::DeviceDescriptor {
+            required_limits: wgpu::Limits {
+                max_texture_dimension_2d: 8192,
+                ..wgpu::Limits::default()
+            },
+            ..Default::default()
+        };
+        let adapter = wgpu::Limits {
+            max_texture_dimension_2d: 4096,
+            ..wgpu::Limits::default()
+        };
+
+        let descriptor = super::limits_from_adapter(egui_default, adapter.clone());
+
+        assert_eq!(descriptor.required_limits, adapter);
+        assert_eq!(descriptor.required_limits.max_texture_dimension_2d, 4096);
+    }
 }

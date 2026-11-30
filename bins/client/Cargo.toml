@@ -21,7 +21,7 @@ workspace = true
 [dependencies]
 base64 = { workspace = true }
 chrono = { workspace = true }
-eframe = { workspace = true, features = ["persistence", "glow"] }
+eframe = { workspace = true, features = ["persistence", "glow", "wgpu"] }
 egui = { workspace = true }
 egui_extras = { workspace = true, features = ["image"] }
 poll-promise = { workspace = true }
