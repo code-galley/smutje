@@ -904,6 +904,56 @@ there was no aarch64 path in the client CI. The user confirmed the client runs
 on the **Pi via SSH (`uconsole`)**, not `piai`, and asked for **both** delivery
 routes. Two was decided; both are prepared.
 
+## 2026-12-01 — The glow fallback's unterminated-string root cause
+
+The `--glow` / `SMUTJE_USE_GLOW=1` native glow fallback (wgpu-over-EGL default,
+glow-on-GGLx second launch path) was wired into `bins/client/src/main.rs`. On
+launch it compiled with a cascade of 14 lexer errors (`prefix glow`, `prefix
+executor`, `unknown start of token: \`, `binary float literal`, `E0765 unterminated
+double quote string`, …), yet the committed baseline and the glow edits' bytes
+rendered clean. The cause was **one dropped byte**, not a bad string: the glow
+edit's `#[cfg(not(target_arch = "wasm32"))]` attribute at line 162 lost its
+closing quote byte `0x34` after `wasm32`, so `#[cfg(not(target_arch = "wasm32))]]`
+became `#[cfg(not(target_arch = "wasm32))` — an unterminated string literal.
+
+In the Rust lexer a `//` inside an open string eats the closing quote and the
+newline, and here the missing quote left `"wasm32` open straight through the
+glow helper. Its closing quote landed on line 168's `argument == "--glow"` quote,
+so rustc read `--glow` as a prefixed literal (`prefix glow`); every later quoted
+token (`--executor`, `smutje-panic`, the CSS `--glow`, `#0b0e10`, `1.5`, the
+test's `Some("1")`) was read as string content or a re-opened string, which is
+the whole cascade and the `E0765` at the file's end. The `--glow` line 168 was a
+red herring — byte-clean in isolation — because the fault opened upstream.
+
+**How it was found:** line-oriented scanners missed it (they do not track the
+`//`-inside-string trap, line-continuations, or raw-string hashes, and a
+cross-line CSS string fooled them). A true char-by-char state machine that models
+the `//` trap and tracks the string *currently open at EOF* pinned the open
+string to the line-10 attribute and, by comparing committed vs. current, showed
+the differential: every other `#[cfg(...)]` attribute had two quotes, only the
+glow one had one. A byte dump confirmed offset 31 was `)` (`0x41`) where the
+closing `"` (`0x34`) should have been.
+
+**How it was fixed:** the `edit` tool canonicalizes typographic variants and
+re-rendered the one-quote form as two quotes, so its `oldString`/`newString`
+pair kept collapsing to "identical". The fix was a direct byte replacement with
+Python (`open(...).read()` → mutate the line → `write`), which writes exact
+bytes with no normalization: line 162 went from 34 bytes / one quote to 35 bytes /
+two quotes. The whole workspace then compiled.
+
+**Gate:** `mbx fmt --all`, `mbx clippy --workspace --all-targets -- -D warnings`,
+`mbx test --workspace`, and the wasm32 check all pass. The client wasm builds
+through `trunk build --release` (target `wasm32-unknown-unknown`); the `bins/server`
+`build.rs` freshness gate — embeds `bins/client/dist` and panics when a bundle
+input is newer than `dist/index.html` — requires a `trunk build` after any client
+edit to un-stale the bundle, which is the designed refresh loop. Protocol is
+`smutje-protocol` (the crate is `crates/protocol`), wasm-safe, and its check passes.
+
+The glow fallback is native-only (`#[cfg(not(target_arch = "wasm32"))]`), so the
+browser build still compiles and the settings page keeps its "a browser cannot be
+an executor" line. Launch the `uconsole` aarch64 binary normally (wgpu-EGL); invoke
+`--glow` or `SMUTJE_USE_GLOW=1` only if the compositor denies EGL.
+
 **The decisive host facts (verified over SSH on `uconsole`):** it is a Raspberry
 Pi CM5 Lite running **X11 (`Xorg :1`), not Wayland** — so the wlEGL logic is
 X11/EGL, and `GL`-only still removes the Vulkan contention. Xorg holds
