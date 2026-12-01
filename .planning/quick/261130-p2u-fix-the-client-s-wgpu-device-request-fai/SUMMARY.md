@@ -120,3 +120,16 @@ Re-checked live on `uconsole` (Pi CM5, X11 `Xorg :1`):
 
 **Next (separate):** the app points at `http://127.0.0.1:8080` and shows "offline"
 because no server is running on the Pi — start/reach the server to go past login.
+
+## Correction (2026-12-01) — GL-only is wrong; use PRIMARY | GL
+
+`Backends::GL`-only renders on the Pi's `:1` (Mesa GLES) but gives macOS **zero**
+backends (`wgpu` has no usable GL without ANGLE). That empty instance makes
+`eframe::run_native` return `Wgpu(CreateSurfaceError(..FailedToCreateSurfaceForAnyBackend({})))`
+— the empty-map error reproduced by `mbx run -p smutje-client` on the dev Mac.
+The failing `mbx run` was the **Mac** build, not the Pi.
+
+Fix: `renderer_backends()` now returns `Backends::PRIMARY | Backends::GL`
+(Metal/Vulkan/D3D12 plus GL); the selector still prefers the GL adapter on the
+Pi, and Vulkan there is dead anyway, so `Device(Lost)` does not return. Test
+renamed to `the_instance_keeps_a_usable_backend_besides_gl`.

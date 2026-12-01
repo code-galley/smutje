@@ -3446,3 +3446,30 @@ measured facts:
 `DISPLAY=:1 mbx run -p smutje-client`). The client's default server is
 `http://127.0.0.1:8080`; with no server running there it shows "offline", which is
 expected and independent of the GPU fix.
+
+## 2026-12-01 — GL must never be the only wgpu backend (the macOS CreateSurfaceError)
+
+`Backends::GL`-only (Fix 3) works on the Pi's local `:1`, where Mesa provides
+GLES — but it is fatal wherever GL is unavailable. On macOS `wgpu` has **no
+usable GL backend without ANGLE**, so the instance has **zero** backends and
+`eframe::run_native` returns
+
+    Error: Wgpu(CreateSurfaceError(CreateSurfaceError { inner: Hal(
+      FailedToCreateSurfaceForAnyBackend({})) })
+
+— an **empty** map, because `instance_per_backend` is empty and `create_surface`
+never runs a single backend. Reproduced on the dev Mac (`mbx run` exits 1 with
+exactly this text); the Pi's `:1` path always rendered. So the `mbx run` that
+keeps failing is the **Mac** build, not the Pi.
+
+**The fix:** enumerate `Backends::PRIMARY | Backends::GL` — the platform primary
+backends (`PRIMARY` = Metal on Apple, Vulkan on Linux, D3D12 on Windows) plus GL
+— and let the adapter selector keep preferring the GL adapter (Fix 2). `PRIMARY`
+guarantees GL is never the *only* backend, so no platform ends up with an empty
+instance. On the Pi this stays safe: Vulkan is currently unusable there (a stale
+NVIDIA ICD with no drivers), and the selector prefers GL anyway, so the old
+Vulkan `Device(Lost)` does not return. The test
+`the_instance_keeps_a_usable_backend_besides_gl` asserts `GL ∈ backends`,
+`PRIMARY ∈ backends`, and `backends ≠ GL`.
+
+This supersedes the "keep `GL`-only is correct" sentence in the entry above.

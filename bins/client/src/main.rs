@@ -93,14 +93,14 @@ fn wgpu_options() -> eframe::egui_wgpu::WgpuConfiguration {
         setup.device_descriptor = std::sync::Arc::new(move |adapter| {
             limits_from_adapter(default_descriptor(adapter), adapter.limits())
         });
-        // Force the instance onto OpenGL ES via EGL (wlEGL) and desktop OpenGL via
-        // GLx, but exclude exclusive Vulkan (PRIMARY). On the Pi's V3D a PRIMARY
-        // adapter probes /dev/dri directly and the wlroots compositor (which holds
-        // renderD128 as master) evicts it with Device(Lost) — even after we select
-        // the EGL adapter, because the instance still probes Vulkan first. GLES-only
-        // makes the instance enumerate only EGL, which presents through the injected
-        // display handle, so there is one uncontended device. The display handle is
-        // left None so eframe injects it at creation time (see below).
+        // Keep the platform primary backends (Metal on Apple, Vulkan on Linux, D3D12
+        // on Windows) plus GL, then prefer the GL adapter below. GL-only is wrong: on
+        // macOS without ANGLE wgpu has no usable GL backend, so the instance ends up
+        // with zero backends and create_surface fails with an empty
+        // FailedToCreateSurfaceForAnyBackend. On the Pi the GL adapter is still
+        // preferred, and Vulkan is unusable there anyway (a stale NVIDIA ICD with no
+        // drivers), so keeping PRIMARY cannot reintroduce the old Vulkan
+        // Device(Lost). The display handle is left None so eframe injects it.
         setup.instance_descriptor.backends = renderer_backends();
         // The Pi's Vulkan driver is effectively exclusive: one app holds the
         // V3D device and a second request_device is rejected with
@@ -132,14 +132,15 @@ fn choose_adapter(adapters: &[eframe::wgpu::AdapterInfo], fallback: usize) -> us
 
 /// The wgpu backends the instance enumerates on native.
 ///
-/// `GL` is OpenGL (GLx on X11) and OpenGL ES (EGL / wlEGL on Wayland); it is the
-/// only GL-family backend available in this wgpu. We never enable exclusive
-/// Vulkan (`PRIMARY`) — a V3D Pi probes `/dev/dri` directly and the compositor
-/// evicts the device, so the instance must exclude it before the
-/// adapter-selection step even runs.
+/// The platform's primary backends (`Backends::PRIMARY`: Metal on Apple, Vulkan
+/// on Linux, D3D12 on Windows) **plus** the GL family. GL must never be the only
+/// backend: `wgpu` has no usable GL backend on macOS without ANGLE, so a GL-only
+/// instance has zero backends and `create_surface` fails with an empty
+/// `FailedToCreateSurfaceForAnyBackend` map. The GL adapter is still preferred by
+/// the selector where one exists (the Pi).
 #[cfg(not(target_arch = "wasm32"))]
 fn renderer_backends() -> eframe::wgpu::Backends {
-    eframe::wgpu::Backends::GL
+    eframe::wgpu::Backends::PRIMARY | eframe::wgpu::Backends::GL
 }
 
 /// The renderer the native client draws with.
@@ -338,15 +339,22 @@ mod tests {
     }
 
     #[test]
-    fn the_instance_exclusively_uses_egl_not_vulkan() {
-        // The instance enumerates exactly the composited `GL` backend (EGL / wlEGL
-        // on Wayland, GLx on X11) — never exclusive Vulkan (`PRIMARY`), which
-        // probes `/dev/dri` directly and triggers a compositor eviction.
+    fn the_instance_keeps_a_usable_backend_besides_gl() {
+        // GL must never be the only backend: wgpu has no usable GL backend on
+        // macOS without ANGLE, so a GL-only instance has zero backends and
+        // create_surface fails with an empty FailedToCreateSurfaceForAnyBackend.
+        // Enumerate the platform primary backends plus GL, and let the selector
+        // prefer the GL adapter where one exists (the Pi).
         let backends = super::renderer_backends();
-        assert_eq!(
+        assert!(backends.contains(eframe::wgpu::Backends::GL));
+        assert!(
+            backends.contains(eframe::wgpu::Backends::PRIMARY),
+            "PRIMARY keeps Metal/Vulkan/D3D12 available so GL is never the only backend"
+        );
+        assert_ne!(
             backends,
             eframe::wgpu::Backends::GL,
-            "the instance must exclude exclusive Vulkan on the Pi's V3D"
+            "a GL-only instance has no backends on macOS (no ANGLE) and surfaces fail"
         );
     }
 
