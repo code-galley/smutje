@@ -174,8 +174,85 @@ fn renderer_mode_with<I: IntoIterator<Item = String>>(
     }
 }
 
+/// Pick a local X display (`:N`) from the socket names in `/tmp/.X11-unix`,
+/// preferring the lowest number (`:0` on a desktop, `:1` on the uConsole). Names
+/// that do not look like `X<digits>` are ignored. Pure, so it is unit-tested on
+/// every native target rather than only on Linux.
+#[cfg(all(not(target_arch = "wasm32"), any(test, target_os = "linux")))]
+fn preferred_x_display<'a, I: IntoIterator<Item = &'a str>>(sockets: I) -> Option<String> {
+    let mut best: Option<u32> = None;
+    for name in sockets {
+        let Some(digits) = name.strip_prefix('X') else {
+            continue;
+        };
+        let Ok(number) = digits.parse::<u32>() else {
+            continue;
+        };
+        best = Some(best.map_or(number, |current| current.min(number)));
+    }
+    best.map(|number| format!(":{number}"))
+}
+
+/// The local X display to fall back to when nothing is selected, read from the
+/// X server sockets under `/tmp/.X11-unix`. Linux only — that is where the bare
+/// uConsole/Xorg runs the client with no `DISPLAY` in an SSH session.
+#[cfg(all(target_os = "linux", not(target_arch = "wasm32")))]
+fn local_x_display() -> Option<String> {
+    let entries = std::fs::read_dir("/tmp/.X11-unix").ok()?;
+    let names: Vec<String> = entries
+        .filter_map(|entry| entry.ok())
+        .filter_map(|entry| entry.file_name().into_string().ok())
+        .collect();
+    preferred_x_display(names.iter().map(String::as_str))
+}
+
+/// Re-exec the client against the machine's own X server when no display is
+/// selected, so `mbx run`/`cargo run` from any shell — or a service — lands on
+/// the local `:N` instead of failing in winit with "neither WAYLAND_DISPLAY nor
+/// DISPLAY is set".
+///
+/// `std::env::set_var` is unsafe in edition 2024 and the crate forbids unsafe
+/// code, so the display is injected by re-executing `current_exe()` with
+/// `DISPLAY` set; the process then exits with the child's status. An explicit
+/// `DISPLAY`/`WAYLAND_DISPLAY`, the headless `--executor`, or an unset local
+/// display are all left untouched.
+#[cfg(all(target_os = "linux", not(target_arch = "wasm32")))]
+fn ensure_display() {
+    if std::env::var_os("DISPLAY").is_some() || std::env::var_os("WAYLAND_DISPLAY").is_some() {
+        return;
+    }
+    if std::env::args().any(|argument| argument == "--executor") {
+        return;
+    }
+    // Guard against any re-exec loop should the environment fail to apply.
+    if std::env::var_os("SMUTJE_DISPLAY_RESOLVED").is_some() {
+        return;
+    }
+    let Some(display) = local_x_display() else {
+        return;
+    };
+    let Ok(executable) = std::env::current_exe() else {
+        return;
+    };
+    eprintln!("smutje-client: no DISPLAY set; launching on {display}");
+    if let Ok(status) = std::process::Command::new(executable)
+        .env("DISPLAY", &display)
+        .env("SMUTJE_DISPLAY_RESOLVED", "1")
+        .args(std::env::args_os().skip(1))
+        .status()
+    {
+        std::process::exit(status.code().unwrap_or(1));
+    }
+    // If the re-exec could not start, fall through to the normal path so the
+    // real error is reported rather than silently swallowed.
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 fn main() -> eframe::Result {
+    // With no display selected (an SSH session on the uConsole), re-exec onto
+    // the local X server so the window still appears instead of winit failing.
+    #[cfg(target_os = "linux")]
+    ensure_display();
     // `--executor` runs the same executor role the settings switch starts,
     // without the window, so a headless machine can serve sessions.
     if std::env::args()
@@ -382,5 +459,16 @@ mod tests {
         // An env value of "1" selects glow even without the flag.
         let with_env = super::renderer_mode_with(live_args, Some("1"));
         assert_eq!(with_env, eframe::Renderer::Glow);
+    }
+
+    #[test]
+    fn the_fallback_display_is_the_lowest_local_x_socket() {
+        use super::preferred_x_display;
+        assert_eq!(preferred_x_display(["X1"]), Some(":1".to_string()));
+        assert_eq!(preferred_x_display(["X1", "X0"]), Some(":0".to_string()));
+        assert_eq!(preferred_x_display(["X10", "X2"]), Some(":2".to_string()));
+        // Non-display entries and malformed names are ignored.
+        assert_eq!(preferred_x_display(["Xjunk", ".X11-unix", "X"]), None);
+        assert_eq!(preferred_x_display(std::iter::empty()), None);
     }
 }
