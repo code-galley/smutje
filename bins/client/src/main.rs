@@ -142,6 +142,37 @@ fn renderer_backends() -> eframe::wgpu::Backends {
     eframe::wgpu::Backends::GL
 }
 
+/// The renderer the native client draws with.
+///
+/// wgpu over EGL (the composited `GL` path) is the default. A `--glow` argv
+/// flag or `SMUTJE_USE_GLOW=1` env switches to native glow (direct OpenGL) as a
+/// fallback so a denied GPU still paints: if the compositor *also* drops the
+/// EGL device, glow on the same render node via GLx is the second launch path.
+#[cfg(not(target_arch = "wasm32"))]
+fn renderer_mode() -> eframe::Renderer {
+    renderer_mode_with(
+        std::env::args(),
+        std::env::var("SMUTJE_USE_GLOW").ok().as_deref(),
+    )
+}
+
+/// The pure, testable core of [`renderer_mode`]: `--glow` in the argv or
+/// `low_env == "1"` selects glow, otherwise wgpu. Kept separate so the env and
+/// argv reads are injected during tests rather than polluting the live ones.
+#[cfg(not(target_arch = "wasm32"))]
+fn renderer_mode_with<I: IntoIterator<Item = String>>(
+    args: I,
+    low_env: Option<&str>,
+) -> eframe::Renderer {
+    let args: Vec<String> = args.into_iter().collect();
+    let fallback = args.iter().any(|argument| argument == "--glow") || low_env == Some("1");
+    if fallback {
+        eframe::Renderer::Glow
+    } else {
+        eframe::Renderer::Wgpu
+    }
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 fn main() -> eframe::Result {
     // `--executor` runs the same executor role the settings switch starts,
@@ -166,7 +197,7 @@ fn main() -> eframe::Result {
     }
     let options = eframe::NativeOptions {
         viewport,
-        renderer: eframe::Renderer::Wgpu,
+        renderer: renderer_mode(),
         wgpu_options: wgpu_options(),
         ..Default::default()
     };
@@ -317,5 +348,31 @@ mod tests {
             eframe::wgpu::Backends::GL,
             "the instance must exclude exclusive Vulkan on the Pi's V3D"
         );
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn the_native_switches_to_glow_on_request() {
+        // The default is wgpu over EGL; a `--glow` flag or `SMUTJE_USE_GLOW=1` env
+        // falls back to native glow so a denied GPU still paints.
+        let live_args: Vec<String> = std::env::args().collect();
+        // On this test process there is no `--glow` and the env is unset.
+        assert_eq!(
+            super::renderer_mode_with(std::iter::empty::<String>(), None),
+            eframe::Renderer::Wgpu
+        );
+        assert_eq!(
+            super::renderer_mode_with(live_args.clone(), None),
+            eframe::Renderer::Wgpu
+        );
+        // A `--glow` argv flag selects glow.
+        let with_flag = super::renderer_mode_with(
+            ["--glow".to_string()].into_iter().chain(live_args.clone()),
+            None,
+        );
+        assert_eq!(with_flag, eframe::Renderer::Glow);
+        // An env value of "1" selects glow even without the flag.
+        let with_env = super::renderer_mode_with(live_args, Some("1"));
+        assert_eq!(with_env, eframe::Renderer::Glow);
     }
 }
