@@ -86,12 +86,37 @@ fn limits_from_adapter(
 fn wgpu_options() -> eframe::egui_wgpu::WgpuConfiguration {
     let mut configuration = eframe::egui_wgpu::WgpuConfiguration::default();
     if let eframe::egui_wgpu::WgpuSetup::CreateNew(setup) = &mut configuration.wgpu_setup {
+        // The device request follows the selected adapter's own limits (see
+        // limits_from_adapter), so a 4096-capable Pi never fails with
+        // LimitsExceeded again.
         let default_descriptor = std::sync::Arc::clone(&setup.device_descriptor);
         setup.device_descriptor = std::sync::Arc::new(move |adapter| {
             limits_from_adapter(default_descriptor(adapter), adapter.limits())
         });
+        // The Pi's Vulkan driver is effectively exclusive: one app holds the
+        // V3D device and a second request_device is rejected with
+        // Device(Lost). The OpenGL/EGL adapter uses shared contexts instead,
+        // so coexistence there is far safer than a direct Vulkan collision.
+        // Prefer it; fall back to the first adapter where GL is absent.
+        if setup.native_adapter_selector.is_none() {
+            setup.native_adapter_selector = Some(std::sync::Arc::new(|adapters, _| {
+                let info: Vec<_> = adapters
+                    .iter()
+                    .map(|adapter| adapter.get_info())
+                    .collect();
+                let pick = choose_adapter(&info, 0);
+                adapters.get(pick).cloned().or_else(|| adapters.first().cloned()).ok_or_else(|| {
+                    "no wgpu adapter found".to_string()
+                })
+            }));
+        }
     }
     configuration
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn choose_adapter(adapters: &[eframe::wgpu::AdapterInfo], fallback: usize) -> usize {
+    adapters.iter().position(|info| info.backend == eframe::wgpu::Backend::Gl).unwrap_or(fallback)
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -226,5 +251,32 @@ mod tests {
 
         assert_eq!(descriptor.required_limits, adapter);
         assert_eq!(descriptor.required_limits.max_texture_dimension_2d, 4096);
+    }
+
+    #[test]
+    fn the_client_prefers_the_egl_adapter_over_exclusive_vulkan() {
+        // Vulkan holds the Pi's device exclusively; a GL/EGL adapter shares it.
+        let vulkan = wgpu::AdapterInfo {
+            name: "Vulkan".into(),
+            vendor: 0,
+            device: 0,
+            device_type: wgpu::DeviceType::IntegratedGpu,
+            device_pci_bus_id: "0000:00:00.0".into(),
+            driver: "mesa".into(),
+            driver_info: "mesa".into(),
+            backend: wgpu::Backend::Vulkan,
+            subgroup_min_size: 32,
+            subgroup_max_size: 32,
+            transient_saves_memory: Some(false),
+            limit_bucket: None,
+        };
+        let egl = wgpu::AdapterInfo {
+            backend: wgpu::Backend::Gl,
+            ..vulkan.clone()
+        };
+
+        // GL present -> choose it (index 1); absent -> fall back to index 0.
+        assert_eq!(super::choose_adapter(&[vulkan.clone(), egl.clone()], 0), 1);
+        assert_eq!(super::choose_adapter(&[vulkan.clone(), vulkan.clone()], 0), 0);
     }
 }
