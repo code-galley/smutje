@@ -3410,3 +3410,39 @@ affected when built on nightly with `avx512ifma`/`avx512vl` (or
 - **Remove the ignore when `ed25519-dalek` 3 lands.** That upgrade (and its
   rand_core/verifying-key changes) should delete the entry in the same commit
   that removes the last `curve25519-dalek` 4.x dependency.
+
+## 2026-12-01 — Verified on the Pi: the GL-only client renders; Vulkan is dead
+
+The wgpu work was finally checked against the live `uconsole` (Pi CM5, X11
+`Xorg :1`, `/dev/dri/renderD128`). Several earlier assumptions were wrong; the
+measured facts:
+
+- **The Mesa GL/EGL/Vulkan libraries are all installed** — `libEGL.so.1`,
+  `libEGL_mesa`, `libGLESv2`, `libGL`, `libGLX_mesa`, `libgbm`, `libvulkan`. The
+  "verify the Mesa GL/EGL runtime libs are present" doubt recorded earlier is
+  resolved: they are present.
+- **Vulkan cannot initialise on this image.** `/usr/share/vulkan/icd.d/` holds
+  only `nvidia_icd.json`, which loads `libnvidia-rmapi-tegra.so…` (absent), so
+  `vkCreateInstance` reports "Found no drivers!" and `vulkaninfo` cannot create
+  an instance. `PRIMARY` (Vulkan) is unusable, so the original `Device(Lost)` was
+  a dead end — nothing to route around, and nothing to restore by re-enabling
+  `PRIMARY`.
+- **The GL-only client renders.** Both the aarch64 release binary and the
+  `mbx run` dev binary start on `DISPLAY=:1`, print the font audit, and stay
+  alive; an `ffmpeg` `x11grab` screenshot of `:1` shows the Smutje window painted
+  (logo, server field, offline banner). `Device(Lost)` is gone because the `GL`
+  path never touches Vulkan.
+- **The reported `CreateSurfaceError({})` is not the local `:1` path.** With no
+  display at all, eframe returns `WinitEventLoop(... "neither WAYLAND_DISPLAY nor
+  WAYLAND_SOCKET nor DISPLAY is set")` — a different error. `FailedToCreate
+  SurfaceForAnyBackend({})` with an **empty** map means `instance_per_backend`
+  was empty (the init loop never ran): the GLES/EGL HAL `Instance::init` failed
+  wholesale. That happens only where winit finds a display but EGL cannot open a
+  hardware context (X11-forwarding, VNC/xrdp, a container without DRI). On the
+  Pi's own `:1` EGL does init, so the client runs.
+
+**Launch it on the Pi's X display, not a forwarded/remote one:**
+`DISPLAY=:1 ./target/aarch64-unknown-linux-gnu/release/smutje-client` (or
+`DISPLAY=:1 mbx run -p smutje-client`). The client's default server is
+`http://127.0.0.1:8080`; with no server running there it shows "offline", which is
+expected and independent of the GPU fix.

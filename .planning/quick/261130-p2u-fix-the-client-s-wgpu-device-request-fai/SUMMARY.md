@@ -96,3 +96,27 @@ denies the EGL device now, fall back to native `glow`.
 - **AT Proto PLC route for `caos.sys-tem.xyz`**: re-create the account against
   `https://plc.directory`, or expose the private PLC on a trusted hostname so
   `did_resolver_url` can be set. (Separate from the wgpu work.)
+
+## Verified resolution (2026-12-01) — the client renders on the Pi
+
+Re-checked live on `uconsole` (Pi CM5, X11 `Xorg :1`):
+
+- **Mesa GL/EGL/Vulkan libs are all installed** (`libEGL`, `libGLESv2`, `libGL`,
+  `libGLX_mesa`, `libgbm`, `libvulkan`) — the "verify the libs" doubt is closed.
+- **Vulkan is dead here:** the only ICD is a stale NVIDIA Tegra JSON
+  (`nvidia_icd.json` → missing `libnvidia-rmapi-tegra`), so `vkCreateInstance`
+  finds no drivers. `PRIMARY`/Vulkan is unusable, so keeping `GL`-only is correct,
+  not a workaround to undo.
+- **Both binaries render on `DISPLAY=:1`:** the aarch64 release build and the
+  `mbx run` dev build start, print the font audit, and stay alive; an
+  `ffmpeg x11grab` screenshot shows the painted Smutje window. The old
+  `Device(Lost)` does not recur — the `GL` path never probes Vulkan.
+- **The reported `CreateSurfaceError({})` is a non-local display, not `:1`.** No
+  display at all gives a `WinitEventLoop(... DISPLAY is set ...)` error; the
+  empty-map surface error means the GLES/EGL HAL failed to init entirely, i.e.
+  winit found a display but EGL had no hardware context (X-forward/VNC/xrdp/
+  container). Launch on the Pi's own display: `DISPLAY=:1 smutje-client`
+  (or `DISPLAY=:1 mbx run -p smutje-client`).
+
+**Next (separate):** the app points at `http://127.0.0.1:8080` and shows "offline"
+because no server is running on the Pi — start/reach the server to go past login.
