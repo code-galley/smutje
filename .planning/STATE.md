@@ -144,6 +144,7 @@ None yet.
 | # | Description | Date | Commit | Directory |
 |---|-------------|------|--------|-----------|
 | 261130-p2u | Ask the GPU for its own wgpu limits (Pi `max_texture_dimension_2d` 8192 vs 4096) | 2026-11-30 | d3119b6 | [261130-p2u-fix-the-client-s-wgpu-device-request-fai](./quick/261130-p2u-fix-the-client-s-wgpu-device-request-fai/) |
+| 261201-p2u | Route through composited EGL (wlEGL), excluding exclusive Vulkan (Pi `Core(Device(Lost))`) | 2026-12-01 | 45544d0 | [261130-p2u-fix-the-client-s-wgpu-device-request-fai](./quick/261130-p2u-fix-the-client-s-wgpu-device-request-fai/) |
 
 ## Deferred Items
 
