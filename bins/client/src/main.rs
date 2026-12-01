@@ -93,6 +93,15 @@ fn wgpu_options() -> eframe::egui_wgpu::WgpuConfiguration {
         setup.device_descriptor = std::sync::Arc::new(move |adapter| {
             limits_from_adapter(default_descriptor(adapter), adapter.limits())
         });
+        // Force the instance onto OpenGL ES via EGL (wlEGL) and desktop OpenGL via
+        // GLx, but exclude exclusive Vulkan (PRIMARY). On the Pi's V3D a PRIMARY
+        // adapter probes /dev/dri directly and the wlroots compositor (which holds
+        // renderD128 as master) evicts it with Device(Lost) — even after we select
+        // the EGL adapter, because the instance still probes Vulkan first. GLES-only
+        // makes the instance enumerate only EGL, which presents through the injected
+        // display handle, so there is one uncontended device. The display handle is
+        // left None so eframe injects it at creation time (see below).
+        setup.instance_descriptor.backends = renderer_backends();
         // The Pi's Vulkan driver is effectively exclusive: one app holds the
         // V3D device and a second request_device is rejected with
         // Device(Lost). The OpenGL/EGL adapter uses shared contexts instead,
@@ -100,14 +109,13 @@ fn wgpu_options() -> eframe::egui_wgpu::WgpuConfiguration {
         // Prefer it; fall back to the first adapter where GL is absent.
         if setup.native_adapter_selector.is_none() {
             setup.native_adapter_selector = Some(std::sync::Arc::new(|adapters, _| {
-                let info: Vec<_> = adapters
-                    .iter()
-                    .map(|adapter| adapter.get_info())
-                    .collect();
+                let info: Vec<_> = adapters.iter().map(|adapter| adapter.get_info()).collect();
                 let pick = choose_adapter(&info, 0);
-                adapters.get(pick).cloned().or_else(|| adapters.first().cloned()).ok_or_else(|| {
-                    "no wgpu adapter found".to_string()
-                })
+                adapters
+                    .get(pick)
+                    .cloned()
+                    .or_else(|| adapters.first().cloned())
+                    .ok_or_else(|| "no wgpu adapter found".to_string())
             }));
         }
     }
@@ -116,7 +124,22 @@ fn wgpu_options() -> eframe::egui_wgpu::WgpuConfiguration {
 
 #[cfg(not(target_arch = "wasm32"))]
 fn choose_adapter(adapters: &[eframe::wgpu::AdapterInfo], fallback: usize) -> usize {
-    adapters.iter().position(|info| info.backend == eframe::wgpu::Backend::Gl).unwrap_or(fallback)
+    adapters
+        .iter()
+        .position(|info| info.backend == eframe::wgpu::Backend::Gl)
+        .unwrap_or(fallback)
+}
+
+/// The wgpu backends the instance enumerates on native.
+///
+/// `GL` is OpenGL (GLx on X11) and OpenGL ES (EGL / wlEGL on Wayland); it is the
+/// only GL-family backend available in this wgpu. We never enable exclusive
+/// Vulkan (`PRIMARY`) — a V3D Pi probes `/dev/dri` directly and the compositor
+/// evicts the device, so the instance must exclude it before the
+/// adapter-selection step even runs.
+#[cfg(not(target_arch = "wasm32"))]
+fn renderer_backends() -> eframe::wgpu::Backends {
+    eframe::wgpu::Backends::GL
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -277,6 +300,22 @@ mod tests {
 
         // GL present -> choose it (index 1); absent -> fall back to index 0.
         assert_eq!(super::choose_adapter(&[vulkan.clone(), egl.clone()], 0), 1);
-        assert_eq!(super::choose_adapter(&[vulkan.clone(), vulkan.clone()], 0), 0);
+        assert_eq!(
+            super::choose_adapter(&[vulkan.clone(), vulkan.clone()], 0),
+            0
+        );
+    }
+
+    #[test]
+    fn the_instance_exclusively_uses_egl_not_vulkan() {
+        // The instance enumerates exactly the composited `GL` backend (EGL / wlEGL
+        // on Wayland, GLx on X11) — never exclusive Vulkan (`PRIMARY`), which
+        // probes `/dev/dri` directly and triggers a compositor eviction.
+        let backends = super::renderer_backends();
+        assert_eq!(
+            backends,
+            eframe::wgpu::Backends::GL,
+            "the instance must exclude exclusive Vulkan on the Pi's V3D"
+        );
     }
 }

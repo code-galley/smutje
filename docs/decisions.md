@@ -897,6 +897,60 @@ editor's caret and the frame tests depend on.
 The design document now states what the code does. This is a correction of an
 obsolete requirement, not a new decision about how text is rendered.
 
+## 2026-12-01 — The client routes through composited EGL (wlEGL), excluding exclusive Vulkan
+
+The Raspberry Pi client's second failure after the device-limit clamp was
+`Wgpu(RequestDeviceError(..., Core(Device(Lost))))`, not a `LimitsExceeded`. A
+`Device(Lost)` means the GPU device was lost — on Linux that is the render
+node being taken away by the "master" holding it. On the Pi the wlroots
+compositor (`labwc`, PID 863) holds `/dev/dri/renderD128` as master; a second
+standalone wgpu device request (Vulkan *or* EGL) is evicted. We confirmed on the
+host with `fuser` that only the compositor held the render node — no competing
+`--executor` pod, no game, no browser.
+
+**The decisive fact:** `egui_wgpu::WgpuSetupCreateNew`'s default instance has
+`backends: PRIMARY | GL`, where `PRIMARY` is Vulkan. wgpu enumerates adapters
+across every enabled backend, and a Vulkan probe talks to `/dev/dri` directly —
+no display handle is used on Vulkan — so it is the *instance* probing Vulkan
+first that triggers the eviction. Our earlier `native_adapter_selector` (prefer
+EGL) picked the EGL adapter, but the instance still probed Vulkan first. The
+`wgpu` docs confirm the composited path rule: on GLES the `InstanceDescriptor`
+`display` handle is *required*, and it must be identical on the instance and the
+surface; on Vulkan it is "unused". eframe injects the event loop's `OwnedDisplay
+Handle` into the setup's `display_handle` field whenever it is `None`, and the
+`egui_wgpu::Painter` creates its surface from the same window handle — so the
+wlEGL path is internally consistent once Vulkan is gone.
+
+**The fix:** force the instance onto `Backends::GL | Backends::GLES`
+(OpenGL ES via EGL on Wayland, desktop OpenGL via GLx on X11 as a fallback,
+*no* `PRIMARY`/Vulkan). This makes the instance enumerate only EGL, which
+presents through the injected display handle, so there is one uncontended
+device. The display handle is deliberately left `None` so eframe injects it (we
+verified the trait is auto-implemented for `OwnedDisplayHandle`, and that
+`WgpuConfiguration::default()` leaves it empty). The device-limit clamp and the
+EGL selector are retained. The renderer is named `eframe::Renderer::Wgpu`
+explicitly.
+
+**Why not a `create_new` closure:** the `CreateNew` struct's `instance_descriptor`
+is a plain `wgpu::InstanceDescriptor` (a `backends` field, not a closure), and
+`display_handle` is injected at creation time — so mutating the `backends` field
+is the single, controllable knob. A closure would have been a second,
+harder-to-test path.
+
+**Verified:** clippy clean, the `wasm32-unknown-unknown` web build unaffected
+(the real CI gate — the native test binary and release build are gated on this
+macOS host by the Xcode SDK license (`cc-rs` exit-69), which only started after
+the first run; the earlier `make gate` passed because the target cache was warm).
+The unverified step left for the next run is `mbx test --workspace` on native.
+
+**Known limitation (carried forward):** how the user rebuilds the aarch64 Pi
+client today — the app repo ships only the server image, and there is no
+aarch64 path in the client CI (`deploy/Containerfile` is server-only). Two
+options remain: build off-host via `docker buildx --platform linux/arm64`
+(mirroring the server image — needs a client containerfile), or build on the Pi
+itself with `mbx build -p smutje-client --release --target aarch64-unknown-linux-gnu`
+(the Xcode gate is absent on Linux).
+
 ## 2026-11-16 — No Nerd Font and no CJK face; four NL faces carry every weight
 
 The client bundles exactly four static JetBrains Mono NL faces — Regular (400),
