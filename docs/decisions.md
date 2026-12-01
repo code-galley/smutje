@@ -897,6 +897,52 @@ editor's caret and the frame tests depend on.
 The design document now states what the code does. This is a correction of an
 obsolete requirement, not a new decision about how text is rendered.
 
+## 2026-12-01 — Two ways to get the fixed client to the Pi (Pi-build + buildx)
+
+The app repo ships only the server image (`deploy/Containerfile` is server-only);
+there was no aarch64 path in the client CI. The user confirmed the client runs
+on the **Pi via SSH (`uconsole`)**, not `piai`, and asked for **both** delivery
+routes. Two was decided; both are prepared.
+
+**The decisive host facts (verified over SSH on `uconsole`):** it is a Raspberry
+Pi CM5 Lite running **X11 (`Xorg :1`), not Wayland** — so the wlEGL logic is
+X11/EGL, and `GL`-only still removes the Vulkan contention. Xorg holds
+`renderD128` as master with kitty as an EGL/GL helper (no competing executor).
+The `aarch64-unknown-linux-gnu` target is **installed** and the `target/` dir is
+a **71G warm cache** with **336G disk** — the Pi-build is fast and incremental,
+and there is no Xcode SDK-license gate on Linux (unlike the macOS host, where
+`cc-rs` exit-69 blocks the native test/release).
+
+**Route A — Pi-build (native glibc to match the Pi):** `mbx build -p smutje-client
+--release --target aarch64-unknown-linux-gnu` on `uconsole`. `mbx` is installed
+there; the target is already added; the warm cache makes it quick. This builds
+the `GL`-only client (Fix 1 clamp + Fix 2 EGL selector + Fix 3 backend
+exclusion, all on `origin/main`) directly on the Pi, so no Xcode gate.
+
+**Route B — off-host buildx (`deploy/Containerfile.client`):** mirrors the server
+image. `rust:1.95-slim-trixie` builder with `build-essential perl` (+ a
+`gcc-aarch64-linux-gnu` safety net so glibc arm64 cross-links work on an x86
+qemu host), `rustup target add` for `aarch64-unknown-linux-gnu` and `wasm32`,
+trunk builds the web bundle (`bins/client/dist`) for the server's `build.rs` +
+the web path, then `cargo build --release --locked -p smutje-client --target
+aarch64-unknown-linux-gnu`. A trixie-slim runtime stage installs the display
+stack (Mesa `libegl1/libgl1/libgles2`, Wayland/X11 `libxkbcommon0`, fonts) and
+ships the native binary + web bundle, run as the fixed `10001` uid. `docker
+buildx build --platform linux/arm64 -f deploy/Containerfile.client .` is the
+command.
+
+**Why not just one route:** the Pi-build is the faithful glibc binary with no
+gate, but it depends on the Pi's time and disk; the buildx Containerfile lets
+the Mac/CI build without touching the Pi. Both are prepared; the user chose both.
+The container's entrypoint runs the client *on a display host* (it is not
+served), so the container only *produces* the binaries — the Pi runs them.
+
+**Carried forward:** the exact client CLI arg/schema for the connection target
+(`SMUTJE_SERVER_URL`) is unverified in code; the container passes it as an arg at
+launch. And the Pi's `libEGL`/`libGL` soname was not confirmed by `ldconfig`
+(grep only matched xkbcommon/wayland) — verify the Mesa GL/EGL runtime libs are
+installed before launch.
+
 ## 2026-12-01 — The client routes through composited EGL (wlEGL), excluding exclusive Vulkan
 
 The Raspberry Pi client's second failure after the device-limit clamp was

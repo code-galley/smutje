@@ -74,9 +74,22 @@ rebuild that had only the clamp. Two options:
 - **Build on the Pi** with `mbx build -p smutje-client --release --target
   aarch64-unknown-linux-gnu` (the Xcode gate is absent on Linux).
 
-Tell the user which and prep it. On the Pi: launch and confirm no more
-`Device(Lost)`; if the compositor *also* denies the EGL device now, fall back to
-native `glow`.
+**Both routes are prepared (2026-12-01); the user chose both:**
+
+- **Route A — Pi-build (native glibc, no gate):** `mbx build -p smutje-client
+  --release --target aarch64-unknown-linux-gnu` on `uconsole`. The `aarch64`
+  target is already installed there, the `target/` dir is a 71G warm cache, and
+  the Pi (X11, not Wayland) has no Xcode gate. Faithful to the Pi's libc.
+- **Route B — off-host buildx:** `deploy/Containerfile.client` — mirrors the
+  server image. `docker buildx build --platform linux/arm64 -f
+  deploy/Containerfile.client .` produces the native arm64 binary + the web
+  bundle; a trixie-slim runtime stage installs the display stack (Mesa
+  `libegl1/libgl1/libgles2` + Wayland/X11 libs) and runs the client on a display
+  host. `gcc-aarch64-linux-gnu` is a safety net for glibc cross on an x86 qemu
+  host.
+
+On the Pi: launch and confirm no more `Device(Lost)`; if the compositor *also*
+denies the EGL device now, fall back to native `glow`.
 
 ## Also still open
 
