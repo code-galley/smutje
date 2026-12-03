@@ -472,6 +472,10 @@ impl JjRepo {
     ) -> Result<(ChangeInfo, Vec<Conflict>), SyncError> {
         self.jj(&["status"]).await?;
         self.jj(&["describe", "-m", message]).await?;
+        // Author the checkpoint as the service identity. jj 0.42+ refuses to
+        // push commits with no author, and working-copy commits created before
+        // the JJ_USER/JJ_EMAIL identity existed carry none.
+        self.jj(&["metaedit", "-r", "@", "--update-author"]).await?;
         let change = self.change_info("@").await?;
         let conflicts = self.conflicts().await?;
 
@@ -610,10 +614,17 @@ async fn run_command_with_auth(
     let args_display = display_args(args);
 
     let mut command = Command::new(program);
+    // Give jj a stable author/committer identity. jj 0.42+ validates pushed
+    // commits and refuses ones without an author; git ignores these variables.
+    let jj_user = std::env::var("SMUTJE_JJ_USER").unwrap_or_else(|_| "Smutje Executor".to_string());
+    let jj_email =
+        std::env::var("SMUTJE_JJ_EMAIL").unwrap_or_else(|_| "executor@smutje.invalid".to_string());
     command
         .args(args)
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("NO_COLOR", "1")
+        .env("JJ_USER", &jj_user)
+        .env("JJ_EMAIL", &jj_email)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
