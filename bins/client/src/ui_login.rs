@@ -506,39 +506,8 @@ impl ClientApp {
             error_banner(ui, &colors, message);
         }
 
-        ui.add_space(space::P8);
-        primitives::section_label(ui, "Access token", &colors);
-        ui.add(
-            TextEdit::singleline(&mut self.login.token_input)
-                .desired_width(f32::INFINITY)
-                .font(TextStyle::Monospace)
-                .password(!self.login.show_token)
-                .hint_text("paste a device or development token"),
-        );
-        ui.checkbox(&mut self.login.show_token, "Show token");
-        hint(
-            ui,
-            "The token is stored only in this device's local storage.",
-            &colors,
-        );
-
-        ui.add_space(space::P12);
-        ui.horizontal(|ui| {
-            let can_connect = !self.login.token_input.trim().is_empty() && !self.login.busy;
-            if ui
-                .add_enabled(can_connect, primary_button("Connect", &colors))
-                .clicked()
-            {
-                self.submit_token();
-            }
-            if ui.button("Test connection").clicked() {
-                self.check_health();
-            }
-            if self.login.busy {
-                ui.spinner();
-            }
-        });
-
+        // Errors and notices from any sign-in method are shown above the actions,
+        // so they are visible whether or not the token section is expanded.
         if let Some(error) = &self.login.error {
             ui.add_space(space::P8);
             error_banner(ui, &colors, error);
@@ -549,13 +518,64 @@ impl ClientApp {
         }
 
         ui.add_space(space::P12);
-        ui.separator();
-        ui.add_space(space::P4);
-        primitives::section_label(ui, "Or sign in", &colors);
 
+        // Sign in. AT Protocol is the standard path; OIDC providers are the other
+        // interactive options and the access token is a collapsed fallback.
         let providers = self.login.providers.clone();
-        let mut oidc: Option<String> = None;
         let mut atproto = false;
+        for provider in &providers {
+            if provider.kind == "atproto" {
+                atproto = true;
+            }
+        }
+
+        if atproto {
+            primitives::section_label(ui, "Sign in", &colors);
+            let mut submit = false;
+            if narrow {
+                let handle = ui.add(
+                    TextEdit::singleline(&mut self.login.at_handle)
+                        .desired_width(f32::INFINITY)
+                        .font(TextStyle::Monospace)
+                        .hint_text("handle.bsky.social"),
+                );
+                // Enter in the handle field signs in, exactly like the button.
+                if handle.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                    submit = true;
+                }
+                if ui
+                    .add_sized(
+                        [ui.available_width(), 30.0],
+                        primary_button("Sign in with AT Protocol", &colors),
+                    )
+                    .clicked()
+                {
+                    submit = true;
+                }
+            } else {
+                ui.horizontal(|ui| {
+                    let handle = ui.add_sized(
+                        [(ui.available_width() - 210.0).max(120.0), 28.0],
+                        TextEdit::singleline(&mut self.login.at_handle)
+                            .font(TextStyle::Monospace)
+                            .hint_text("handle.bsky.social"),
+                    );
+                    if handle.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                        submit = true;
+                    }
+                    if ui
+                        .add(primary_button("Sign in with AT Protocol", &colors))
+                        .clicked()
+                    {
+                        submit = true;
+                    }
+                });
+            }
+            if submit {
+                self.start_atproto();
+            }
+        }
+
         if providers.is_empty() {
             if let Some(error) = &self.login.providers_error {
                 hint(
@@ -566,65 +586,79 @@ impl ClientApp {
             } else {
                 hint(
                     ui,
-                    "No login providers are configured on this server. Use a bearer token above.",
+                    "No login providers are configured on this server. Use an access token below.",
                     &colors,
                 );
             }
-        } else {
-            for provider in &providers {
-                if provider.kind == "atproto" {
-                    atproto = true;
-                    continue;
-                }
+        }
+
+        // Other OIDC providers.
+        let oidc_providers: Vec<(String, String)> = providers
+            .iter()
+            .filter(|provider| provider.kind != "atproto")
+            .map(|provider| (provider.id.clone(), provider.name.clone()))
+            .collect();
+        if !oidc_providers.is_empty() {
+            if atproto {
+                ui.add_space(space::P8);
+                primitives::section_label(ui, "Or sign in with", &colors);
+            }
+            let mut chosen: Option<String> = None;
+            for (id, name) in oidc_providers {
                 if ui
                     .add_sized(
                         [ui.available_width(), 30.0],
-                        secondary_button(format!("Sign in with {}", provider.name)),
+                        secondary_button(format!("Sign in with {name}")),
                     )
                     .clicked()
                 {
-                    oidc = Some(provider.id.clone());
+                    chosen = Some(id);
                 }
+            }
+            if let Some(provider) = chosen {
+                self.start_oidc(provider);
             }
         }
 
-        if atproto {
-            ui.add_space(space::P4);
-            primitives::section_label(ui, "AT Protocol", &colors);
-            if narrow {
+        if self.login.busy {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label("Signing in…");
+            });
+        }
+
+        // Access token: collapsed by default, for device/development tokens.
+        ui.add_space(space::P12);
+        egui::CollapsingHeader::new(RichText::new("Use an access token").color(colors.text_muted))
+            .default_open(false)
+            .show(ui, |ui| {
                 ui.add(
-                    TextEdit::singleline(&mut self.login.at_handle)
+                    TextEdit::singleline(&mut self.login.token_input)
                         .desired_width(f32::INFINITY)
                         .font(TextStyle::Monospace)
-                        .hint_text("handle.bsky.social"),
+                        .password(!self.login.show_token)
+                        .hint_text("paste a device or development token"),
                 );
-                if ui
-                    .add_sized(
-                        [ui.available_width(), 30.0],
-                        secondary_button("Sign in with AT Protocol"),
-                    )
-                    .clicked()
-                {
-                    self.start_atproto();
-                }
-            } else {
+                ui.checkbox(&mut self.login.show_token, "Show token");
+                hint(
+                    ui,
+                    "The token is stored only in this device's local storage.",
+                    &colors,
+                );
+                ui.add_space(space::P8);
                 ui.horizontal(|ui| {
-                    ui.add_sized(
-                        [ui.available_width() - 178.0, 28.0],
-                        TextEdit::singleline(&mut self.login.at_handle)
-                            .font(TextStyle::Monospace)
-                            .hint_text("handle.bsky.social"),
-                    );
-                    if ui.button("Sign in with AT Protocol").clicked() {
-                        self.start_atproto();
+                    let can_connect = !self.login.token_input.trim().is_empty() && !self.login.busy;
+                    if ui
+                        .add_enabled(can_connect, primary_button("Connect", &colors))
+                        .clicked()
+                    {
+                        self.submit_token();
+                    }
+                    if ui.button("Test connection").clicked() {
+                        self.check_health();
                     }
                 });
-            }
-        }
-
-        if let Some(provider) = oidc {
-            self.start_oidc(provider);
-        }
+            });
 
         ui.add_space(space::P8);
         #[cfg(target_arch = "wasm32")]
