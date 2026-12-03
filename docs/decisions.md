@@ -3501,3 +3501,28 @@ modern so a newer jj never fails on a removed flag.
 open in the container. A full alignment (re-verify every command/template
 against 0.47.1 and bump `TESTED_JJ_VERSION`) is separate; the only known break
 was this flag. Deploying the fix requires rebuilding the server image.
+
+## 2026-12-02 — jj 0.47 refuses author-less commits: give sync an identity
+
+After the `--allow-new` fix, the next handoff failed at the same push with exit
+1: "Won't push commit … since it has no author and/or committer set". The
+server's jj (0.47.1, uid 10001, HOME `/home/smutje`) had **no `user.name`/
+`user.email`** (no `~/.config/jj`), so every commit it created — including the
+working-copy commit re-labelled "Executor handoff" — had an empty author and
+committer. jj 0.42+ validates this on push (0.38 had already removed the legacy
+placeholder author); the tested 0.34 still used the placeholder and did not
+refuse.
+
+**The fix (works on 0.34 and 0.47.1):**
+- `run_command_with_auth` sets `JJ_USER`/`JJ_EMAIL` on every jj run (default
+  `Smutje Executor <executor@smutje.invalid>`, overridable via `SMUTJE_JJ_USER`/
+  `SMUTJE_JJ_EMAIL`; git ignores them), so new working-copy commits get an
+  author.
+- `describe_and_bookmark` runs `jj metaedit -r @ --update-author` so checkpoints
+  on working copies created before the identity existed are re-authored and
+  push cleanly. Verified against the real jj 0.47.1 binary (author-less push
+  fails; `metaedit --update-author` with `JJ_USER`/`JJ_EMAIL` then pushes) and
+  against 0.34 (the same `metaedit` works; unit + integration tests pass).
+
+This is the second incompatibility from running 0.47.1 against code tested on
+0.34.0; the version-drift alignment note in the previous entry still stands.
