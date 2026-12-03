@@ -26,10 +26,10 @@ use crate::{
 
 /// How tightly the transcript paints (D-47, D-48).
 ///
-/// Density changes gutters, row spacing and — for the two boxed
-/// presentations — whether the body starts collapsed. It never changes type
-/// scale, roles, colours or the composer (D-48), and it is never derived from
-/// `LayoutClass`: the session screen is Roomy at every width (D-30).
+/// Density changes gutters and row spacing (D-48). It never changes type scale,
+/// roles, colours or the composer, and it is never derived from `LayoutClass`:
+/// the session screen is Roomy at every width (D-30). Boxed tool rows collapse
+/// at every density now, so density no longer decides their open state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) enum Density {
     /// The session screen's spacing: Phase 1's row gap at every width.
@@ -960,15 +960,7 @@ impl ClientApp {
             // make every reasoning block share one collapsed state (Pitfall 2),
             // and D-39 needs the key stable across a commit.
             ui.push_id(item.key(), |ui| {
-                self.paint_item(
-                    ui,
-                    item,
-                    density,
-                    &mut last_message,
-                    is_last_item,
-                    colors,
-                    answers,
-                );
+                self.paint_item(ui, item, &mut last_message, colors, answers);
                 if let StreamItem::Permission { prompt, .. } = item
                     && reveal == Some(prompt.request_id.as_str())
                 {
@@ -990,9 +982,7 @@ impl ClientApp {
         &self,
         ui: &mut Ui,
         item: &StreamItem<'_>,
-        density: Density,
         last_message: &mut Option<MessageId>,
-        is_last_item: bool,
         colors: &Colors,
         answers: &mut Vec<(String, smutje_protocol::PermissionDecision)>,
     ) {
@@ -1077,13 +1067,13 @@ impl ClientApp {
                     );
                     return;
                 }
-                // D-53: the automatic rule is evaluated every frame — the answer
-                // starting is `is_last_item` going false or `streaming` going
-                // false, and a one-shot default would miss both. The person's own
+                // Collapsed by default, OpenCode-style: only the summary row
+                // shows and the body stays hidden until the reader opens it. No
+                // auto-open while the model is streaming. The reader's own
                 // choice, when there is one, is an absolute id keyed by the part
                 // id (D-39), so it survives scrolling, a commit and a session
                 // switch, and dies with the process (never persisted).
-                let automatic = is_last_item && self.session.is_streaming();
+                let automatic = false;
                 // Absolute, not `ui.make_persistent_id`: that id is salted by the
                 // route's `push_id(screen)`, and D-53 says the choice survives a
                 // session switch — focus mode is a different route. (`Id::new` is
@@ -1111,7 +1101,7 @@ impl ClientApp {
                 if starts_message {
                     self.agent_header(ui, message, colors);
                 }
-                self.tool_run_ui(ui, key, call, result.as_ref(), density, colors);
+                self.tool_run_ui(ui, key, call, result.as_ref(), colors);
             }
             StreamItem::OrphanResult {
                 message, result, ..
@@ -1239,29 +1229,25 @@ impl ClientApp {
 
     /// One tool call, resolved into the component `presentation` chose.
     ///
-    /// Density decides *how much* of that component paints. A
-    /// [`Presentation::Line`] is already the one-line form; at
-    /// [`Density::Compact`] the two boxed presentations collapse to a one-line
-    /// summary that expands in place (D-49), and the expanded body is the same
-    /// function at both densities, so expanding cannot diverge from what the
-    /// session screen paints (D-50).
+    /// A [`Presentation::Line`] is already the one-line form, so it paints as
+    /// is. The boxed presentations (`Shell`, and `Card` except `task`) collapse
+    /// to a one-line summary that expands in place on a click — at every
+    /// density, so the session route matches OpenCode instead of only collapsing
+    /// in focus mode. The expanded body is the same function the route would
+    /// paint, so expanding cannot diverge (D-50).
     fn tool_run_ui(
         &self,
         ui: &mut Ui,
         key: ItemKey,
         call: &ToolRef<'_>,
         result: Option<&ToolResultRef<'_>>,
-        density: Density,
         colors: &Colors,
     ) {
         let target = tool_target(call.tool, call.input);
         let presentation = crate::chat_stream::presentation(call.tool, result.is_some());
         // A line *is* the one-line form: there is nothing further to expand, so
         // it gains no affordance at either density.
-        if presentation == Presentation::Line
-            || density == Density::Roomy
-            || !collapses_in_compact(call.tool, presentation)
-        {
+        if presentation == Presentation::Line || !collapses_in_compact(call.tool, presentation) {
             self.expanded_tool_run_ui(ui, call, result, colors);
             return;
         }
@@ -1542,12 +1528,13 @@ pub(crate) fn collapsed_detail(
     })
 }
 
-/// Whether a boxed row collapses to one line in compact density (D-49).
+/// Whether a boxed row collapses to a one-line summary (OpenCode-style, now at
+/// every density).
 ///
 /// `Line` is already the one-line form and has nothing behind it. `task` is a
-/// `Card` by presentation but D-49 keeps task cards at their current shape, so
-/// it is excluded by name rather than by presentation — the subagent card is
-/// content this view exists to show.
+/// `Card` by presentation but keeps its full shape, so it is excluded by name
+/// rather than by presentation — the subagent card is content this view exists
+/// to show.
 #[must_use]
 pub(crate) fn collapses_in_compact(tool: &str, presentation: Presentation) -> bool {
     match presentation {
@@ -2640,23 +2627,46 @@ mod tests {
         }
     }
 
-    /// An edit call paints a tool card fed by its live diff.
+    /// An edit call collapses to a row showing its live-diff counts, and a click
+    /// paints the full tool card from its live diff.
     ///
     /// The `Card` arm is the one criterion 1 names and no other test reaches it.
     /// What this catches: an empty card body, `counts(0, 0)` instead of the live
     /// numbers, or a text body in place of the diff — the exact `edit` chip plus
     /// the `+4`/`−1` labels from `diff_counts` and the patch line that exists
-    /// only in this fixture's `SAMPLE_EDIT_PATCH` all have to paint.
+    /// only in this fixture's `SAMPLE_EDIT_PATCH` all have to paint once the
+    /// collapsed row is expanded.
     #[test]
     fn an_edit_call_paints_a_tool_card_from_its_live_diff() {
         let size = vec2(1440.0, 900.0);
         let case = "diff_card Session 1440×900 Dark";
-        let capture = Harness::render(
-            &fixtures::diff_card(),
-            Screen::Session,
-            size,
-            ThemeChoice::Dark,
+        let mut app = fixtures::diff_card().app();
+        app.router.go(Screen::Session);
+        let mut harness = Harness::new(size, ThemeChoice::Dark);
+
+        let collapsed = harness.settle(|ui| app.frame_ui(ui));
+        assert!(
+            !collapsed
+                .texts
+                .iter()
+                .any(|text| text.contains("retry_forever();")),
+            "{case}: the card body must start collapsed: {:?}",
+            collapsed.texts
         );
+        assert!(
+            collapsed.texts.iter().any(|text| text == "+4 −1"),
+            "{case}: the collapsed row must show the live diff's counts: {:?}",
+            collapsed.texts
+        );
+        let row = collapsed
+            .label_center("Expand edit crates/sync/src/push.rs")
+            .unwrap_or_else(|| {
+                panic!(
+                    "{case}: the collapsed edit row is not a clickable control: {:?}",
+                    collapsed.texts
+                )
+            });
+        let capture = harness.click(row, |ui| app.frame_ui(ui));
 
         assert!(
             capture.texts.iter().any(|text| text == "edit"),
@@ -2680,16 +2690,14 @@ mod tests {
         );
     }
 
-    /// A thinking block the model is still writing opens; a finished one starts
-    /// collapsed.
+    /// A thinking block is collapsed whether or not the model is still writing.
     ///
-    /// What this catches: the old constant `.default_open(false)`, which hid a
-    /// block the model was actively writing, and a rule that ignored
-    /// `is_streaming()` so a finished answer sprang open. The body string is
+    /// OpenCode-style: the body stays hidden behind the summary row from the
+    /// first frame and no longer auto-opens while streaming. The body string is
     /// unique to this test's single reasoning part, so it can only be painted
     /// by the expanded body.
     #[test]
-    fn a_streaming_thinking_block_opens_and_a_finished_one_does_not() {
+    fn a_thinking_block_starts_collapsed_regardless_of_streaming() {
         let size = vec2(1440.0, 900.0);
         let theme = ThemeChoice::Dark;
         let reasoning = "The retry needs backoff, so wrap send() rather than the caller.";
@@ -2719,24 +2727,17 @@ mod tests {
             Harness::new(size, theme).settle(|ui| app.frame_ui(ui))
         };
 
-        let open = render(true);
-        assert!(
-            open.texts
-                .iter()
-                .any(|text| text.contains("retry needs backoff")),
-            "a block the model is still writing must start open: {:?}",
-            open.texts
-        );
-
-        let collapsed = render(false);
-        assert!(
-            !collapsed
-                .texts
-                .iter()
-                .any(|text| text.contains("retry needs backoff")),
-            "a finished block must start collapsed: {:?}",
-            collapsed.texts
-        );
+        for streaming in [true, false] {
+            let capture = render(streaming);
+            assert!(
+                !capture
+                    .texts
+                    .iter()
+                    .any(|text| text.contains("retry needs backoff")),
+                "a thinking block must start collapsed (streaming={streaming}): {:?}",
+                capture.texts
+            );
+        }
     }
 
     /// The reasoning body every D-53 test asserts on.
@@ -2870,34 +2871,29 @@ mod tests {
         panic!("{because}: the reasoning body is still painted after 30 settles");
     }
 
-    /// Two frames on **one** app: the rule that opened the block while the model
-    /// thought closes it when the answer starts.
-    ///
-    /// This is the test `default_open` cannot pass. The header already exists on
-    /// the first frame and that widget latches its first value, so restoring
-    /// `default_open(is_last_item && streaming)` keeps the body painted on the
-    /// second settle and this test fails there. The answer's presence is
-    /// asserted too, so a frame that lost the row entirely cannot pass.
+    /// A thinking block is collapsed from the first streaming frame — there is no
+    /// auto-open while the model thinks (OpenCode-style) — and the answer paints.
     #[test]
-    fn the_automatic_rule_is_re_evaluated_every_frame() {
+    fn a_thinking_block_starts_collapsed_while_streaming() {
         let (mut app, mut harness) = thinking_then_answer(Screen::Session);
 
         let thinking = harness.settle(|ui| app.frame_ui(ui));
         assert!(
-            shows(&thinking, REASONING),
-            "the newest row of a streaming turn must paint its reasoning: {:?}",
+            !shows(&thinking, REASONING),
+            "a streaming thinking block must start collapsed: {:?}",
             thinking.texts
         );
 
         start_the_answer(&mut app);
-        let answered = settle_until_thinking_is_gone(
-            &mut harness,
-            &mut app,
-            "the answer started, so the automatic rule must close the block",
+        let answered = harness.settle(|ui| app.frame_ui(ui));
+        assert!(
+            !shows(&answered, REASONING),
+            "the reasoning must stay collapsed once the answer starts: {:?}",
+            answered.texts
         );
         assert!(
             shows(&answered, ANSWER),
-            "the answer must still paint once the reasoning collapsed: {:?}",
+            "the answer must paint: {:?}",
             answered.texts
         );
     }

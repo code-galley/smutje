@@ -898,14 +898,10 @@ mod tests {
         }
     }
 
-    /// D-30: the session route still paints the roomy card, with nothing to
-    /// click.
-    ///
-    /// What this catches: the compact collapse leaking into the session route
-    /// through a defaulted density. The patch line is unique to `diff_card`'s
-    /// live diff, so only the expanded card body can paint it.
+    /// The session route collapses boxed rows by default too (OpenCode-style),
+    /// showing the live-diff counts until the row is expanded.
     #[test]
-    fn the_session_route_keeps_its_roomy_card() {
+    fn the_session_route_collapses_boxed_rows() {
         let capture = Harness::render(
             &fixtures::diff_card(),
             Screen::Session,
@@ -913,11 +909,16 @@ mod tests {
             ThemeChoice::Dark,
         );
         assert!(
-            capture
+            !capture
                 .texts
                 .iter()
                 .any(|text| text.contains("retry_forever();")),
-            "the session route must paint the card's body without a click: {:?}",
+            "the session route must not paint the card body until expanded: {:?}",
+            capture.texts
+        );
+        assert!(
+            capture.texts.iter().any(|text| text == "+4 −1"),
+            "the collapsed row must show the live-diff counts: {:?}",
             capture.texts
         );
     }
