@@ -3526,3 +3526,29 @@ refuse.
 
 This is the second incompatibility from running 0.47.1 against code tested on
 0.34.0; the version-drift alignment note in the previous entry still stands.
+
+## 2026-12-03 — Chat collapses thinking and tool calls by default (OpenCode-style)
+
+The chat transcript showed reasoning and boxed tool output (shell output, edit
+diffs) expanded by default on the session route — thinking auto-opened while
+streaming (D-53), and boxed tool rows only collapsed in focus mode (D-49; D-30
+kept the session "roomy"). The user asked for OpenCode-like behaviour: those
+collapse by default and expand on a click.
+
+- **Thinking:** `automatic` is now always `false`, so a `Part::Reasoning` block
+  starts collapsed behind its summary and no longer auto-opens while streaming.
+  The reader's own click still wins via `thinking_open` (D-53's user choice is
+  kept; only the automatic rule is dropped).
+- **Tool calls:** `tool_run_ui` no longer short-circuits to the expanded body for
+  `Density::Roomy`; a `Presentation::Shell` or `Card` (except `task`, kept full)
+  collapses to its one-line summary at every density and expands in place on a
+  click. The summary carries the first output line / diff counts
+  (`collapsed_detail`), so a glance still tells the outcome. `Density` now only
+  affects spacing.
+- **Limitation:** a live streaming turn paints the model's reasoning as plain
+  text, because the stream delta carries no reasoning-vs-text kind
+  (`reducer.rs`); it collapses to a "Thinking" block once the turn commits.
+
+This overrides D-30/D-49/D-53 for the session route. Tests updated: thinking
+starts collapsed regardless of streaming; the edit card and the session route
+assert collapsed + click-expand.
