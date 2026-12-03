@@ -3473,3 +3473,31 @@ Vulkan `Device(Lost)` does not return. The test
 `PRIMARY ∈ backends`, and `backends ≠ GL`.
 
 This supersedes the "keep `GL`-only is correct" sentence in the entry above.
+
+## 2026-12-02 — jj `--allow-new` is version-gated (server image runs 0.47.1)
+
+Moving a session between executors failed with HTTP 400 "could not move the
+session: could not push the working copy: `jj --color=never --no-pager git push
+--remote origin --bookmark main --allow-new` … error: unexpected argument
+'--allow-new' found". `crates/sync` pinned `TESTED_JJ_VERSION = "0.34.0"` and
+`push`/`push_remote` hardcoded `--allow-new`, but the deployed server image
+(`deploy/Containerfile`) installs `JJ_VERSION=v0.47.1`. jj auto-tracks a
+`--bookmark` push since 0.38.0 and **removed `--allow-new`** (with the
+`git.push-new-bookmarks` setting) in 0.42.0, so the server's 0.47.1 rejected the
+flag. The Pi has no jj and no server; the failing server is the 0.47.1 container.
+
+**The fix:** `push`/`push_remote` run `jj --version` (without the
+tested-version warning) and pass `--allow-new` only when the version is < 0.38 —
+the tested 0.34 keeps working, and 0.47.1 (and 0.38–0.41) omit it.
+`jj_needs_allow_new` is pure and unit-tested; unknown versions are treated as
+modern so a newer jj never fails on a removed flag.
+
+**Verified** with the real `jj 0.47.1` release binary against a temp bare remote:
+`git push --remote origin --bookmark main` succeeds (auto-tracks), while adding
+`--allow-new` fails with exactly the reported error.
+
+**Carried forward:** the image and the code still disagree on jj version
+(0.47.1 vs tested 0.34.0) and `warn_version` logs the mismatch on every repo
+open in the container. A full alignment (re-verify every command/template
+against 0.47.1 and bump `TESTED_JJ_VERSION`) is separate; the only known break
+was this flag. Deploying the fix requires rebuilding the server image.
