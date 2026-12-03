@@ -1266,12 +1266,15 @@ impl ClientApp {
         let open = ui
             .data(|data| data.get_temp::<bool>(open_id))
             .unwrap_or(false);
-        let height = primitives::touch_min_size(ui).y.max(space::P24);
         let failed = result.is_some_and(|result| result.is_error);
         let mut line = crate::ui::tool_line::ToolLine::new(call.tool, &target).failed(failed);
         if let Some(detail) = detail.as_deref() {
             line = line.detail(detail);
         }
+        // The summary is a single line (`ToolLine` no longer wraps), so a long
+        // command clips at the row edge instead of overflowing onto the next
+        // item; the row keeps the touch-floor height for its hit target.
+        let height = primitives::touch_min_size(ui).y.max(space::P24);
         let (response, _) = primitives::clickable_row(ui, height, false, colors, |ui| {
             line.show(ui, colors);
         });
