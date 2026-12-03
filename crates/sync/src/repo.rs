@@ -48,8 +48,8 @@ impl JjRepo {
     ///
     /// The steps mirror the project checkpoint workflow: `jj git init`, add the
     /// remote, snapshot, describe the initial change, create the bookmark,
-    /// push with `--allow-new`, and leave a fresh empty change for the agent to
-    /// work in. If the repository already exists, initialisation is reused and
+    /// push (passing `--allow-new` only where jj still needs it), and leave a
+    /// fresh empty change for the agent to work in. If the repository already exists, initialisation is reused and
     /// an "already exists" remote error is ignored.
     ///
     /// The remote is expected to be a bare Git repository created by
@@ -254,18 +254,20 @@ impl JjRepo {
         Ok(())
     }
 
-    /// Pushes the configured bookmark to a named remote, allowing creation.
+    /// Pushes the configured bookmark to a named remote, creating it if needed.
     pub async fn push_remote(&self, remote: &str) -> Result<(), SyncError> {
-        self.jj(&[
+        let mut args = vec![
             "git",
             "push",
             "--remote",
             remote,
             "--bookmark",
             self.config.bookmark.as_str(),
-            "--allow-new",
-        ])
-        .await?;
+        ];
+        if self.needs_allow_new().await? {
+            args.push("--allow-new");
+        }
+        self.jj(&args).await?;
         Ok(())
     }
 
@@ -300,19 +302,37 @@ impl JjRepo {
         Ok(())
     }
 
-    /// Push the configured bookmark with `--allow-new`.
+    /// Push the configured bookmark, creating it on the remote if needed.
     pub async fn push(&self) -> Result<(), SyncError> {
-        self.jj(&[
+        let mut args = vec![
             "git",
             "push",
             "--remote",
             self.config.remote.as_str(),
             "--bookmark",
             self.config.bookmark.as_str(),
-            "--allow-new",
-        ])
-        .await?;
+        ];
+        if self.needs_allow_new().await? {
+            args.push("--allow-new");
+        }
+        self.jj(&args).await?;
         Ok(())
+    }
+
+    /// Whether this `jj` still needs `--allow-new` to push a new bookmark (see
+    /// [`jj_needs_allow_new`]). Runs `jj --version` without the tested-version
+    /// warning that [`detect_jj_version`] emits.
+    async fn needs_allow_new(&self) -> Result<bool, SyncError> {
+        let output = run_command(
+            &self.config.jj_binary,
+            &["--version".to_string()],
+            None,
+            Duration::from_secs(10),
+        )
+        .await?;
+        let text = output.trim();
+        let version = text.strip_prefix("jj ").unwrap_or(text).trim();
+        Ok(jj_needs_allow_new(version))
     }
 
     /// Undo the most recent jj operation.
@@ -540,6 +560,23 @@ pub async fn detect_jj_version(jj_binary: &Path) -> Result<String, SyncError> {
         );
     }
     Ok(version)
+}
+
+/// Whether jj needs the `--allow-new` flag to push a bookmark that does not yet
+/// exist on the remote.
+///
+/// jj has auto-tracked a `--bookmark` push since 0.38.0, and removed
+/// `--allow-new` (and the `git.push-new-bookmarks` setting) in 0.42.0. So only
+/// jj older than 0.38 needs the flag; a newer jj rejects it with "unexpected
+/// argument '--allow-new'". Unknown versions are treated as modern so a newer
+/// jj never fails on the flag.
+fn jj_needs_allow_new(version: &str) -> bool {
+    let mut parts = version.split('.');
+    let parse = |part: Option<&str>| part.and_then(|value| value.parse::<u64>().ok());
+    match (parse(parts.next()), parse(parts.next())) {
+        (Some(major), Some(minor)) => (major, minor) < (0, 38),
+        _ => false,
+    }
 }
 
 fn jj_argv(args: &[&str]) -> Vec<String> {
@@ -811,6 +848,18 @@ fn scan_large_files(root: &Path, max_file_bytes: u64) -> Vec<LargeFile> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_old_jj_needs_allow_new() {
+        // < 0.38 needs the flag; 0.38-0.41 auto-tracks; >= 0.42 rejects it.
+        assert!(jj_needs_allow_new("0.34.0"));
+        assert!(jj_needs_allow_new("0.37.2"));
+        assert!(!jj_needs_allow_new("0.38.0"));
+        assert!(!jj_needs_allow_new("0.42.0"));
+        assert!(!jj_needs_allow_new("0.47.1"));
+        assert!(!jj_needs_allow_new("1.0.0"));
+        assert!(!jj_needs_allow_new("garbage"));
+    }
 
     #[test]
     fn parses_change_metadata_line() {
