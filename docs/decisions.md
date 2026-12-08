@@ -3552,3 +3552,31 @@ collapse by default and expand on a click.
 This overrides D-30/D-49/D-53 for the session route. Tests updated: thinking
 starts collapsed regardless of streaming; the edit card and the session route
 assert collapsed + click-expand.
+
+## 2026-12-08 — AT Protocol PDS sessions are stored (for DPoP-bound refresh)
+
+Login used the PDS access token only for one `getSession` call to confirm the
+identity, then discarded it — and never kept the PDS refresh token, so nothing
+could refresh a PDS session. We now persist the session so it can be refreshed
+(DPoP-bound, rotating), for a future long-lived ATProto session or PDS
+read/write. Nothing consumes it yet; this is storage + the refresh path.
+
+- **auth:** `complete_atproto` returns `AtProtoLogin { identity, session:
+  Option<AtProtoSession> }` (access/refresh token, `expires_in`, token endpoint,
+  client id, scope, PDS URL, serialized DPoP private key). `session` is `None`
+  only when the server returns no `refresh_token`. `AuthClient::refresh_atproto`
+  re-runs the token endpoint with `grant_type=refresh_token`, DPoP-signed with the
+  stored key, and returns the rotated session (ATProto refresh tokens are
+  single-use).
+- **storage:** table `atproto_sessions` (migration `0007`), one row per user. The
+  secret half (`access_token`, `refresh_token`, DPoP key) is AES-256-GCM
+  encrypted with `SecretCipher`; the routing fields (token endpoint, client id,
+  PDS URL, scope, expiry) are plain so a refresh can find them.
+  `PgStore::{save,load,delete}_atproto_session`.
+- **server:** `AuthService::save_atproto_session` encrypts + stores on login
+  (login and link share the atproto callback). `load_atproto_session` +
+  `refresh_atproto` are the pieces a future PDS consumer wires together;
+  `load`/`delete`/`refresh_atproto` are currently unused library API.
+
+The DPoP private key is a bearer-equivalent secret, which is why the whole blob
+is encrypted at rest with the same key that protects provider API keys.
