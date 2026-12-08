@@ -22,6 +22,34 @@ env:
   RUST_BACKTRACE: "1"
 
 jobs:
+  # `smutje-server` embeds `bins/client/dist` (gitignored) and its build
+  # script fails when the bundle is missing or stale, so every job that
+  # compiles the server first downloads the bundle built here. The download
+  # happens after checkout, so the bundle is newer than every source input.
+  bundle:
+    name: web bundle
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.95.0"
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      - name: Install trunk
+        run: |
+          curl -fsSL https://github.com/trunk-rs/trunk/releases/download/v0.22.2/trunk-x86_64-unknown-linux-musl.tar.gz | sudo tar -xz -C /usr/local/bin
+          trunk --version
+      - name: Build the embedded web client
+        run: cd bins/client && trunk build --release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: web-bundle
+          path: bins/client/dist
+          if-no-files-found: error
+          retention-days: 1
+
   fmt:
     name: fmt
     runs-on: ubuntu-latest
@@ -35,9 +63,15 @@ jobs:
 
   clippy:
     name: clippy
+    needs: bundle
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Download the embedded web client
+        uses: actions/download-artifact@v4
+        with:
+          name: web-bundle
+          path: bins/client/dist
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: "1.95.0"
@@ -47,6 +81,7 @@ jobs:
 
   test:
     name: test
+    needs: bundle
     runs-on: ubuntu-latest
     services:
       postgres:
@@ -68,6 +103,11 @@ jobs:
       TEST_DATABASE_URL: postgres://smutje:smutje@localhost:5432/smutje
     steps:
       - uses: actions/checkout@v4
+      - name: Download the embedded web client
+        uses: actions/download-artifact@v4
+        with:
+          name: web-bundle
+          path: bins/client/dist
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: "1.95.0"
@@ -103,12 +143,18 @@ jobs:
 
   e2e:
     name: e2e
+    needs: bundle
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
       SMUTJE_DEV_TOKEN: dev-token
     steps:
       - uses: actions/checkout@v4
+      - name: Download the embedded web client
+        uses: actions/download-artifact@v4
+        with:
+          name: web-bundle
+          path: bins/client/dist
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: "1.95.0"
@@ -128,10 +174,16 @@ jobs:
 
   agent-e2e:
     name: agent e2e
+    needs: bundle
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
+      - name: Download the embedded web client
+        uses: actions/download-artifact@v4
+        with:
+          name: web-bundle
+          path: bins/client/dist
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: "1.95.0"
@@ -141,10 +193,16 @@ jobs:
 
   handoff-e2e:
     name: handoff e2e
+    needs: bundle
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
+      - name: Download the embedded web client
+        uses: actions/download-artifact@v4
+        with:
+          name: web-bundle
+          path: bins/client/dist
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: "1.95.0"
@@ -154,10 +212,16 @@ jobs:
 
   cross-machine-e2e:
     name: cross-machine e2e
+    needs: bundle
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+      - name: Download the embedded web client
+        uses: actions/download-artifact@v4
+        with:
+          name: web-bundle
+          path: bins/client/dist
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: "1.95.0"
@@ -171,10 +235,16 @@ jobs:
 
   mcp-e2e:
     name: mcp e2e
+    needs: bundle
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
+      - name: Download the embedded web client
+        uses: actions/download-artifact@v4
+        with:
+          name: web-bundle
+          path: bins/client/dist
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: "1.95.0"
@@ -184,10 +254,16 @@ jobs:
 
   lsp-e2e:
     name: lsp e2e
+    needs: bundle
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
+      - name: Download the embedded web client
+        uses: actions/download-artifact@v4
+        with:
+          name: web-bundle
+          path: bins/client/dist
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: "1.95.0"
@@ -198,10 +274,16 @@ jobs:
 
   sync-e2e:
     name: sync e2e
+    needs: bundle
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
+      - name: Download the embedded web client
+        uses: actions/download-artifact@v4
+        with:
+          name: web-bundle
+          path: bins/client/dist
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: "1.95.0"
@@ -215,10 +297,16 @@ jobs:
 
   auth-e2e:
     name: auth e2e
+    needs: bundle
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
+      - name: Download the embedded web client
+        uses: actions/download-artifact@v4
+        with:
+          name: web-bundle
+          path: bins/client/dist
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: "1.95.0"
@@ -246,10 +334,16 @@ jobs:
 
   editor-e2e:
     name: editor + terminal e2e
+    needs: bundle
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+      - name: Download the embedded web client
+        uses: actions/download-artifact@v4
+        with:
+          name: web-bundle
+          path: bins/client/dist
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: "1.95.0"

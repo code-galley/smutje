@@ -3593,3 +3593,16 @@ The viewport changes height once when a turn starts and once when it ends;
 stick-to-bottom absorbs that. `cook::inline` became `cook::fixed`. The tests now
 assert that the cook is outside the transcript viewport, above the composer, and
 stays in place when the transcript scrolls.
+
+## 2026-12-08 — CI builds the embedded web bundle once and shares it
+
+`bins/client/dist` is gitignored, but `smutje-server`'s build script (since
+2026-11-26) fails when the bundle is missing, so every CI job that compiled the
+server (clippy, test, all script e2e jobs) panicked with exit code 101. A
+`bundle` job now runs `trunk build --release` (trunk v0.22.2, matching
+`deploy/Containerfile`) and uploads `bins/client/dist` as an artifact. The
+server-compiling jobs declare `needs: bundle` and download the artifact right
+after checkout. Because the download comes after the checkout, the bundle is
+newer than every source input, and the freshness gate passes. We kept the gate
+instead of adding a CI bypass, so CI still proves the server builds with a real
+bundle.
