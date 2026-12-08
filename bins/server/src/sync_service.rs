@@ -64,7 +64,7 @@ impl SyncService {
                     .await
                     .with_context(|| format!("creating {}", parent.display()))?;
             }
-            init_bare_remote(&remote, &self.config.git_binary)
+            init_bare_remote(&remote, &self.config.git_binary, &self.config.bookmark)
                 .await
                 .with_context(|| format!("creating bare remote {}", remote.display()))?;
             tracing::info!(project = %project_id, remote = %remote.display(), "created project sync remote");
@@ -110,7 +110,7 @@ impl SyncService {
             if let Some(parent) = remote.parent() {
                 tokio::fs::create_dir_all(parent).await?;
             }
-            init_bare_remote(&remote, &self.config.git_binary)
+            init_bare_remote(&remote, &self.config.git_binary, &self.config.bookmark)
                 .await
                 .with_context(|| format!("creating bare remote {}", remote.display()))?;
         }

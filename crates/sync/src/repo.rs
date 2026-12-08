@@ -133,7 +133,32 @@ impl JjRepo {
             config.http_auth_header.as_deref(),
         )
         .await?;
-        Self::open(dest, config).await
+        let repo = Self::open(dest, config).await?;
+        repo.track_remote_bookmark().await?;
+        Ok(repo)
+    }
+
+    /// Track `<bookmark>@<remote>` when the clone left it untracked.
+    ///
+    /// `jj git clone` only tracks the remote's default branch, read from the
+    /// bare repo's `HEAD`. A remote created by a host git whose default is
+    /// `master` leaves `main@origin` untracked, and the first checkpoint push
+    /// then fails with "Non-tracking remote bookmark main@origin exists". The
+    /// same clone also bases its working copy on the root commit instead of
+    /// the bookmark, so a checkpoint would move `main` sideways; start a fresh
+    /// change on the bookmark, as a clone of a `main`-headed remote does. An
+    /// empty remote has no such bookmark, so there is nothing to track.
+    async fn track_remote_bookmark(&self) -> Result<(), SyncError> {
+        let untracked = format!("{}@{}:", self.config.bookmark, self.config.remote);
+        let listed = self
+            .jj(&["bookmark", "list", "--all-remotes", &self.config.bookmark])
+            .await?;
+        if listed.lines().any(|line| line.starts_with(&untracked)) {
+            let remote_ref = format!("{}@{}", self.config.bookmark, self.config.remote);
+            self.jj(&["bookmark", "track", &remote_ref]).await?;
+            self.jj(&["new", &self.config.bookmark]).await?;
+        }
+        Ok(())
     }
 
     /// Open an existing jj working copy.
@@ -502,7 +527,14 @@ impl JjRepo {
 }
 
 /// Create a bare Git repository used as the authoritative server remote.
-pub async fn init_bare_remote(path: &Path, git_binary: &Path) -> Result<(), SyncError> {
+///
+/// `HEAD` points at `bookmark` rather than the host git's `init.defaultBranch`
+/// (often `master`), so `jj git clone` tracks the sync bookmark.
+pub async fn init_bare_remote(
+    path: &Path,
+    git_binary: &Path,
+    bookmark: &str,
+) -> Result<(), SyncError> {
     if let Some(parent) = path.parent()
         && !parent.as_os_str().is_empty()
     {
@@ -518,6 +550,7 @@ pub async fn init_bare_remote(path: &Path, git_binary: &Path) -> Result<(), Sync
             "init".to_string(),
             "--bare".to_string(),
             "--quiet".to_string(),
+            format!("--initial-branch={bookmark}"),
             path.to_string(),
         ],
         None,

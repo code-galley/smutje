@@ -31,7 +31,7 @@ fn default_config() -> SyncConfig {
 async fn fixture_with_config(config: SyncConfig) -> Fixture {
     let dir = tempfile::tempdir().expect("tempdir");
     let remote = dir.path().join("remote.git");
-    init_bare_remote(&remote, Path::new("git"))
+    init_bare_remote(&remote, Path::new("git"), &config.bookmark)
         .await
         .expect("create bare remote");
     let repo = JjRepo::init_with_remote(
@@ -91,6 +91,39 @@ async fn init_checkpoint_and_push() {
 
     let version = fixture.repo.version().await.expect("jj version");
     assert!(!version.is_empty());
+}
+
+/// A remote whose `HEAD` is not the sync bookmark (one created by a host git
+/// defaulting to `master`, before `init_bare_remote` pinned it) still clones
+/// into a workspace that can push: the clone tracks `main@origin` itself.
+#[tokio::test]
+async fn a_clone_of_a_master_headed_remote_can_push() {
+    if !require_jj().await {
+        return;
+    }
+    let fixture = fixture().await;
+    write(fixture.repo.root(), "base.txt", "base\n");
+    fixture
+        .repo
+        .checkpoint("base")
+        .await
+        .expect("base checkpoint");
+    std::fs::write(fixture.remote.join("HEAD"), "ref: refs/heads/master\n")
+        .expect("point the remote HEAD at master");
+
+    let second = JjRepo::clone(
+        remote_url(&fixture),
+        fixture.dir.path().join("second"),
+        default_config(),
+    )
+    .await
+    .expect("clone second workspace");
+    write(second.root(), "second.txt", "second\n");
+    let checkpoint = second
+        .checkpoint("second")
+        .await
+        .expect("a clone of a master-headed remote pushes");
+    assert!(checkpoint.pushed);
 }
 
 #[tokio::test]

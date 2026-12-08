@@ -3606,3 +3606,20 @@ after checkout. Because the download comes after the checkout, the bundle is
 newer than every source input, and the freshness gate passes. We kept the gate
 instead of adding a CI bypass, so CI still proves the server builds with a real
 bundle.
+
+## 2026-12-08 — Sync remotes are created with HEAD on the sync bookmark
+
+`init_bare_remote` ran a plain `git init --bare`, so the remote's `HEAD`
+followed the host's `init.defaultBranch`. Where that is `master` (stock git,
+including CI and Debian hosts), `jj git clone` neither tracked `main@origin` nor
+based its working copy on `main`. The first checkpoint push from a clone then
+failed with "Non-tracking remote bookmark main@origin exists". This is why
+`test`, `sync e2e`, and `cross-machine e2e` had failed in CI since at least
+2026-11-16. The Mac never showed it because it has `init.defaultBranch=main`.
+
+- `init_bare_remote(path, git, bookmark)` passes `--initial-branch=<bookmark>`.
+- `JjRepo::clone` also repairs remotes created before this fix: when
+  `<bookmark>@<remote>` exists but is untracked, it tracks the bookmark and
+  starts the working copy on it (`jj new <bookmark>`).
+- The regression test `a_clone_of_a_master_headed_remote_can_push` resets the
+  remote's `HEAD` to `master`, so the Mac now exercises the CI condition too.
