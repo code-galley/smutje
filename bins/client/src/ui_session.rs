@@ -426,6 +426,31 @@ impl ClientApp {
             )
             .show(ui, |ui| self.composer_ui(ui, &colors));
 
+        // The cook is the "a turn is in flight" indicator. Paint it only while a
+        // turn exists — `Active` (Running) or `WaitingForPermission` (Waiting) —
+        // and never in the resting pose: an idle screen must not carry a mascot.
+        // `cook::show` would paint the resting pose if called, so the caller is
+        // the one that decides.
+        //
+        // It lives in a fixed strip directly above the composer (2026-12-08),
+        // not inline at the end of the transcript: as a scrolling row it jumped
+        // with every streamed delta, every collapse/expand and every scroll.
+        // A bottom panel shown after the composer's stacks just above it, and the
+        // transcript's viewport shrinks by the strip, so nothing is covered.
+        let cook_visible = matches!(
+            CookState::for_status(status),
+            CookState::Running | CookState::Waiting
+        );
+        if cook_visible {
+            Panel::bottom(("smutje-cook", self.selected_session))
+                .resizable(false)
+                .show_separator_line(false)
+                .frame(Frame::new().inner_margin(egui::Margin::symmetric(0, 4)))
+                .show(ui, |ui| {
+                    cook::fixed(ui, status);
+                });
+        }
+
         // SESSION-07: the transcript sticks to the bottom only while the user is
         // already there. `stick_to_bottom(true)` *is* the un-stick/re-stick
         // behaviour — any consumed scroll clears the stuck flag, and the area
@@ -438,15 +463,6 @@ impl ClientApp {
         // harness disables egui's id-clash warning, so the collision would be
         // silent.
 
-        // The cook is an inline illustration for a turn in flight. Paint it
-        // only while a turn exists — `Active` (Running) or
-        // `WaitingForPermission` (Waiting) — and never in the resting pose: an
-        // idle screen must not carry a mascot. `cook::show` would paint the
-        // resting pose if called, so the caller is the one that decides.
-        let cook_visible = matches!(
-            CookState::for_status(status),
-            CookState::Running | CookState::Waiting
-        );
         let session_id = self.selected_session;
         let mut jump = self.transcript.jump_to_latest;
         let mut last_rect = None;
@@ -496,21 +512,14 @@ impl ClientApp {
                     &mut reveal_rect,
                     &mut reveal_is_last,
                 );
-                // The cook is the last thing the agent is doing: an inline row
-                // after the item walk, left-aligned with the prose. It scrolls
-                // with the conversation, so it is painted here rather than
-                // after the area. The widget adds its own small gap above.
-                if cook_visible {
-                    cook::inline(ui, status);
-                }
                 // Keep the last row clear of the composer edge. The gap is part
                 // of the jump target below: a rect that stopped at the last row
                 // would land the view 12 pt short of the end, where the offset
                 // never equals the maximum — the area would stay un-stuck and
                 // the jump control would never disappear.
                 ui.add_space(space::P12);
-                // `min_rect` now includes the cook, so "↓ latest" targets the
-                // true bottom of the content rather than the last message.
+                // `min_rect` includes the tail, so "↓ latest" targets the true
+                // bottom of the content rather than the last message.
                 if last_rect.is_some() {
                     last_rect = Some(ui.min_rect());
                 }

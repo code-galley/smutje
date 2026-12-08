@@ -32,7 +32,7 @@ use smutje_protocol::SessionStatus;
 use crate::theme::{
     self, BRAND_BLUSH, BRAND_INK, BRAND_LINEN, BRAND_PAN_INNER, BRAND_PAN_WELL, BRAND_PANCAKE,
     BRAND_PANCAKE_CRUST, BRAND_PANCAKE_SHINE, BRAND_PAPER, BRAND_PEACH, BRAND_PEACH_SHADE,
-    BRAND_RUST, space,
+    BRAND_RUST,
 };
 
 /// One full toss, in seconds — the sample's loop.
@@ -133,13 +133,11 @@ pub fn side(ctx: &egui::Context) -> f32 {
     }
 }
 
-/// Paints the cook inline in `ui`'s vertical flow, left-aligned on its own row.
+/// Paints the cook left-aligned on its own row of `ui`.
 ///
-/// `ui` is the transcript's content `Ui`, so the row scrolls with the
-/// conversation. The small gap above it belongs to the widget: the caller adds
-/// the normal tail space after it, and `last_rect` then includes both.
-pub fn inline(ui: &mut Ui, status: SessionStatus) -> egui::Response {
-    ui.add_space(space::P8);
+/// `ui` is the fixed strip above the composer, so the illustration stays put
+/// while the transcript streams and scrolls.
+pub fn fixed(ui: &mut Ui, status: SessionStatus) -> egui::Response {
     let (rect, _) = ui.allocate_exact_size(Vec2::splat(side(ui.ctx())), Sense::hover());
     show(ui, rect, status)
 }

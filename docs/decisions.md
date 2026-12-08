@@ -3580,3 +3580,16 @@ read/write. Nothing consumes it yet; this is storage + the refresh path.
 
 The DPoP private key is a bearer-equivalent secret, which is why the whole blob
 is encrypted at rest with the same key that protects provider API keys.
+
+## 2026-12-08 — The cook is pinned above the composer, not inline
+
+The busy indicator (the cook, shown while a turn is `Active` or
+`WaitingForPermission`) was an inline row at the end of the transcript, so it
+moved with every streamed delta, every collapse/expand, and every scroll. It now
+lives in a fixed `Panel::bottom` strip shown after the composer's panel, so it
+sits directly above the composer, left-aligned with the prose. The transcript's
+viewport shrinks by the strip while a turn runs, so the strip covers no content.
+The viewport changes height once when a turn starts and once when it ends;
+stick-to-bottom absorbs that. `cook::inline` became `cook::fixed`. The tests now
+assert that the cook is outside the transcript viewport, above the composer, and
+stays in place when the transcript scrolls.

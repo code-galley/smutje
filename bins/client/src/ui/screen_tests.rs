@@ -3321,7 +3321,7 @@ fn the_phone_exit_is_the_breadcrumb_only() {
 }
 
 // ---------------------------------------------------------------------------
-// The cook (`ui::cook`): an inline, fixed-palette illustration in the transcript.
+// The cook (`ui::cook`): a fixed-palette illustration pinned above the composer.
 // ---------------------------------------------------------------------------
 
 /// The cook's three accessible names, exactly as `ui::cook` paints them.
@@ -3389,10 +3389,14 @@ fn the_cook_paints_only_while_a_turn_exists() {
     }
 }
 
-/// The cook is a row: below the newest message, above the composer, at the
+/// The cook is fixed in a strip between the transcript and the composer, at the
 /// illustration's small size, at both widths and in both themes.
+///
+/// Inline at the end of the transcript it jumped with every streamed delta; the
+/// strip is outside the scroll area, so it sits below the transcript's viewport
+/// and above the composer, left-aligned with the prose.
 #[test]
-fn the_cook_sits_inline_below_the_newest_message_and_above_the_composer() {
+fn the_cook_is_fixed_between_the_transcript_and_the_composer() {
     for (width, height) in COOK_SIZES {
         let size = egui::vec2(width, height);
         for theme in [ThemeChoice::Dark, ThemeChoice::Light] {
@@ -3420,31 +3424,30 @@ fn the_cook_sits_inline_below_the_newest_message_and_above_the_composer() {
                 "{case}: the illustration is {cook:?}, not the {expected} pt square"
             );
             assert!(
-                viewport.contains_rect(cook),
-                "{case}: the illustration {cook:?} leaves the transcript viewport {viewport:?}"
+                cook.top() >= viewport.bottom() - 0.5,
+                "{case}: the illustration {cook:?} is inside the transcript viewport \
+                 {viewport:?}, so it would scroll with the content"
             );
 
             let composer = composer_rect(&capture, &case);
             assert!(
-                !cook.intersects(composer),
-                "{case}: the illustration {cook:?} covers the composer {composer:?}"
+                cook.bottom() <= composer.top() + 0.5,
+                "{case}: the illustration {cook:?} is not above the composer {composer:?}"
             );
 
             let last = capture.rect_of("note 23").unwrap_or_else(|| {
                 panic!(
-                    "{case}: the newest row is not in the frame, so the inline \
-                     assertion would prove nothing: {:?}",
+                    "{case}: the newest row is not in the frame: {:?}",
                     capture.texts
                 )
             });
             assert!(
                 last.bottom() <= cook.top() + 0.5,
-                "{case}: the illustration {cook:?} is not below the newest row {last:?}"
+                "{case}: the illustration {cook:?} overlaps the newest row {last:?}"
             );
             assert!(
                 (cook.min.x - last.min.x).abs() < 1.0,
-                "{case}: the illustration starts at x={:.1}, not the prose's x={:.1}, so it \
-                 does not read as the agent's last row",
+                "{case}: the illustration starts at x={:.1}, not the prose's x={:.1}",
                 cook.min.x,
                 last.min.x
             );
@@ -3452,14 +3455,10 @@ fn the_cook_sits_inline_below_the_newest_message_and_above_the_composer() {
     }
 }
 
-/// The cook scrolls with the transcript: a wheel moves it by the same delta as
-/// the newest row.
-///
-/// An overlay would stay pinned to the viewport. The wheel is small (`40` px)
-/// so the illustration stays inside the window — at the bottom its top is
-/// `SIZE + P12` above the viewport's bottom, which is more than 40.
+/// The cook stays put while the transcript scrolls: a wheel moves the newest
+/// row but not the illustration.
 #[test]
-fn the_cook_scrolls_with_the_transcript() {
+fn the_cook_stays_put_while_the_transcript_scrolls() {
     for (width, height) in COOK_SIZES {
         let size = egui::vec2(width, height);
         for theme in [ThemeChoice::Dark, ThemeChoice::Light] {
@@ -3470,7 +3469,7 @@ fn the_cook_scrolls_with_the_transcript() {
             let before = harness.settle(|ui| app.frame_ui(ui));
             let cook_before = before
                 .rect_of(COOK_RUNNING)
-                .unwrap_or_else(|| panic!("{case}: the cook is not painted at the bottom"));
+                .unwrap_or_else(|| panic!("{case}: the cook is not painted"));
             let last_before = before
                 .rect_of("note 23")
                 .unwrap_or_else(|| panic!("{case}: the newest row is not painted at the bottom"));
@@ -3480,13 +3479,9 @@ fn the_cook_scrolls_with_the_transcript() {
                 egui::vec2(0.0, 40.0),
                 |ui| app.frame_ui(ui),
             );
-            let cook_after = capture.rect_of(COOK_RUNNING).unwrap_or_else(|| {
-                panic!(
-                    "{case}: the cook left the frame after a 40 px wheel, so it was \
-                     clipped rather than laid out inline: {:?}",
-                    capture.texts
-                )
-            });
+            let cook_after = capture
+                .rect_of(COOK_RUNNING)
+                .unwrap_or_else(|| panic!("{case}: the cook left the frame after a wheel"));
             let last_after = capture.rect_of("note 23").unwrap_or_else(|| {
                 panic!(
                     "{case}: the newest row left the frame after a 40 px wheel: {:?}",
@@ -3494,18 +3489,15 @@ fn the_cook_scrolls_with_the_transcript() {
                 )
             });
 
-            let cook_delta = cook_after.min.y - cook_before.min.y;
             let last_delta = last_after.min.y - last_before.min.y;
             assert!(
                 last_delta.abs() > 20.0,
                 "{case}: the transcript did not move, so the wheel proves nothing \
                  (row delta {last_delta:.1})"
             );
-            assert!(
-                (cook_delta - last_delta).abs() < 1.0,
-                "{case}: the cook moved {cook_delta:.1} px while the newest row moved \
-                 {last_delta:.1} px; an illustration that does not follow the content is \
-                 an overlay"
+            assert_eq!(
+                cook_after, cook_before,
+                "{case}: the cook moved while the transcript scrolled; it must be fixed"
             );
         }
     }
@@ -3546,11 +3538,7 @@ fn the_cook_paints_the_same_illustration_in_both_themes() {
     }
 }
 
-/// The jump control still targets the true bottom, cook included.
-///
-/// If the jump target stopped at the last message, the view would land with the
-/// illustration's row still below the window: the cook's bottom would not meet
-/// the `P12` tail at the viewport's bottom, and the control would not disappear.
+/// The jump control still reaches the true bottom while the cook is painted.
 #[test]
 fn the_jump_control_reaches_the_bottom_with_the_cook_painted() {
     for (width, height) in COOK_SIZES {
@@ -3593,31 +3581,10 @@ fn the_jump_control_reaches_the_bottom_with_the_cook_painted() {
                 landed.texts
             );
 
-            let viewport = app
-                .transcript
-                .viewport
-                .unwrap_or_else(|| panic!("{case}: the transcript recorded no viewport"));
-            let cook = landed.rect_of(COOK_RUNNING).unwrap_or_else(|| {
-                panic!(
-                    "{case}: the cook is not painted at the end after the jump: {:?}",
-                    landed.texts
-                )
-            });
             assert!(
-                viewport.contains_rect(cook),
-                "{case}: the landed cook {cook:?} is outside the viewport {viewport:?}"
-            );
-            // The allocated rect is followed by egui's item spacing before the
-            // P12 tail, so allow one `P8` of slack. A target that stopped at the
-            // last message would leave the cook's whole `SIZE + P8` row below
-            // the bottom instead.
-            assert!(
-                (cook.max.y - (viewport.bottom() - space::P12)).abs() <= space::P8 + 0.5,
-                "{case}: the cook's bottom is {:.1}, not the viewport bottom {:.1} minus \
-                 the {} pt tail, so the jump target stopped short of the true bottom",
-                cook.max.y,
-                viewport.bottom(),
-                space::P12
+                landed.rect_of(COOK_RUNNING).is_some(),
+                "{case}: the cook is not painted after the jump: {:?}",
+                landed.texts
             );
         }
     }
