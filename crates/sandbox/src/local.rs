@@ -205,7 +205,11 @@ mod tests {
     async fn a_timed_out_command_takes_its_grandchildren_with_it() {
         let (_dir, sandbox) = sandbox();
         let mut request = ExecRequest::new("sleep 30 & echo $!; sleep 30");
-        request.timeout = Duration::from_millis(300);
+        // Long enough for the login shell (`sh -lc`; macOS runs `path_helper`)
+        // to reach `echo $!` even on a loaded machine — at 300 ms the timeout
+        // sometimes fired first and the pid line was empty. Both sleeps are
+        // 30 s, so 2 s still proves the group kill.
+        request.timeout = Duration::from_secs(2);
         let started = Instant::now();
         let output = sandbox.exec(request).await.unwrap();
         assert!(output.timed_out);
@@ -213,7 +217,7 @@ mod tests {
         // the call hangs for as long as the orphan lives. The group kill closes
         // both at once.
         assert!(
-            started.elapsed() < Duration::from_secs(3),
+            started.elapsed() < Duration::from_secs(6),
             "the timeout waited for a background child: {:?}",
             started.elapsed()
         );
