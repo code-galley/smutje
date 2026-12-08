@@ -805,6 +805,98 @@ impl MessageRepository for PgStore {
     }
 }
 
+/// A stored AT Protocol (PDS) OAuth session.
+///
+/// `secrets` is the opaque, decrypted secret JSON the caller built
+/// (`access_token`/`refresh_token`/`dpop_private`); the remaining fields are the
+/// routing values a refresh needs.
+#[derive(Debug, Clone)]
+pub struct StoredAtProtoSession {
+    /// Decrypted secret JSON produced by the caller.
+    pub secrets: String,
+    /// Authorization-server token endpoint.
+    pub token_endpoint: String,
+    /// OAuth client id.
+    pub client_id: String,
+    /// PDS base URL, when known.
+    pub pds_url: Option<String>,
+    /// Granted scope.
+    pub scope: String,
+    /// Access-token expiry, when known.
+    pub expires_at: Option<chrono::DateTime<chrono::Utc>>,
+}
+
+impl PgStore {
+    /// Saves (or replaces) a user's AT Protocol PDS session, encrypting `secrets`.
+    pub async fn save_atproto_session(
+        &self,
+        user: UserId,
+        session: &StoredAtProtoSession,
+        cipher: &SecretCipher,
+    ) -> Result<()> {
+        let encrypted = cipher.encrypt(&session.secrets)?;
+        sqlx::query(
+            "INSERT INTO atproto_sessions \
+                (user_id, secret_ciphertext, token_endpoint, client_id, pds_url, scope, expires_at) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7) \
+             ON CONFLICT (user_id) DO UPDATE SET \
+                 secret_ciphertext = EXCLUDED.secret_ciphertext, \
+                 token_endpoint = EXCLUDED.token_endpoint, \
+                 client_id = EXCLUDED.client_id, \
+                 pds_url = EXCLUDED.pds_url, \
+                 scope = EXCLUDED.scope, \
+                 expires_at = EXCLUDED.expires_at, \
+                 updated_at = now()",
+        )
+        .bind(user.as_uuid())
+        .bind(encrypted)
+        .bind(&session.token_endpoint)
+        .bind(&session.client_id)
+        .bind(&session.pds_url)
+        .bind(&session.scope)
+        .bind(session.expires_at)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// Loads and decrypts a user's AT Protocol PDS session.
+    pub async fn load_atproto_session(
+        &self,
+        user: UserId,
+        cipher: &SecretCipher,
+    ) -> Result<Option<StoredAtProtoSession>> {
+        let row = sqlx::query(
+            "SELECT secret_ciphertext, token_endpoint, client_id, pds_url, scope, expires_at \
+             FROM atproto_sessions WHERE user_id = $1",
+        )
+        .bind(user.as_uuid())
+        .fetch_optional(&self.pool)
+        .await?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let blob: Vec<u8> = row.try_get("secret_ciphertext")?;
+        Ok(Some(StoredAtProtoSession {
+            secrets: cipher.decrypt(&blob)?,
+            token_endpoint: row.try_get("token_endpoint")?,
+            client_id: row.try_get("client_id")?,
+            pds_url: row.try_get("pds_url")?,
+            scope: row.try_get("scope")?,
+            expires_at: row.try_get("expires_at")?,
+        }))
+    }
+
+    /// Deletes a user's AT Protocol PDS session.
+    pub async fn delete_atproto_session(&self, user: UserId) -> Result<bool> {
+        let result = sqlx::query("DELETE FROM atproto_sessions WHERE user_id = $1")
+            .bind(user.as_uuid())
+            .execute(&self.pool)
+            .await?;
+        Ok(result.rows_affected() > 0)
+    }
+}
+
 #[async_trait]
 impl ProviderCredentialRepository for PgStore {
     async fn upsert_provider_credential(

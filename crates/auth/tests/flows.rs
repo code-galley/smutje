@@ -576,12 +576,12 @@ async fn atproto_par_dpop_flow() {
         .expect_err("issuer mismatch");
     assert!(matches!(mismatch, AuthError::IssuerMismatch { .. }));
 
-    let identity = client
+    let login = client
         .complete_atproto("at-code", Some(&format!("{base}/at")), &start.login_state)
         .await
         .expect("complete AT");
     assert_eq!(
-        identity,
+        login.identity,
         Identity {
             provider: "atproto".to_owned(),
             subject: "did:plc:abc123".to_owned(),

@@ -8,14 +8,14 @@ use chrono::{Duration as ChronoDuration, Utc};
 use rand::{RngCore, rngs::OsRng};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use smutje_auth::LoginState;
+use smutje_auth::{AtProtoSession, LoginState};
 use smutje_protocol::{
     AuthSessionResponse, Device, DeviceId, DeviceInfo, IdentityInfo, MeResponse, User, UserId,
 };
 use smutje_storage::{
     AuthStateRecord, AuthStateRepository, DeviceRepository, Identity, IdentityRepository,
     NewAuthToken, NewDevice, NewIdentity, PgStore, ProjectRepository, SecretCipher, StorageError,
-    TokenKind, TokenRepository, UserRepository,
+    StoredAtProtoSession, TokenKind, TokenRepository, UserRepository,
 };
 use uuid::Uuid;
 
@@ -43,6 +43,15 @@ pub struct IssuedTokens {
     pub expires_in: u64,
     /// Refresh lifetime in seconds.
     pub refresh_expires_in: u64,
+}
+
+/// The secret half of a stored AT Protocol session (encrypted at rest).
+#[derive(Debug, Serialize, Deserialize)]
+struct AtProtoSecrets {
+    access_token: String,
+    refresh_token: String,
+    /// Base64 (URL-safe, unpadded) serialized DPoP private key.
+    dpop_private: String,
 }
 
 /// Decrypted login state plus server-only bookkeeping.
@@ -140,6 +149,39 @@ impl AuthService {
             expires_in: self.access_ttl.as_secs(),
             refresh_expires_in: self.refresh_ttl.as_secs(),
         })
+    }
+
+    /// Persists an AT Protocol PDS session (encrypted) so it can be refreshed.
+    pub async fn save_atproto_session(
+        &self,
+        user: UserId,
+        session: &AtProtoSession,
+    ) -> Result<(), StorageError> {
+        let secrets = AtProtoSecrets {
+            access_token: session.access_token.clone(),
+            refresh_token: session.refresh_token.clone(),
+            dpop_private: URL_SAFE_NO_PAD.encode(&session.dpop_private),
+        };
+        let secrets = serde_json::to_string(&secrets).map_err(|error| {
+            StorageError::Crypto(format!("could not serialize AT Protocol session: {error}"))
+        })?;
+        let expires_at = session
+            .expires_in
+            .map(|seconds| Utc::now() + ChronoDuration::seconds(seconds as i64));
+        self.store
+            .save_atproto_session(
+                user,
+                &StoredAtProtoSession {
+                    secrets,
+                    token_endpoint: session.token_endpoint.clone(),
+                    client_id: session.client_id.clone(),
+                    pds_url: session.pds_url.clone(),
+                    scope: session.scope.clone(),
+                    expires_at,
+                },
+                &self.cipher,
+            )
+            .await
     }
 
     /// Resolves an access token to a context, touching the device.

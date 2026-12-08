@@ -8,7 +8,7 @@ use axum::{
     response::{IntoResponse, Redirect, Response},
 };
 use serde::Deserialize;
-use smutje_auth::Identity;
+use smutje_auth::{AtProtoSession, Identity};
 use smutje_protocol::{
     AtProtoLoginStartRequest, AuthExchangeRequest, AuthSessionResponse, DeviceId, DeviceInfo,
     DeviceList, LoginProviderInfo, LoginProviderList, LoginStartResponse, MeResponse,
@@ -137,12 +137,12 @@ pub async fn atproto_callback(
             "unknown or expired login state".into(),
         ));
     };
-    let identity = state
+    let login = state
         .auth_client
         .complete_atproto(&query.code, query.iss.as_deref(), &stored.login)
         .await
         .map_err(auth_error)?;
-    complete_login(&state, identity, stored).await
+    complete_login(&state, login.identity, login.session, stored).await
 }
 
 /// `GET /api/v1/auth/callback/oidc/{provider}`
@@ -171,7 +171,7 @@ pub async fn oidc_callback(
         .complete_oidc(&provider, &query.code, &stored.login)
         .await
         .map_err(auth_error)?;
-    complete_login(&state, identity, stored).await
+    complete_login(&state, identity, None, stored).await
 }
 
 /// `POST /api/v1/auth/refresh`
@@ -349,6 +349,7 @@ async fn start_oidc(
 async fn finish_login(
     state: &AppState,
     identity: Identity,
+    pds_session: Option<AtProtoSession>,
     stored: StoredLoginState,
 ) -> Result<AuthSessionResponse, ApiError> {
     state
@@ -361,6 +362,13 @@ async fn finish_login(
         .resolve_identity(&identity, stored.link_user)
         .await
         .map_err(ApiError::from)?;
+    if let Some(session) = pds_session {
+        state
+            .auth_svc
+            .save_atproto_session(user.id, &session)
+            .await
+            .map_err(ApiError::internal)?;
+    }
     let device = state
         .auth_svc
         .create_device(user.id, &stored.device)
@@ -381,10 +389,11 @@ async fn finish_login(
 async fn complete_login(
     state: &AppState,
     identity: Identity,
+    pds_session: Option<AtProtoSession>,
     stored: StoredLoginState,
 ) -> Result<Response, ApiError> {
     let redirect = stored.app_redirect.clone();
-    let session = finish_login(state, identity, stored).await?;
+    let session = finish_login(state, identity, pds_session, stored).await?;
     if let Some(redirect) = redirect {
         let code = state
             .auth_svc

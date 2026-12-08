@@ -14,6 +14,7 @@ mod error;
 mod oidc;
 mod util;
 
+pub use atproto::{AtProtoLogin, AtProtoSession};
 pub use config::{
     Allowlist, AtProtoConfig, AuthConfig, Identity, OidcProviderConfig, ProviderKind,
     ProviderSummary,

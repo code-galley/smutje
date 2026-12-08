@@ -16,6 +16,62 @@ use crate::{
     },
 };
 
+/// The PDS OAuth session worth persisting: the tokens plus what a later refresh
+/// needs (the DPoP key, the token endpoint, and the client id).
+#[derive(Debug, Clone)]
+pub struct AtProtoSession {
+    /// Current PDS access token.
+    pub access_token: String,
+    /// Rotating PDS refresh token (single use on refresh).
+    pub refresh_token: String,
+    /// Access-token lifetime in seconds, when the server reports it.
+    pub expires_in: Option<u64>,
+    /// Authorization-server token endpoint.
+    pub token_endpoint: String,
+    /// OAuth client id used for the flow.
+    pub client_id: String,
+    /// Granted scope.
+    pub scope: String,
+    /// PDS base URL, when known.
+    pub pds_url: Option<String>,
+    /// Serialized DPoP private key the session is bound to.
+    pub dpop_private: Vec<u8>,
+}
+
+/// A completed AT Protocol login: the identity plus the PDS session to persist.
+#[derive(Debug, Clone)]
+pub struct AtProtoLogin {
+    /// The authenticated identity.
+    pub identity: Identity,
+    /// The PDS session, when the server issued a refresh token.
+    pub session: Option<AtProtoSession>,
+}
+
+/// Builds an [`AtProtoSession`] from a token-endpoint response.
+///
+/// Returns `None` when the response carries no `refresh_token` (AT Protocol
+/// issues one, but a server that does not leaves nothing to refresh), so the
+/// caller stores only a session it can actually refresh.
+fn pds_session_from_tokens(
+    tokens: &Value,
+    token_endpoint: &str,
+    client_id: &str,
+    scope: &str,
+    pds_url: Option<&str>,
+    dpop_private: &[u8],
+) -> Option<AtProtoSession> {
+    Some(AtProtoSession {
+        access_token: json_string(tokens, "access_token")?,
+        refresh_token: json_string(tokens, "refresh_token")?,
+        expires_in: tokens.get("expires_in").and_then(Value::as_u64),
+        token_endpoint: token_endpoint.to_owned(),
+        client_id: client_id.to_owned(),
+        scope: scope.to_owned(),
+        pds_url: pds_url.map(str::to_owned),
+        dpop_private: dpop_private.to_vec(),
+    })
+}
+
 impl AuthClient {
     /// Starts an AT Protocol authorization flow for a handle or DID.
     #[allow(clippy::missing_errors_doc)]
@@ -114,14 +170,15 @@ impl AuthClient {
         })
     }
 
-    /// Completes an AT Protocol flow and returns the authenticated identity.
+    /// Completes an AT Protocol flow and returns the identity plus the PDS
+    /// session (for persistence and later refresh).
     #[allow(clippy::missing_errors_doc)]
     pub async fn complete_atproto(
         &self,
         code: &str,
         iss: Option<&str>,
         state: &LoginState,
-    ) -> Result<Identity, AuthError> {
+    ) -> Result<AtProtoLogin, AuthError> {
         let config = self.config.atproto.as_ref().ok_or_else(|| {
             AuthError::InvalidRequest("AT Protocol login is not configured".to_owned())
         })?;
@@ -196,13 +253,65 @@ impl AuthClient {
             .or_else(|| state.subject.clone())
             .ok_or_else(|| AuthError::InvalidResponse("session response has no DID".to_owned()))?;
         let handle = json_string(&session, "handle").or_else(|| state.handle.clone());
-        Ok(Identity {
+        let identity = Identity {
             provider: "atproto".to_owned(),
             subject,
             display_name: handle.clone(),
             handle,
             email: json_string(&session, "email"),
+        };
+        let pds_session = pds_session_from_tokens(
+            &tokens,
+            &state.token_endpoint,
+            &state.client_id,
+            &config.scopes,
+            state.pds_url.as_deref(),
+            dpop_bytes,
+        );
+        Ok(AtProtoLogin {
+            identity,
+            session: pds_session,
         })
+    }
+
+    /// Refreshes a PDS session. AT Protocol refresh is DPoP-bound and rotates
+    /// the refresh token, so the returned session replaces the stored one.
+    #[allow(clippy::missing_errors_doc)]
+    pub async fn refresh_atproto(
+        &self,
+        session: &AtProtoSession,
+    ) -> Result<AtProtoSession, AuthError> {
+        let config = self.config.atproto.as_ref().ok_or_else(|| {
+            AuthError::InvalidRequest("AT Protocol login is not configured".to_owned())
+        })?;
+        let dpop = DpopKey::from_bytes(&session.dpop_private)?;
+        let token_endpoint = secure_url(&session.token_endpoint, config.allow_http)?;
+        let form: Vec<(&str, String)> = vec![
+            ("grant_type", "refresh_token".to_owned()),
+            ("refresh_token", session.refresh_token.clone()),
+            ("client_id", session.client_id.clone()),
+        ];
+        let (status, body) = dpop_send(|nonce| {
+            let proof = dpop.proof("POST", token_endpoint.as_str(), nonce, None)?;
+            Ok(self
+                .http
+                .post(token_endpoint.clone())
+                .header(ACCEPT, "application/json")
+                .header("DPoP", proof)
+                .form(&form))
+        })
+        .await?;
+        ensure_success(status, &body)?;
+        let tokens = parse_token_response(&body)?;
+        pds_session_from_tokens(
+            &tokens,
+            &session.token_endpoint,
+            &session.client_id,
+            &session.scope,
+            session.pds_url.as_deref(),
+            &session.dpop_private,
+        )
+        .ok_or_else(|| AuthError::InvalidResponse("refresh response is missing a token".to_owned()))
     }
 
     async fn resolve_handle(
@@ -495,7 +604,7 @@ fn did_from_resolver_body(body: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{did_from_resolver_body, normalized_handle};
+    use super::{did_from_resolver_body, normalized_handle, pds_session_from_tokens};
 
     #[test]
     fn a_pasted_at_sign_is_not_part_of_the_handle() {
@@ -521,5 +630,34 @@ mod tests {
         );
         assert_eq!(did_from_resolver_body(r#"{"did":"nope"}"#), None);
         assert_eq!(did_from_resolver_body("not a did"), None);
+    }
+
+    #[test]
+    fn a_token_response_becomes_a_pds_session() {
+        let tokens: serde_json::Value = serde_json::from_str(
+            r#"{"access_token":"at","refresh_token":"rt","expires_in":3600,"token_type":"DPoP"}"#,
+        )
+        .unwrap();
+        let session = pds_session_from_tokens(
+            &tokens,
+            "https://pds.example/token",
+            "client-x",
+            "atproto",
+            Some("https://pds.example"),
+            b"dpop-key",
+        )
+        .expect("a refresh token makes a persistable session");
+        assert_eq!(session.access_token, "at");
+        assert_eq!(session.refresh_token, "rt");
+        assert_eq!(session.expires_in, Some(3600));
+        assert_eq!(session.pds_url.as_deref(), Some("https://pds.example"));
+        assert_eq!(session.dpop_private, b"dpop-key");
+
+        let without_refresh: serde_json::Value =
+            serde_json::from_str(r#"{"access_token":"at"}"#).unwrap();
+        assert!(
+            pds_session_from_tokens(&without_refresh, "t", "c", "s", None, b"k").is_none(),
+            "no refresh token means nothing to persist"
+        );
     }
 }
