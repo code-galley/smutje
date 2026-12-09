@@ -131,6 +131,7 @@ SMUTJE_AUTH_CONFIG="$data_dir/auth.toml" \
 SMUTJE_PUBLIC_URL="$base_url" \
 SMUTJE_DATA_DIR="$data_dir" \
 RUST_LOG="${RUST_LOG:-smutje_server=info}" \
+RUST_BACKTRACE=0 \
   "$cargo_cmd" run -q -p smutje-server >"$data_dir/server.log" 2>&1 &
 server_pid=$!
 

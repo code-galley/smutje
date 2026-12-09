@@ -3623,3 +3623,13 @@ failed with "Non-tracking remote bookmark main@origin exists". This is why
   starts the working copy on it (`jj new <bookmark>`).
 - The regression test `a_clone_of_a_master_headed_remote_can_push` resets the
   remote's `HEAD` to `master`, so the Mac now exercises the CI condition too.
+
+Follow-up (2026-12-09): importing an external repository whose default branch
+is `master` had the same root cause. The clone had no local `main`, so seeding
+the server remote (`push --bookmark main`) failed with "No such bookmark: main".
+`JjRepo::clone` now also creates the sync bookmark at the cloned head (`@-`)
+when the clone has history but no such bookmark. The test
+`a_clone_of_a_master_only_repository_gets_the_sync_bookmark` covers this.
+`scripts/handoff-e2e.sh` now starts the server with `RUST_BACKTRACE=0`. CI sets
+`RUST_BACKTRACE=1`, and the script's 40-line failure tail then showed only the
+backtrace and not the startup error.

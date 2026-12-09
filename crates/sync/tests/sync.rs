@@ -126,6 +126,53 @@ async fn a_clone_of_a_master_headed_remote_can_push() {
     assert!(checkpoint.pushed);
 }
 
+/// Cloning an external repository whose only branch is `master` yields a
+/// local `main` at its head, so the server can seed its remote from it.
+#[tokio::test]
+async fn a_clone_of_a_master_only_repository_gets_the_sync_bookmark() {
+    if !require_jj().await {
+        return;
+    }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let upstream = dir.path().join("upstream");
+    let git = |args: &[&str]| {
+        let status = std::process::Command::new("git")
+            .args(["-c", "user.name=T", "-c", "user.email=t@x.invalid"])
+            .args(["-c", "commit.gpgsign=false"])
+            .args(args)
+            .current_dir(&upstream)
+            .status()
+            .expect("run git");
+        assert!(status.success(), "git {args:?}");
+    };
+    std::fs::create_dir_all(&upstream).expect("upstream dir");
+    git(&["init", "-q", "--initial-branch=master"]);
+    write(&upstream, "README.md", "imported\n");
+    git(&["add", "README.md"]);
+    git(&["commit", "-qm", "initial"]);
+
+    let clone = JjRepo::clone(
+        upstream.to_str().expect("UTF-8"),
+        dir.path().join("clone"),
+        default_config(),
+    )
+    .await
+    .expect("clone a master-only repository");
+    // The server's import path: seed its own remote before any checkpoint.
+    let server = dir.path().join("server.git");
+    init_bare_remote(&server, Path::new("git"), "main")
+        .await
+        .expect("server remote");
+    clone
+        .ensure_remote("smutje-import", server.to_str().expect("UTF-8"))
+        .await
+        .expect("add the server remote");
+    clone
+        .push_remote("smutje-import")
+        .await
+        .expect("seeding the server remote pushes main");
+}
+
 #[tokio::test]
 async fn clones_converge_through_remote() {
     if !require_jj().await {

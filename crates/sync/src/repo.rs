@@ -135,7 +135,32 @@ impl JjRepo {
         .await?;
         let repo = Self::open(dest, config).await?;
         repo.track_remote_bookmark().await?;
+        repo.adopt_cloned_head().await?;
         Ok(repo)
+    }
+
+    /// Create the sync bookmark at the cloned head when the clone has none.
+    ///
+    /// Importing a repository whose default branch is not the sync bookmark
+    /// (`master`, `trunk`) leaves no local `main`, so seeding the server remote
+    /// with `push --bookmark main` fails with "No such bookmark: main". The
+    /// clone's working copy sits on the default branch's head, so `@-` is the
+    /// history to adopt. An empty clone (`@-` is the root) has nothing to name.
+    async fn adopt_cloned_head(&self) -> Result<(), SyncError> {
+        let bookmark = self.config.bookmark.as_str();
+        let local = format!("{bookmark}:");
+        let listed = self.jj(&["bookmark", "list", bookmark]).await?;
+        if listed.lines().any(|line| line.starts_with(&local)) {
+            return Ok(());
+        }
+        let head = self
+            .jj(&["log", "--no-graph", "-r", "@- ~ root()", "-T", "commit_id"])
+            .await?;
+        if !head.trim().is_empty() {
+            self.jj(&["bookmark", "create", bookmark, "-r", "@-"])
+                .await?;
+        }
+        Ok(())
     }
 
     /// Track `<bookmark>@<remote>` when the clone left it untracked.
