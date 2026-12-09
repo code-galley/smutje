@@ -190,7 +190,7 @@ impl AppState {
                 "closed permission prompts left open by a previous run"
             );
         }
-        let reset = store.reset_orphaned_sessions().await?;
+        let reset = store.reset_orphaned_sessions(&orphaned).await?;
         if reset > 0 {
             tracing::warn!(
                 sessions = reset,

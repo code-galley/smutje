@@ -149,7 +149,7 @@ echo "==> second executor fetches the resolution"
 
 echo "==> importing an external Git repository"
 upstream="$client_dir/upstream"
-git init -q "$upstream"
+git init -q --initial-branch=master "$upstream"
 printf 'imported\n' >"$upstream/README.md"
 (
   cd "$upstream"

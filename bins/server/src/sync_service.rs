@@ -137,6 +137,11 @@ impl SyncService {
         repo.fetch()
             .await
             .context("refreshing the project remote")?;
+        // The fetch from the repointed remote brings `main@origin` in
+        // untracked; the import checkpoint's push needs it tracked.
+        repo.track_remote_bookmark()
+            .await
+            .context("tracking the project bookmark")?;
         repo.checkpoint(&format!("Import from {git_url}"))
             .await
             .context("pushing the imported repository")?;

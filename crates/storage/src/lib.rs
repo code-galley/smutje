@@ -463,15 +463,23 @@ impl PgStore {
     /// `updated_at` is deliberately untouched: a boot repair is not
     /// user-visible activity, and bumping it would reorder every stale
     /// conversation in the sidebar and the project list.
-    pub async fn reset_orphaned_sessions(&self) -> Result<u64> {
+    ///
+    /// Only `ids` are reset — the rows the caller read with
+    /// [`Self::orphaned_session_ids`] and will announce. Resetting every match
+    /// would let a concurrent boot against the same database (the test suite
+    /// shares one) idle a row it never read and so never announced.
+    pub async fn reset_orphaned_sessions(&self, ids: &[SessionId]) -> Result<u64> {
+        let ids: Vec<Uuid> = ids.iter().map(|id| id.as_uuid()).collect();
         let result = sqlx::query(
             "UPDATE sessions SET status = $1 \
-             WHERE status IN ($2, $3, $4) AND executor_device_id IS NULL",
+             WHERE status IN ($2, $3, $4) AND executor_device_id IS NULL \
+               AND id = ANY($5)",
         )
         .bind(status_to_str(SessionStatus::Idle))
         .bind(status_to_str(SessionStatus::Active))
         .bind(status_to_str(SessionStatus::WaitingForPermission))
         .bind(status_to_str(SessionStatus::Migrating))
+        .bind(&ids)
         .execute(&self.pool)
         .await?;
         Ok(result.rows_affected())

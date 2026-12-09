@@ -3633,3 +3633,24 @@ when the clone has history but no such bookmark. The test
 `scripts/handoff-e2e.sh` now starts the server with `RUST_BACKTRACE=0`. CI sets
 `RUST_BACKTRACE=1`, and the script's 40-line failure tail then showed only the
 backtrace and not the startup error.
+
+Follow-up 2 (2026-12-09): the import flow repoints `origin` at the server
+remote and fetches, which brings `main@origin` in untracked again, so the import
+checkpoint's push failed. `JjRepo::track_remote_bookmark` is now public and
+returns whether it tracked anything. `clone` still starts the working copy on
+the bookmark when it had to track it, and the import calls
+`track_remote_bookmark` after its fetch. `scripts/sync-e2e.sh` now creates the
+upstream repo with `--initial-branch=master`, so every machine runs the case
+that only failed in CI.
+
+## 2026-12-09 — A boot resets only the orphaned sessions it read
+
+`AppState::assemble` reads the orphaned session ids, announces a
+`SessionUpdated` for each one, and resets them to idle. The reset was a global
+`UPDATE`, though. Another boot against the same database (CI's tests share one
+Postgres) could idle a row that this boot read after the other boot's read,
+which left a healed session with no announcement. The test
+`a_restart_does_not_leave_a_server_session_busy` failed in CI this way.
+`PgStore::reset_orphaned_sessions(ids)` now resets only the ids passed in. In
+production only one server boots against a database, so behavior there is
+unchanged.

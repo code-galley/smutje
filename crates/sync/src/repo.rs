@@ -134,7 +134,13 @@ impl JjRepo {
         )
         .await?;
         let repo = Self::open(dest, config).await?;
-        repo.track_remote_bookmark().await?;
+        if repo.track_remote_bookmark().await? {
+            // A clone that had to track the bookmark itself also based its
+            // working copy on the root commit rather than the bookmark, so a
+            // checkpoint would move `main` sideways; start on the bookmark, as
+            // a clone of a `main`-headed remote does.
+            repo.jj(&["new", repo.config.bookmark.as_str()]).await?;
+        }
         repo.adopt_cloned_head().await?;
         Ok(repo)
     }
@@ -163,27 +169,26 @@ impl JjRepo {
         Ok(())
     }
 
-    /// Track `<bookmark>@<remote>` when the clone left it untracked.
+    /// Track `<bookmark>@<remote>` when it exists but is untracked; returns
+    /// whether it did.
     ///
     /// `jj git clone` only tracks the remote's default branch, read from the
     /// bare repo's `HEAD`. A remote created by a host git whose default is
-    /// `master` leaves `main@origin` untracked, and the first checkpoint push
-    /// then fails with "Non-tracking remote bookmark main@origin exists". The
-    /// same clone also bases its working copy on the root commit instead of
-    /// the bookmark, so a checkpoint would move `main` sideways; start a fresh
-    /// change on the bookmark, as a clone of a `main`-headed remote does. An
-    /// empty remote has no such bookmark, so there is nothing to track.
-    async fn track_remote_bookmark(&self) -> Result<(), SyncError> {
+    /// `master` leaves `main@origin` untracked, as does fetching after
+    /// repointing a remote's URL (the import flow). A push then fails with
+    /// "Non-tracking remote bookmark main@origin exists". An empty remote has
+    /// no such bookmark, so there is nothing to track.
+    pub async fn track_remote_bookmark(&self) -> Result<bool, SyncError> {
         let untracked = format!("{}@{}:", self.config.bookmark, self.config.remote);
         let listed = self
             .jj(&["bookmark", "list", "--all-remotes", &self.config.bookmark])
             .await?;
-        if listed.lines().any(|line| line.starts_with(&untracked)) {
-            let remote_ref = format!("{}@{}", self.config.bookmark, self.config.remote);
-            self.jj(&["bookmark", "track", &remote_ref]).await?;
-            self.jj(&["new", &self.config.bookmark]).await?;
+        if !listed.lines().any(|line| line.starts_with(&untracked)) {
+            return Ok(false);
         }
-        Ok(())
+        let remote_ref = format!("{}@{}", self.config.bookmark, self.config.remote);
+        self.jj(&["bookmark", "track", &remote_ref]).await?;
+        Ok(true)
     }
 
     /// Open an existing jj working copy.

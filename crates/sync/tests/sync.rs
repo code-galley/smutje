@@ -171,6 +171,22 @@ async fn a_clone_of_a_master_only_repository_gets_the_sync_bookmark() {
         .push_remote("smutje-import")
         .await
         .expect("seeding the server remote pushes main");
+
+    // Repoint `origin` at the server and checkpoint, as the import finishes.
+    clone
+        .set_remote_url("origin", server.to_str().expect("UTF-8"))
+        .await
+        .expect("repoint origin");
+    clone.fetch().await.expect("fetch the server remote");
+    clone
+        .track_remote_bookmark()
+        .await
+        .expect("track main@origin");
+    let checkpoint = clone
+        .checkpoint("Import")
+        .await
+        .expect("the import checkpoint pushes");
+    assert!(checkpoint.pushed);
 }
 
 #[tokio::test]
