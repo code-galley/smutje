@@ -31,6 +31,34 @@ use tower::ServiceExt;
 
 const TOKEN: &str = "test-token";
 
+/// A database of this test's own on the shared `TEST_DATABASE_URL` server.
+///
+/// CI points every test at one Postgres service. The server's boot repair is
+/// database-wide by design (one server per database), so tests sharing a
+/// database heal each other's in-flight sessions. Each harness gets a fresh,
+/// empty database instead.
+async fn isolated_database(shared_url: &str) -> Option<String> {
+    let admin = match PgStore::connect(shared_url).await {
+        Ok(store) => store,
+        Err(error) => {
+            eprintln!("skipping: cannot connect to TEST_DATABASE_URL: {error}");
+            return None;
+        }
+    };
+    let name = format!("smutje_test_{}", uuid::Uuid::new_v4().simple());
+    if let Err(error) = sqlx::query(&format!("CREATE DATABASE {name}"))
+        .execute(admin.pool())
+        .await
+    {
+        eprintln!("skipping: cannot create a test database: {error}");
+        return None;
+    }
+    let base = shared_url
+        .rsplit_once('/')
+        .map_or(shared_url, |(base, _)| base);
+    Some(format!("{base}/{name}"))
+}
+
 struct Harness {
     app: Router,
     state: AppState,
@@ -55,7 +83,7 @@ async fn harness_with_settings(
     configure: impl FnOnce(&mut Settings),
 ) -> Option<Harness> {
     let (url, container) = match std::env::var("TEST_DATABASE_URL") {
-        Ok(url) => (url, None),
+        Ok(url) => (isolated_database(&url).await?, None),
         Err(_) => match Postgres::default().start().await {
             Ok(container) => {
                 let Ok(port) = container.get_host_port_ipv4(5432).await else {

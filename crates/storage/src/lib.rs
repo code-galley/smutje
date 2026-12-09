@@ -23,6 +23,9 @@ use sqlx::{
 };
 use uuid::Uuid;
 
+/// Advisory-lock key for the boot repair (`"smutjebt"` as a big-endian i64).
+const BOOT_REPAIR_LOCK: i64 = 0x736d_7574_6a65_6274;
+
 mod auth;
 pub mod crypto;
 mod error;
@@ -483,6 +486,31 @@ impl PgStore {
         .execute(&self.pool)
         .await?;
         Ok(result.rows_affected())
+    }
+
+    /// Takes the cluster-wide advisory lock that serialises boot repairs.
+    ///
+    /// The lock is session-scoped, so it lives on the returned connection;
+    /// pass that connection to [`Self::unlock_boot_repair`] on every path.
+    pub async fn lock_boot_repair(&self) -> Result<sqlx::pool::PoolConnection<sqlx::Postgres>> {
+        let mut conn = self.pool.acquire().await?;
+        sqlx::query("SELECT pg_advisory_lock($1)")
+            .bind(BOOT_REPAIR_LOCK)
+            .execute(&mut *conn)
+            .await?;
+        Ok(conn)
+    }
+
+    /// Releases the lock taken by [`Self::lock_boot_repair`].
+    pub async fn unlock_boot_repair(
+        &self,
+        mut conn: sqlx::pool::PoolConnection<sqlx::Postgres>,
+    ) -> Result<()> {
+        sqlx::query("SELECT pg_advisory_unlock($1)")
+            .bind(BOOT_REPAIR_LOCK)
+            .execute(&mut *conn)
+            .await?;
+        Ok(())
     }
 
     /// Returns `true` when the database answers a trivial query.

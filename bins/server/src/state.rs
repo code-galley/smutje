@@ -148,11 +148,38 @@ async fn close_orphaned_permissions(
     Ok((resolved, healed))
 }
 
+/// How long the first database connection may keep failing before startup
+/// gives up.
+const DB_CONNECT_DEADLINE: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Connects to Postgres, retrying while it is not accepting connections yet.
+///
+/// A database that a container runtime reports "ready" can still refuse TCP:
+/// the official image's first boot runs a socket-only init server and then
+/// restarts, and `pg_isready` inside the container passes during that window.
+/// One refused connect used to end the process; now it waits up to
+/// [`DB_CONNECT_DEADLINE`], then returns the last error.
+async fn connect_with_retry(database_url: &str) -> anyhow::Result<PgStore> {
+    let deadline = tokio::time::Instant::now() + DB_CONNECT_DEADLINE;
+    let mut delay = std::time::Duration::from_millis(250);
+    loop {
+        match PgStore::connect(database_url).await {
+            Ok(store) => return Ok(store),
+            Err(error) if tokio::time::Instant::now() + delay < deadline => {
+                tracing::warn!(%error, "database is not reachable yet; retrying");
+                tokio::time::sleep(delay).await;
+                delay = (delay * 2).min(std::time::Duration::from_secs(2));
+            }
+            Err(error) => return Err(error.into()),
+        }
+    }
+}
+
 impl AppState {
     /// Connects to the database, runs migrations, ensures the dev user exists,
     /// and returns the shared state.
     pub async fn init(settings: Settings) -> anyhow::Result<Self> {
-        let store = PgStore::connect(&settings.database_url).await?;
+        let store = connect_with_retry(&settings.database_url).await?;
         store.migrate().await?;
         Self::assemble(store, settings).await
     }
@@ -163,12 +190,10 @@ impl AppState {
         Self::assemble(store, settings).await
     }
 
-    async fn assemble(store: PgStore, settings: Settings) -> anyhow::Result<Self> {
-        // A turn cannot survive a restart, so anything the previous process left
-        // mid-turn is unreachable — and the client queues on those statuses.
-        // Heal it here, before the in-memory `active_sessions` set and the
-        // permission broker build a world in which those turns are still alive.
-        //
+    /// The boot repair: closes permission prompts and resets sessions the
+    /// previous process left mid-turn, and appends each healed session's
+    /// post-reset `SessionUpdated`. Runs under the boot lock.
+    async fn repair_after_restart(store: &PgStore) -> anyhow::Result<()> {
         // Read the ids first: the reset below flips them to `idle`. Two sets can
         // hold a prompt the dead process never settled: the rows still
         // mid-turn, and rows that are already `idle` but whose newest
@@ -182,7 +207,7 @@ impl AppState {
                 candidates.push(id);
             }
         }
-        let (closed, healed) = close_orphaned_permissions(&store, &candidates).await?;
+        let (closed, healed) = close_orphaned_permissions(store, &candidates).await?;
         if closed > 0 {
             tracing::warn!(
                 prompts = closed,
@@ -219,6 +244,23 @@ impl AppState {
                 .append_event(session_id, EventPayload::SessionUpdated { session })
                 .await?;
         }
+        Ok(())
+    }
+
+    async fn assemble(store: PgStore, settings: Settings) -> anyhow::Result<Self> {
+        // A turn cannot survive a restart, so anything the previous process left
+        // mid-turn is unreachable — and the client queues on those statuses.
+        // Heal it here, before the in-memory `active_sessions` set and the
+        // permission broker build a world in which those turns are still alive.
+        //
+        // Concurrent boots against one database (replicas, or the test suite
+        // sharing a Postgres) must not interleave: each would read the same
+        // rows and announce or resolve them twice, or idle a row another boot
+        // read and must announce. The repair is short; serialise it.
+        let boot_lock = store.lock_boot_repair().await?;
+        let repaired = Self::repair_after_restart(&store).await;
+        store.unlock_boot_repair(boot_lock).await?;
+        repaired?;
         let executor_timeout = settings.executor_timeout;
         let dev_user = store
             .upsert_user(

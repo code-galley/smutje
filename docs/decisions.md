@@ -3654,3 +3654,28 @@ which left a healed session with no announcement. The test
 `PgStore::reset_orphaned_sessions(ids)` now resets only the ids passed in. In
 production only one server boots against a database, so behavior there is
 unchanged.
+
+## 2026-12-09 — Startup tolerates a Postgres that is still coming up; boot repair is locked
+
+- **Connect retry.** `AppState::init` retries the first database connection for
+  up to 30 s, with backoff from 250 ms up to 2 s. The e2e scripts wait for
+  `docker exec … pg_isready`, which uses the container's Unix socket. On first
+  boot the official image runs a socket-only init server and then restarts, so
+  that check can pass while TCP is still refused. The server connected once and
+  exited. That was the intermittent "timed out waiting for liveness" in
+  `handoff e2e` and `cross-machine e2e`. The retry also helps a compose stack
+  whose database restarts. `scripts/cross-machine-e2e.sh` now starts the server
+  with `RUST_BACKTRACE=0` too, so its failure tail shows the error and not the
+  backtrace.
+- **Boot-repair lock.** The restart repair (close orphaned prompts, reset
+  mid-turn sessions, announce them) runs under a Postgres advisory lock
+  (`PgStore::lock_boot_repair`). Concurrent boots against one database would
+  otherwise read the same rows and announce or resolve them twice. That can
+  happen with replicas, and in the test suite.
+- **Test isolation.** The repair is intentionally database-wide, because there
+  is one server per database. A test's live turn therefore looks orphaned to
+  another test's boot. When `TEST_DATABASE_URL` is set (CI), the `api` harness
+  creates a fresh database per test (`isolated_database`). Testcontainers runs
+  were already isolated. `executors.rs` keeps the shared database: its 10 ms
+  executor timeout cannot absorb a fresh database's migrations, and it never
+  raced.
